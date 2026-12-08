@@ -24,6 +24,19 @@ const mockSecretService = vi.hoisted(() => ({
   syncSecretRefsForTarget: vi.fn(),
 }));
 
+const mockDecidePrincipalGrant = vi.hoisted(() => vi.fn());
+
+vi.mock("../services/authorization.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/authorization.js")>();
+  return {
+    ...actual,
+    authorizationService: (db: Parameters<typeof actual.authorizationService>[0]) => ({
+      ...actual.authorizationService(db),
+      decidePrincipalGrant: mockDecidePrincipalGrant,
+    }),
+  };
+});
+
 vi.mock("../services/plugin-registry.js", () => ({
   pluginRegistryService: () => mockRegistry,
 }));
@@ -187,6 +200,68 @@ describe("plugin install and upgrade authz", () => {
 
     expect(res.status).toBe(403);
     expect(loader.installPlugin).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it("rejects plugin installation for an agent without the plugins:install grant", async () => {
+    mockDecidePrincipalGrant.mockResolvedValue({ allowed: false, reason: "deny_missing_grant" });
+    const { app, loader } = await createApp(agentActor());
+
+    const res = await request(app)
+      .post("/api/plugins/install")
+      .send({ packageName: "/tmp", isLocalPath: true });
+
+    expect(res.status).toBe(403);
+    expect(res.body.error).toContain("plugins:install");
+    expect(mockDecidePrincipalGrant).toHaveBeenCalledWith(expect.objectContaining({
+      companyId: companyA,
+      principalType: "agent",
+      principalId: agentA,
+      permissionKey: "plugins:install",
+    }));
+    expect(loader.installPlugin).not.toHaveBeenCalled();
+  }, 20_000);
+
+  it("allows an agent with an explicit plugins:install grant to install a plugin", async () => {
+    mockDecidePrincipalGrant.mockResolvedValue({ allowed: true, reason: "allow_explicit_grant" });
+    const pluginKey = "paperclip.example";
+    mockRegistry.getByKey.mockResolvedValue({
+      id: pluginId,
+      pluginKey,
+      packageName: "paperclip-plugin-example",
+      version: "1.0.0",
+    });
+    mockRegistry.getById.mockResolvedValue({
+      id: pluginId,
+      pluginKey,
+      packageName: "paperclip-plugin-example",
+      version: "1.0.0",
+    });
+    mockLifecycle.load.mockResolvedValue(undefined);
+    const { app, loader } = await createApp(agentActor(), {
+      installPlugin: vi.fn().mockResolvedValue({ manifest: { id: pluginKey } }),
+    });
+
+    const res = await request(app)
+      .post("/api/plugins/install")
+      .send({ packageName: "paperclip-plugin-example" });
+
+    expect(res.status).toBe(200);
+    expect(loader.installPlugin).toHaveBeenCalledWith({
+      packageName: "paperclip-plugin-example",
+      version: undefined,
+    });
+    expect(mockLifecycle.load).toHaveBeenCalledWith(pluginId);
+  }, 20_000);
+
+  it("keeps plugin upgrades closed to agents even with the plugins:install grant", async () => {
+    mockDecidePrincipalGrant.mockResolvedValue({ allowed: true, reason: "allow_explicit_grant" });
+    readyPlugin();
+    const { app } = await createApp(agentActor());
+
+    const res = await request(app).post(`/api/plugins/${pluginId}/upgrade`).send({});
+
+    expect(res.status).toBe(403);
+    expect(mockLifecycle.upgrade).not.toHaveBeenCalled();
   }, 20_000);
 
   it("allows instance admins to install plugins", async () => {
