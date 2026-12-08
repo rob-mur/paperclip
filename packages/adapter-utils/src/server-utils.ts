@@ -93,6 +93,9 @@ interface RunningProcess {
   child: ChildProcess;
   graceSec: number;
   processGroupId: number | null;
+  // Set for SSH targets: signals the remote process group. Signalling the
+  // local ssh client alone leaves the remote command running. Never rejects.
+  remoteSignal?: (signal: NodeJS.Signals) => Promise<boolean>;
 }
 
 interface SpawnTarget {
@@ -102,6 +105,7 @@ interface SpawnTarget {
   env?: Record<string, string | undefined>;
   cleanup?: () => Promise<void>;
   stdinPrefix?: string;
+  remoteSignal?: (signal: NodeJS.Signals) => Promise<boolean>;
 }
 
 type RemoteExecutionSpec = SshRemoteExecutionSpec;
@@ -3792,6 +3796,7 @@ async function resolveSpawnTarget(
       cwd: process.cwd(),
       cleanup: spawnTarget.cleanup,
       stdinPrefix: spawnTarget.stdinPrefix,
+      remoteSignal: spawnTarget.remoteSignal,
     };
   }
 
@@ -4948,7 +4953,19 @@ export async function runChildProcess(
           child,
           graceSec: opts.graceSec,
           processGroupId,
+          ...(target.remoteSignal ? { remoteSignal: target.remoteSignal } : {}),
         });
+
+        // Stop the remote process group first (SSH), then the local process.
+        const stopProcess = (signal: NodeJS.Signals) => {
+          if (!target.remoteSignal) {
+            signalRunningProcess({ child, processGroupId }, signal);
+            return;
+          }
+          void target
+            .remoteSignal(signal)
+            .finally(() => signalRunningProcess({ child, processGroupId }, signal));
+        };
 
         let timedOut = false;
         let stdout = "";
@@ -5015,13 +5032,13 @@ export async function runChildProcess(
             if (terminalCleanupStarted || timedOut) return;
             terminalCleanupStarted = true;
             terminalCleanupSignal = "SIGTERM";
-            signalRunningProcess({ child, processGroupId }, "SIGTERM");
+            stopProcess("SIGTERM");
             terminalCleanupKillTimer = setTimeout(
               () => {
                 terminalCleanupKillTimer = null;
                 terminalCleanupSignal = "SIGKILL";
                 terminalCleanupForceKilled = true;
-                signalRunningProcess({ child, processGroupId }, "SIGKILL");
+                stopProcess("SIGKILL");
               },
               Math.max(1, opts.graceSec) * 1000,
             );
@@ -5033,10 +5050,10 @@ export async function runChildProcess(
             ? setTimeout(() => {
                 timedOut = true;
                 clearTerminalCleanupTimers();
-                signalRunningProcess({ child, processGroupId }, "SIGTERM");
+                stopProcess("SIGTERM");
                 setTimeout(
                   () => {
-                    signalRunningProcess({ child, processGroupId }, "SIGKILL");
+                    stopProcess("SIGKILL");
                   },
                   Math.max(1, opts.graceSec) * 1000,
                 );

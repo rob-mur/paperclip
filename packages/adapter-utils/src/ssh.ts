@@ -1433,6 +1433,7 @@ export async function buildSshSpawnTarget(input: {
   args: string[];
   stdinPrefix: string;
   cleanup: () => Promise<void>;
+  remoteSignal: (signal: NodeJS.Signals) => Promise<boolean>;
 }> {
   for (const key of Object.keys(input.env)) {
     if (!isValidShellEnvKey(key)) {
@@ -1445,6 +1446,7 @@ export async function buildSshSpawnTarget(input: {
     .filter((entry): entry is [string, string] => typeof entry[1] === "string")
     .map(([key, value]) => `${key}=${shellQuote(value)}`);
   const remoteCommandParts = [shellQuote(input.command), ...input.args.map((arg) => shellQuote(arg))].join(" ");
+  const pidFile = `"\${TMPDIR:-/tmp}/paperclip-run-${randomUUID()}.pgid"`;
   // Source the login profiles first, then run `env KEY=VAL cmd` so
   // user-supplied identity overrides win over anything a profile re-exports.
   // The SSH target is an operator-configured host, not a Paperclip sandbox
@@ -1462,9 +1464,10 @@ export async function buildSshSpawnTarget(input: {
     'if [ -f "$HOME/.bash_profile" ]; then . "$HOME/.bash_profile" >/dev/null 2>&1 || true; elif [ -f "$HOME/.bashrc" ]; then . "$HOME/.bashrc" >/dev/null 2>&1 || true; fi',
     'if [ -f "$HOME/.zprofile" ]; then . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
     `cd ${shellQuote(input.spec.remoteCwd)}`,
-    envArgs.length > 0
-      ? `exec env ${envArgs.join(" ")} ${remoteCommandParts}`
-      : `exec ${remoteCommandParts}`,
+    buildSshProcessGroupLauncher(
+      pidFile,
+      envArgs.length > 0 ? `env ${envArgs.join(" ")} ${remoteCommandParts}` : remoteCommandParts,
+    ),
   ].join(" && ");
 
   sshArgs.push(
@@ -1479,7 +1482,45 @@ export async function buildSshSpawnTarget(input: {
     args: sshArgs,
     stdinPrefix: Buffer.from(remoteScript).toString("base64") + "\n",
     cleanup: auth.cleanup,
+    // Signalling the local ssh client never reaches the remote command (no
+    // tty, no signal forwarding), so stop the remote process group directly.
+    remoteSignal: async (signal) => {
+      try {
+        await runSshCommand(input.spec, buildSshRemoteSignalScript(pidFile, signal), { timeoutMs: 10_000 });
+        return true;
+      } catch {
+        return false;
+      }
+    },
   };
+}
+
+// The remote command runs in its own session (setsid) so a stop can signal
+// its whole process group, including background shells the agent started.
+// It stays a foreground child so it keeps the ssh stdin (an async list in a
+// non-interactive sh would get /dev/null). Its pgid is written to `pidFile`,
+// which the wrapper removes once the command exits.
+export function buildSshProcessGroupLauncher(pidFile: string, command: string): string {
+  return `{ ${[
+    `paperclip_pgid_file=${pidFile}`,
+    "if command -v setsid >/dev/null 2>&1; then paperclip_setsid=setsid; else paperclip_setsid=; fi",
+    `$paperclip_setsid sh -c ${shellQuote('echo "$$" > "$1"; shift; exec "$@"')} paperclip-run "$paperclip_pgid_file" ${command}`,
+    "paperclip_status=$?",
+    'rm -f "$paperclip_pgid_file"',
+    'exit "$paperclip_status"',
+  ].join("; ")}; }`;
+}
+
+export function buildSshRemoteSignalScript(pidFile: string, signal: NodeJS.Signals): string {
+  const sig = signal.replace(/^SIG/, "");
+  if (!/^[A-Z0-9]+$/.test(sig)) throw new Error(`Invalid signal: ${signal}`);
+  return [
+    `f=${pidFile}`,
+    '[ -f "$f" ] || exit 0',
+    'p=$(cat "$f" 2>/dev/null)',
+    'case "$p" in ""|*[!0-9]*) exit 0;; esac',
+    `kill -${sig} -- "-$p" 2>/dev/null || kill -${sig} "$p" 2>/dev/null || true`,
+  ].join("; ");
 }
 
 export async function syncDirectoryToSsh(input: {
