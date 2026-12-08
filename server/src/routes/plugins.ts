@@ -24,6 +24,7 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { pluginApiUpgrade, proxyPluginApiWebSocket } from "../realtime/plugin-api-ws.js";
 import { trustedBoardMutationOrigin } from "../middleware/board-mutation-guard.js";
+import { accessService } from "../services/access.js";
 import { authorizationService } from "../services/authorization.js";
 import { fileURLToPath } from "node:url";
 import { Router } from "express";
@@ -763,6 +764,36 @@ export function pluginRoutes(
       })));
   }
 
+  /**
+   * Board actors need instance admin. An agent needs an explicit
+   * `plugins:install` grant in its own company. No role or default grant set
+   * includes it, so an operator must turn it on for each agent by name.
+   * The grant counts only while the user who saved it is an instance admin,
+   * because invite defaults, company imports and plugins can also save it.
+   */
+  async function assertCanInstallPlugins(req: Request): Promise<void> {
+    if (req.actor.type !== "agent") {
+      assertInstanceAdmin(req);
+      return;
+    }
+    const { agentId, companyId } = req.actor;
+    if (!agentId || !companyId) throw forbidden("Agent authentication required");
+    const decision = await authorizationService(db).decidePrincipalGrant({
+      companyId,
+      principalType: "agent",
+      principalId: agentId,
+      permissionKey: "plugins:install",
+      action: "plugins:install",
+    });
+    if (!decision.allowed) throw forbidden("Missing permission: plugins:install");
+    const accessSvc = accessService(db);
+    const grants = await accessSvc.listPrincipalGrants(companyId, "agent", agentId);
+    const grantedByUserId = grants.find((grant) => grant.permissionKey === "plugins:install")?.grantedByUserId;
+    if (!(await accessSvc.isInstanceAdmin(grantedByUserId))) {
+      throw forbidden("The plugins:install grant must be saved by an instance admin");
+    }
+  }
+
   function assertPluginBridgeScope(req: Request, companyId: unknown): string | undefined {
     if (companyId === undefined || companyId === null) {
       assertInstanceAdmin(req);
@@ -1188,7 +1219,7 @@ export function pluginRoutes(
    * - `500` — installation succeeded but manifest is missing (indicates a loader bug)
    */
   router.post("/plugins/install", async (req, res) => {
-    assertInstanceAdmin(req);
+    await assertCanInstallPlugins(req);
     assertPluginManagementVisible();
     const { packageName, version, isLocalPath } = req.body as PluginInstallRequest;
 
