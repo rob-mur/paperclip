@@ -1814,7 +1814,11 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
       cancelledByUserId: options.resultJson?.cancelledByUserId,
     };
     const stopIssueId = run.nativeIssueId ?? run.issueId ?? (typeof run.contextSnapshot?.issueId === "string" ? run.contextSnapshot.issueId : null);
-    const revokesTaskRunWrites = options.resultJson?.cancelledByActorType === "user" || options.errorCode === "issue_reassigned";
+    // A person's Stop, an authorized agent's Stop and a reassignment all fence
+    // the run's task writes here, before waiting for the process to stop.
+    const revokesTaskRunWrites = options.resultJson?.cancelledByActorType === "user"
+      || options.resultJson?.cancelledByActorType === "agent"
+      || options.errorCode === "issue_reassigned";
     let cancellationClaimed = false;
     let stopRetryClaimed = false;
     if (stopIssueId && revokesTaskRunWrites) {

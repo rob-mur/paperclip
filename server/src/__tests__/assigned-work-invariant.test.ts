@@ -109,6 +109,19 @@ describePostgres("assigned-work invariant sweep", () => {
     expect(queue.calls).toHaveLength(1);
   }, 60_000);
 
+  it("a task whose run an authorized agent stopped stays stopped", async () => {
+    const f = await seedCompany();
+    const issueId = await f.issue();
+    await f.run(issueId, { status: "cancelled", errorCode: "cancelled", error: "Stopped", livenessState: null,
+      resultJson: { cancelledByActorType: "agent", cancelledByAgentId: randomUUID() } });
+    const queue = wakeQueue();
+    const sweep = assignedWorkSweep(db, { enqueueWakeup: queue.enqueueWakeup });
+
+    expect(await sweep.checkIssue({ companyId: f.companyId, issueId }))
+      .toMatchObject({ outcome: "ok", verdict: { clause: "waiting", reason: "user_stop" } });
+    expect(queue.calls).toHaveLength(0);
+  });
+
   it("a wake deferred behind a run that ended long ago is not a pending path; a fresh one still is", async () => {
     const f = await seedCompany();
     const issueId = await f.issue();
