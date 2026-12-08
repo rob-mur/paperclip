@@ -170,11 +170,28 @@ export function directHumanCommentCondition(options?: {
   )`;
 }
 
+// A pending request waits on `userId` when it names them, or when it names no
+// one and they are the person responsible for the task. The second case covers
+// tasks an agent created that the person never touched (MAC-92).
+export function pendingUserRequestAddresseeCondition(userId: string) {
+  return sql<boolean>`(
+      ${issueThreadInteractions.addresseeUserId} = ${userId}
+      OR (
+        ${issueThreadInteractions.addresseeUserId} IS NULL
+        AND EXISTS (
+          SELECT 1 FROM ${issues} AS pending_request_issue
+          WHERE pending_request_issue.id = ${issueThreadInteractions.issueId}
+            AND pending_request_issue.responsible_user_id = ${userId}
+        )
+      )
+  )`;
+}
+
 export function pendingUserRequestInteractionCondition(companyId: string, userId: string, after?: SQL) {
   return sql<boolean>`(${issueThreadInteractions.companyId} = ${companyId}
       AND ${issueThreadInteractions.status} = 'pending'
       AND ${activeIssueInteractionCondition()}
-      AND ${issueThreadInteractions.addresseeUserId} = ${userId}
+      AND ${pendingUserRequestAddresseeCondition(userId)}
       AND ${issueThreadInteractions.addresseeAgentId} IS NULL
       AND (
         ${issueThreadInteractions.effectiveResolverPolicy} <> 'not_creator'
