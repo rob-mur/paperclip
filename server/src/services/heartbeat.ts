@@ -4523,7 +4523,14 @@ export function heartbeatService(
           ...(options.trigger ? { trigger: options.trigger } : {}) });
       }
     }
-    return blocker ?? agentExecutionStopBlocker(db, agentIds);
+    if (blocker) return blocker;
+    const stopBlocker = await agentExecutionStopBlocker(db, agentIds);
+    if (stopBlocker !== "remote_stop_unconfirmed") return stopBlocker;
+    // A cancelled run's SSH lease can be released without stop proof. Ask its
+    // host again; the pause only continues once the host confirms the stop.
+    const cancelled = runs.filter(run => run.status === "cancelled").map(run => run.id);
+    if (await environmentRuntime.confirmReleasedSshRunStops(cancelled) === 0) return stopBlocker;
+    return agentExecutionStopBlocker(db, agentIds);
   }
 
   async function stopInvocationsForAgents(agentIds: string[], reason: string, options: StopInvocationOptions = {}) {
