@@ -103,3 +103,59 @@ describe("claude_local failure classification precedence", () => {
     expect(result.errorCode).toBe("model_not_found");
   });
 });
+
+describe("claude_local disposition after Paperclip's terminal-result cleanup", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  const cleanupEvidence = {
+    kind: "terminal_result_cleanup",
+    stopped: true,
+    stopReason: "unmanaged_background_task_stopped",
+    reason: "unmanaged background task stopped; no durable live path",
+    terminalResultSeen: true,
+    signal: "SIGTERM",
+    forceKilled: false,
+  };
+  // Agent tool output that contains a login-prompt marker ("Unauthorized").
+  const toolOutputWithAuthPhrase = "curl: HTTP/1.1 401 Unauthorized";
+
+  it("keeps a successful result successful when cleanup stopped the ssh client (exit 255)", async () => {
+    mockExecutionResult({
+      ...buildProcResult({ subtype: "success", is_error: false, result: "done" }, toolOutputWithAuthPhrase),
+      exitCode: 255,
+      terminalResultCleanup: cleanupEvidence,
+    } as ReturnType<typeof buildProcResult>);
+
+    const result = await execute(buildContext() as never);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.signal).toBeNull();
+    expect(result.errorMessage).toBeNull();
+    expect(result.errorCode).toBeNull();
+    expect(result.resultJson?.unmanagedBackgroundTask).toMatchObject({ terminalResultSeen: true, exitCode: 255 });
+  });
+
+  it("does not classify a successful result as claude_auth_required from tool output", async () => {
+    mockExecutionResult({
+      ...buildProcResult({ subtype: "success", is_error: false, result: "done" }, toolOutputWithAuthPhrase),
+      exitCode: 0,
+    });
+
+    const result = await execute(buildContext() as never);
+
+    expect(result.errorCode).toBeNull();
+  });
+
+  it("keeps the raw exit when there is no cleanup evidence", async () => {
+    mockExecutionResult({
+      ...buildProcResult({ subtype: "success", is_error: false, result: "done" }),
+      exitCode: 255,
+    });
+
+    const result = await execute(buildContext() as never);
+
+    expect(result.exitCode).toBe(255);
+  });
+});

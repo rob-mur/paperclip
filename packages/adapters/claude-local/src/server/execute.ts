@@ -1186,6 +1186,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       const parsedSubtype = asString(parsed.subtype, "").trim().toLowerCase();
       const parsedSucceeded = parsedSubtype === "success" && !parsedIsError;
       const failed = !parsedSucceeded && ((proc.exitCode ?? 0) !== 0 || parsedIsError);
+      // Paperclip's own terminal-result cleanup stopped a process that had
+      // already emitted a successful result (it lingered on a background
+      // task). The non-zero exit (signal, or ssh 255) is ours, not Claude's.
+      const stoppedAfterSuccess = parsedSucceeded && proc.terminalResultCleanup?.terminalResultSeen === true;
       // Validate-before-persist guard: never persist a sessionId whose transcript
       // is known-poisoned. The Claude CLI keeps an on-disk JSONL keyed by the
       // session id; if the last entry contains a non-`msg_`-prefixed
@@ -1253,7 +1257,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         // first. A lost duplex control channel surfaces the typed
         // `duplex_channel_lost` code before any provider classification.
         ? proc.errorCode
-        : loginMeta.requiresLogin
+        // A successful result is not an auth failure: the login-prompt markers
+        // also match raw stdout, which carries the agent's own tool output.
+        : loginMeta.requiresLogin && !parsedSucceeded
         ? "claude_auth_required"
         // Structured CLI signals outrank the model-not-found detector, which
         // scans the run's full stdout for a literal "model not found" phrase.
@@ -1301,12 +1307,14 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         ...(transientRetryNotBefore ? { retryNotBefore: transientRetryNotBefore.toISOString() } : {}),
         ...(transientRetryNotBefore ? { transientRetryNotBefore: transientRetryNotBefore.toISOString() } : {}),
         ...(providerQuota && transientRetryNotBefore ? { providerQuotaRetryNotBefore: transientRetryNotBefore.toISOString() } : {}),
-        ...(proc.terminalResultCleanup ? { unmanagedBackgroundTask: proc.terminalResultCleanup } : {}),
+        ...(proc.terminalResultCleanup
+          ? { unmanagedBackgroundTask: { ...proc.terminalResultCleanup, exitCode: proc.exitCode, exitSignal: proc.signal } }
+          : {}),
       };
 
       return {
-        exitCode: proc.exitCode,
-        signal: proc.signal,
+        exitCode: stoppedAfterSuccess ? 0 : proc.exitCode,
+        signal: stoppedAfterSuccess ? null : proc.signal,
         timedOut: false,
         usageComplete: parsedStream.resultJson !== null || parsed.type === "result",
         errorMessage,
