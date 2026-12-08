@@ -104,7 +104,7 @@ import {
 } from "../native-runtime/index.js";
 import { settleUnstartedNativeSessionResume } from "../native-runtime/native-failed-run-owner-release.js";
 import { runningProcesses } from "../../adapters/index.js";
-import { parseObject } from "../../adapters/utils.js";
+import { parseObject, stopRunningProcess } from "../../adapters/utils.js";
 import {
   isNativeRunnerOwnershipHeld,
   NATIVE_OWNERSHIP_UNVERIFIED_ERROR_CODE,
@@ -193,6 +193,7 @@ export interface HeartbeatRecoveryDependencies extends Pick<HeartbeatRetryDepend
     pid: number | null | undefined;
     processGroupId: number | null | undefined;
     graceMs?: number;
+    signal?: NodeJS.Signals;
   }) => Promise<void>;
   setRunStatus: (runId: string, status: string, patch?: Partial<typeof heartbeatRuns.$inferInsert>) => Promise<HeartbeatRun | null>;
   setRunStatusFromLive: (runId: string, status: string, fromStatuses: string[], patch?: Partial<typeof heartbeatRuns.$inferInsert>,
@@ -1401,10 +1402,14 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
           });
         }
         if (running && !control) {
-          await terminateHeartbeatRunProcess({
-            pid: running.child.pid,
-            processGroupId: running.processGroupId,
+          await stopRunningProcess(running, {
             graceMs: Math.max(1, running.graceSec) * 1000,
+            stopLocal: (signal, graceMs) => terminateHeartbeatRunProcess({
+              pid: running.child.pid,
+              processGroupId: running.processGroupId,
+              signal,
+              graceMs,
+            }),
           });
         }
       } finally {

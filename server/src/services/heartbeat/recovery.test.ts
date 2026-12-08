@@ -10,6 +10,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vites
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "../../__tests__/helpers/embedded-postgres.js";
 import { classifyEnvironmentCapabilities, environmentRuntimeService } from "../environment-runtime.js";
 import { environmentService } from "../environments.js";
+import { runningProcesses } from "../../adapters/index.js";
 import { createHeartbeatRecovery, type HeartbeatRecoveryDependencies } from "./recovery.js";
 import { createHeartbeatRunState } from "./run-state.js";
 import type { HotRestartIntent } from "../hot-restart.js";
@@ -985,6 +986,27 @@ describePostgres("heartbeat recovery module ownership", () => {
       control.finish();
       adapterExecutionControls.delete(run.id);
       await drain;
+      await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+    }
+  });
+
+  it("signals an SSH run's remote process group, with its SIGKILL escalation, before stopping its local ssh client on shutdown", async () => {
+    const run = await seedRun();
+    const deps = callbacks(db);
+    deps.setRunStatusIfRunning.mockImplementation(async (id, status, patch) => {
+      const [updated] = await db.update(heartbeatRuns).set({ ...patch, status }).where(eq(heartbeatRuns.id, id)).returning();
+      return { updated: true, run: updated };
+    });
+    const calls: string[] = [];
+    const remoteStop = vi.fn(async (signal: NodeJS.Signals, graceMs: number) => { calls.push(`remote:${signal}:${graceMs}`); return true; });
+    deps.terminateHeartbeatRunProcess.mockImplementation(async () => { calls.push("local"); });
+    runningProcesses.set(run.id, { child: { pid: 424243 } as never, graceSec: 1, processGroupId: 424243, remoteStop });
+    try {
+      await createHeartbeatRecovery(db, deps).drainRunningRunsForShutdown("SIGTERM", new Date(), [run.id]);
+      expect(remoteStop).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual(["remote:SIGTERM:1000", "local"]);
+    } finally {
+      runningProcesses.delete(run.id);
       await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
     }
   });
