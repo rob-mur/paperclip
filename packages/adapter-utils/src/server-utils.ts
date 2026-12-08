@@ -97,10 +97,11 @@ export interface TerminalResultCleanupEvidence {
   forceKilled: boolean;
 }
 
-interface RunningProcess {
+export interface RunningProcess {
   child: ChildProcess;
   graceSec: number;
   processGroupId: number | null;
+  remoteStop?: (signal: NodeJS.Signals, graceMs: number) => Promise<boolean>;
 }
 
 interface SpawnTarget {
@@ -110,6 +111,7 @@ interface SpawnTarget {
   env?: Record<string, string | undefined>;
   cleanup?: () => Promise<void>;
   stdinPrefix?: string;
+  remoteStop?: (signal: NodeJS.Signals, graceMs: number) => Promise<boolean>;
 }
 
 type RemoteExecutionSpec = SshRemoteExecutionSpec;
@@ -129,6 +131,23 @@ type ChildProcessWithEvents = ChildProcess & {
 function resolveProcessGroupId(child: ChildProcess) {
   if (process.platform === "win32") return null;
   return typeof child.pid === "number" && child.pid > 0 ? child.pid : null;
+}
+
+export async function stopRunningProcess(
+  running: Pick<RunningProcess, "child" | "processGroupId" | "graceSec" | "remoteStop">,
+  options: {
+    signal?: NodeJS.Signals;
+    /** Signal for the remote process group. Defaults to `signal`. */
+    remoteSignal?: NodeJS.Signals;
+    graceMs?: number;
+    stopLocal?: (signal: NodeJS.Signals, graceMs: number) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const signal = options.signal ?? "SIGTERM";
+  const graceMs = options.graceMs ?? Math.max(1, running.graceSec) * 1000;
+  if (running.remoteStop) await running.remoteStop(options.remoteSignal ?? signal, graceMs).catch(() => false);
+  if (options.stopLocal) await options.stopLocal(signal, graceMs);
+  else signalRunningProcess(running, signal);
 }
 
 // Exported so the direct-child fallback branch can be unit-tested directly.
@@ -3938,6 +3957,7 @@ async function resolveSpawnTarget(
       cwd: process.cwd(),
       cleanup: spawnTarget.cleanup,
       stdinPrefix: spawnTarget.stdinPrefix,
+      remoteStop: spawnTarget.remoteStop,
     };
   }
 
@@ -5097,7 +5117,18 @@ export async function runChildProcess(
           child,
           graceSec: opts.graceSec,
           processGroupId,
+          ...(target.remoteStop ? { remoteStop: target.remoteStop } : {}),
         });
+
+        // Stop the remote process group first (SSH), then the local process.
+        const stopProcess = (signal: NodeJS.Signals) => {
+          void stopRunningProcess({
+            child,
+            processGroupId,
+            graceSec: opts.graceSec,
+            ...(target.remoteStop ? { remoteStop: target.remoteStop } : {}),
+          }, { signal });
+        };
 
         let timedOut = false;
         let stdout = "";
@@ -5164,13 +5195,13 @@ export async function runChildProcess(
             if (terminalCleanupStarted || timedOut) return;
             terminalCleanupStarted = true;
             terminalCleanupSignal = "SIGTERM";
-            signalRunningProcess({ child, processGroupId }, "SIGTERM");
+            stopProcess("SIGTERM");
             terminalCleanupKillTimer = setTimeout(
               () => {
                 terminalCleanupKillTimer = null;
                 terminalCleanupSignal = "SIGKILL";
                 terminalCleanupForceKilled = true;
-                signalRunningProcess({ child, processGroupId }, "SIGKILL");
+                stopProcess("SIGKILL");
               },
               Math.max(1, opts.graceSec) * 1000,
             );
@@ -5182,10 +5213,10 @@ export async function runChildProcess(
             ? setTimeout(() => {
                 timedOut = true;
                 clearTerminalCleanupTimers();
-                signalRunningProcess({ child, processGroupId }, "SIGTERM");
+                stopProcess("SIGTERM");
                 setTimeout(
                   () => {
-                    signalRunningProcess({ child, processGroupId }, "SIGKILL");
+                    stopProcess("SIGKILL");
                   },
                   Math.max(1, opts.graceSec) * 1000,
                 );

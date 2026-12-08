@@ -1763,6 +1763,7 @@ export async function buildSshSpawnTarget(input: {
   args: string[];
   stdinPrefix: string;
   cleanup: () => Promise<void>;
+  remoteStop: (signal: NodeJS.Signals, graceMs: number) => Promise<boolean>;
 }> {
   for (const key of Object.keys(input.env)) {
     if (!isValidShellEnvKey(key)) {
@@ -1775,6 +1776,10 @@ export async function buildSshSpawnTarget(input: {
     .filter((entry): entry is [string, string] => typeof entry[1] === "string")
     .map(([key, value]) => `${key}=${shellQuote(value)}`);
   const remoteCommandParts = [shellQuote(input.command), ...input.args.map((arg) => shellQuote(arg))].join(" ");
+  const pidFile = `"\${TMPDIR:-/tmp}/paperclip-run-${randomUUID()}.pgid"`;
+  const stops = new Set<Promise<boolean>>();
+  let stopRan = false;
+  let closed = false;
   // Source the login profiles first, then run `env KEY=VAL cmd` so
   // user-supplied identity overrides win over anything a profile re-exports.
   // The SSH target is an operator-configured host, not a Paperclip sandbox
@@ -1789,9 +1794,10 @@ export async function buildSshSpawnTarget(input: {
   const remoteScript = [
     ...LOGIN_PROFILE_SOURCE_LINES,
     `cd ${shellQuote(input.spec.remoteCwd)}`,
-    envArgs.length > 0
-      ? `exec env ${envArgs.join(" ")} ${remoteCommandParts}`
-      : `exec ${remoteCommandParts}`,
+    buildSshProcessGroupLauncher(
+      pidFile,
+      envArgs.length > 0 ? `env ${envArgs.join(" ")} ${remoteCommandParts}` : remoteCommandParts,
+    ),
   ].join(" && ");
 
   sshArgs.push(
@@ -1805,8 +1811,161 @@ export async function buildSshSpawnTarget(input: {
     command: "ssh",
     args: sshArgs,
     stdinPrefix: Buffer.from(remoteScript).toString("base64") + "\n",
-    cleanup: auth.cleanup,
+    cleanup: async () => {
+      closed = true;
+      await auth.cleanup();
+      if (!stopRan) return;
+      await Promise.all(stops);
+      await runSshCommand(input.spec, buildSshStopMarkerCleanupScript(pidFile), { timeoutMs: 15_000 }).catch(() => undefined);
+    },
+    remoteStop: async (signal, graceMs) => {
+      if (closed) return true;
+      stopRan = true;
+      const stop = runSshCommand(input.spec, buildSshRemoteStopScript(pidFile, signal, graceMs), {
+        timeoutMs: graceMs + 15_000,
+      }).then(() => true, () => false);
+      stops.add(stop);
+      try {
+        return await stop;
+      } finally {
+        stops.delete(stop);
+      }
+    },
   };
+}
+
+export function buildSshStopMarkerCleanupScript(pidFile: string): string {
+  return `f=${pidFile}; if [ "$(cat "$f" 2>/dev/null)" = stopped ]; then rm -f "$f"; fi`;
+}
+
+// The remote command runs in its own session (setsid) so a stop can signal
+// its whole process group, including background shells the agent started.
+// It stays a foreground child so it keeps the ssh stdin (an async list in a
+// non-interactive sh would get /dev/null). Its pgid is written to `pidFile`,
+// which the wrapper removes once the command exits.
+export function buildSshProcessGroupLauncher(pidFile: string, command: string): string {
+  return `{ ${[
+    `paperclip_pgid_file=${pidFile}`,
+    "if command -v setsid >/dev/null 2>&1; then paperclip_setsid=setsid; else paperclip_setsid=; fi",
+    `$paperclip_setsid sh -c ${shellQuote('(set -C; echo "$$" > "$1") 2>/dev/null || { [ "$(cat "$1" 2>/dev/null)" = stopped ] && exit 143; }; shift; exec "$@"')} paperclip-run "$paperclip_pgid_file" ${command}`,
+    "paperclip_status=$?",
+    'paperclip_pgid=$(cat "$paperclip_pgid_file" 2>/dev/null)',
+    'case "$paperclip_pgid" in ""|*[!0-9]*) rm -f "$paperclip_pgid_file";; *) kill -0 -"$paperclip_pgid" 2>/dev/null || rm -f "$paperclip_pgid_file";; esac',
+    'exit "$paperclip_status"',
+  ].join("; ")}; }`;
+}
+
+export function buildSshRemoteStopScript(pidFile: string, signal: NodeJS.Signals, graceMs: number): string {
+  const sig = signal.replace(/^SIG/, "");
+  if (!/^[A-Z0-9]+$/.test(sig)) throw new Error(`Invalid signal: ${signal}`);
+  const graceSec = sig === "KILL" ? 0 : Math.max(1, Math.ceil(graceMs / 1000));
+  return [
+    `f=${pidFile}`,
+    '(set -C; echo stopped > "$f") 2>/dev/null && exit 0',
+    'p=$(cat "$f" 2>/dev/null); [ -n "$p" ] || { sleep 1; p=$(cat "$f" 2>/dev/null); }',
+    'case "$p" in ""|*[!0-9]*) exit 0;; esac',
+    'alive() { kill -0 -"$p" 2>/dev/null || kill -0 "$p" 2>/dev/null; }',
+    `kill -${sig} -"$p" 2>/dev/null || kill -${sig} "$p" 2>/dev/null || true`,
+    `i=0; while [ "$i" -lt ${graceSec} ] && alive; do sleep 1; i=$((i+1)); done`,
+    'if alive; then kill -KILL -"$p" 2>/dev/null || kill -KILL "$p" 2>/dev/null || true; fi',
+    'rm -f "$f"',
+  ].join("; ");
+}
+
+// Proves that nothing from one run still runs on the SSH host. Every process
+// the agent starts inherits PAPERCLIP_RUN_ID, including shells that left the
+// run's process group (for example with setsid), so the script kills each
+// process tagged with the run id, or started by a tagged process, until none
+// remain. It freezes them with SIGSTOP and scans again before the kill, so a
+// child forked during the scan keeps its tagged parent. It prints the marker only
+// when a scan finds none; it fails when it cannot read process environments
+// (no /proc) or when tagged processes survive.
+export const SSH_RUN_STOPPED_MARKER = "paperclip-run-stopped";
+
+export function buildSshRunStopScript(runId: string, runAgeSec: number): string {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)) {
+    throw new Error(`Invalid run id: ${runId}`);
+  }
+  if (!Number.isSafeInteger(runAgeSec) || runAgeSec < 0) throw new Error(`Invalid run age: ${runAgeSec}`);
+  return [
+    `paperclip_tag=${shellQuote(`PAPERCLIP_RUN_ID=${runId}`)}`,
+    // Self-test: this shell's own environment must be readable, or a scan
+    // that finds nothing would prove nothing.
+    'tr "\\000" "\\n" < /proc/$$/environ 2>/dev/null | grep -q . || exit 3',
+    "paperclip_uid=$(id -u)",
+    `paperclip_since=$(( $(date +%s) - ${runAgeSec} ))`,
+    "paperclip_btime=$(sed -n 's/^btime //p' /proc/stat)",
+    "paperclip_hz=$(getconf CLK_TCK 2>/dev/null || echo 100)",
+    'case "$paperclip_btime" in ""|*[!0-9]*) exit 3;; esac',
+    "paperclip_status() {",
+    "  paperclip_owner=; paperclip_ppid=",
+    '  { while read -r paperclip_key paperclip_value paperclip_rest; do case $paperclip_key in Uid:) paperclip_owner=$paperclip_value;; PPid:) paperclip_ppid=$paperclip_value;; esac; done < "/proc/$1/status"; } 2>/dev/null',
+    "}",
+    "paperclip_tagged() { grep -qzxF \"$paperclip_tag\" \"/proc/$1/environ\" 2>/dev/null; }",
+    "paperclip_classify() {",
+    "  paperclip_class=other",
+    '  paperclip_status "$1"',
+    '  [ "$paperclip_owner" = "$paperclip_uid" ] || [ "$paperclip_uid" = 0 ] || return 0',
+    '  paperclip_tagged "$1"; paperclip_seen=$?',
+    "  case $paperclip_seen in 0) paperclip_class=tagged; return 0;; esac",
+    '  [ "$paperclip_owner" = "$paperclip_uid" ] || return 0',
+    '  paperclip_stat=; { read -r paperclip_stat < "/proc/$1/stat"; } 2>/dev/null',
+    '  set -- ${paperclip_stat##*) }',
+    '  case "$1" in ""|Z|X) return 0;; esac',
+    '  case "${20}" in ""|*[!0-9]*) ;; *) [ $((paperclip_btime + ${20} / paperclip_hz)) -lt "$paperclip_since" ] && return 0;; esac',
+    "  paperclip_depth=0",
+    '  while [ "$paperclip_depth" -lt 64 ]; do',
+    "    paperclip_depth=$((paperclip_depth + 1))",
+    '    paperclip_parent=$paperclip_ppid',
+    '    [ "$paperclip_parent" = 1 ] && break',
+    '    paperclip_status "$paperclip_parent"',
+    '    [ -z "$paperclip_owner" ] && break',
+    '    [ "$paperclip_owner" = "$paperclip_uid" ] || return 0',
+    '    paperclip_tagged "$paperclip_parent"',
+    "    case $? in 0) paperclip_class=tagged; return 0;; 1) paperclip_seen=1;; esac",
+    "  done",
+    '  [ "$paperclip_seen" = 1 ] && return 0',
+    "  paperclip_class=unknown",
+    "}",
+    "paperclip_scan() {",
+    "  paperclip_pids=; paperclip_unknown=",
+    "  for paperclip_dir in /proc/[0-9]*; do",
+    '    paperclip_pid=${paperclip_dir#/proc/}',
+    '    paperclip_classify "$paperclip_pid"',
+    "    case $paperclip_class in",
+    '      tagged) paperclip_pids="$paperclip_pids $paperclip_pid";;',
+    '      unknown) paperclip_unknown="$paperclip_unknown $paperclip_pid";;',
+    "    esac",
+    "  done",
+    "}",
+    "paperclip_try=0",
+    "while :; do",
+    "  paperclip_scan",
+    '  if [ -z "$paperclip_pids" ]; then',
+    '    [ -n "$paperclip_unknown" ] && exit 5',
+    `    echo ${SSH_RUN_STOPPED_MARKER}; exit 0`,
+    "  fi",
+    '  paperclip_try=$((paperclip_try + 1))',
+    '  [ "$paperclip_try" -gt 10 ] && exit 4',
+    "  paperclip_held=",
+    '  while [ "$paperclip_pids" != "$paperclip_held" ] && [ "$paperclip_try" -le 10 ]; do',
+    '    paperclip_held=$paperclip_pids; paperclip_try=$((paperclip_try + 1))',
+    '    kill -STOP $paperclip_pids 2>/dev/null',
+    "    paperclip_scan",
+    "  done",
+    '  kill -KILL $paperclip_held $paperclip_pids 2>/dev/null',
+    "  sleep 1",
+    "done",
+  ].join("\n");
+}
+
+export async function stopAndVerifySshRun(config: SshConnectionConfig, runId: string, runAgeSec: number): Promise<boolean> {
+  try {
+    const result = await runSshCommand(config, buildSshRunStopScript(runId, runAgeSec), { timeoutMs: 30_000 });
+    return result.stdout.split("\n").includes(SSH_RUN_STOPPED_MARKER);
+  } catch {
+    return false;
+  }
 }
 
 export async function syncDirectoryToSsh(input: {
