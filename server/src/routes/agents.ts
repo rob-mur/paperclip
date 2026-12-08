@@ -1331,11 +1331,18 @@ export function agentRoutes(
       ? await access.listPrincipalGrants(agent.companyId, "agent", agent.id)
       : [];
     const hasExplicitTaskAssignGrant = grants.some((grant) => grant.permissionKey === "tasks:assign");
+    // Report the grant as on only while the install route would accept it:
+    // the user who saved it must still be an instance admin.
+    const pluginInstallGrant = grants.find((grant) => grant.permissionKey === "plugins:install");
+    const canInstallPlugins = pluginInstallGrant
+      ? await access.isInstanceAdmin(pluginInstallGrant.grantedByUserId)
+      : false;
 
     if (agent.role === "ceo") {
       return {
         canAssignTasks: true,
         taskAssignSource: "ceo_role" as const,
+        canInstallPlugins,
         membership,
         grants,
       };
@@ -1345,6 +1352,7 @@ export function agentRoutes(
       return {
         canAssignTasks: true,
         taskAssignSource: "agent_creator" as const,
+        canInstallPlugins,
         membership,
         grants,
       };
@@ -1354,6 +1362,7 @@ export function agentRoutes(
       return {
         canAssignTasks: true,
         taskAssignSource: "explicit_grant" as const,
+        canInstallPlugins,
         membership,
         grants,
       };
@@ -1363,6 +1372,7 @@ export function agentRoutes(
       return {
         canAssignTasks: true,
         taskAssignSource: "simple_default" as const,
+        canInstallPlugins,
         membership,
         grants,
       };
@@ -1371,6 +1381,7 @@ export function agentRoutes(
     return {
       canAssignTasks: false,
       taskAssignSource: "none" as const,
+      canInstallPlugins,
       membership,
       grants,
     };
@@ -5240,6 +5251,10 @@ export function agentRoutes(
     const existing = await getAccessibleResource(req, res, svc.getById(id), "Agent not found");
     if (!existing) return;
 
+    // Plugin install runs code on the host for the whole instance, so only an
+    // instance admin may grant or remove it. No agent may, including the CEO.
+    if (typeof req.body.canInstallPlugins === "boolean") assertInstanceAdmin(req);
+
     if (req.actor.type === "agent") {
       const actorAgent = req.actor.agentId ? await svc.getById(req.actor.agentId) : null;
       if (!actorAgent || actorAgent.companyId !== existing.companyId) {
@@ -5271,7 +5286,9 @@ export function agentRoutes(
           at: new Date().toISOString(),
         } }
       : req.body;
-    const agent = await svc.updatePermissions(id, permissionsPatch, { actorAgentId: req.actor.type === "agent" ? req.actor.agentId : null });
+    // canInstallPlugins is a grant, not a saved permissions field.
+    const { canInstallPlugins, ...storedPermissionsPatch } = permissionsPatch as typeof permissionsPatch & { canInstallPlugins?: boolean };
+    const agent = await svc.updatePermissions(id, storedPermissionsPatch, { actorAgentId: req.actor.type === "agent" ? req.actor.agentId : null });
     if (!agent) {
       res.status(404).json({ error: "Agent not found" });
       return;
@@ -5294,6 +5311,17 @@ export function agentRoutes(
       req.actor.type === "board" ? (req.actor.userId ?? null) : null,
     );
 
+    if (typeof canInstallPlugins === "boolean") {
+      await access.setPrincipalPermission(
+        agent.companyId,
+        "agent",
+        agent.id,
+        "plugins:install",
+        canInstallPlugins,
+        req.actor.type === "board" ? (req.actor.userId ?? null) : null,
+      );
+    }
+
     const actor = getActorInfo(req);
     await logActivity(db, {
       companyId: agent.companyId,
@@ -5309,6 +5337,7 @@ export function agentRoutes(
         canCreateAgents: agent.permissions?.canCreateAgents ?? false,
         canCreateSkills: agent.permissions?.canCreateSkills ?? true,
         canAssignTasks: effectiveCanAssignTasks,
+        ...(typeof canInstallPlugins === "boolean" ? { canInstallPlugins } : {}),
         trustPreset: agent.permissions?.trustPreset ?? "standard",
       },
     });
