@@ -2766,6 +2766,69 @@ describe("agent permission routes", () => {
     expect(res.body.error).toBe("Heartbeat run not found");
     expect(mockHeartbeatService.cancelRun).not.toHaveBeenCalled();
   });
+
+  describe("heartbeat cancellation by agents (MAC-111)", () => {
+    const targetRunId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaab";
+    const otherAgentId = "55555555-5555-4555-8555-555555555555";
+    const callerRunId = "66666666-6666-4666-8666-666666666666";
+    const issueId = "77777777-7777-4777-8777-777777777777";
+    const targetRun = {
+      id: targetRunId, companyId, agentId: otherAgentId, status: "running", scopeKind: "company",
+      issueId, nativeIssueId: null, contextSnapshot: { issueId }, startedAt: new Date(),
+    };
+    const agentActor = { type: "agent" as const, agentId, companyId, runId: callerRunId, source: "agent_jwt" as const };
+
+    beforeEach(() => {
+      mockHeartbeatService.getRun.mockResolvedValue(targetRun);
+      mockHeartbeatService.cancelRun.mockResolvedValue({ ...targetRun, status: "cancelled" });
+    });
+
+    it("lets a board user cancel as before", async () => {
+      const app = await createApp({ type: "board", userId: "board-user", source: "session", isInstanceAdmin: false, companyIds: [companyId] });
+      const res = await requestApp(app, (baseUrl) => request(baseUrl).post(`/api/heartbeat-runs/${targetRunId}/cancel`).send({}));
+      expect(res.status).toBe(200);
+      expect(mockHeartbeatService.cancelRun).toHaveBeenCalledWith(targetRunId, "Cancelled by a board operator", expect.objectContaining({
+        resultJson: { cancelledByActorType: "user", cancelledByUserId: "board-user" },
+      }));
+      expect(mockAccessService.decide).not.toHaveBeenCalledWith(expect.objectContaining({ action: "tasks:manage_active_checkouts" }));
+    });
+
+    it("lets an agent with tasks:manage_active_checkouts cancel another agent's run", async () => {
+      const app = await createApp(agentActor);
+      const res = await requestApp(app, (baseUrl) => request(baseUrl).post(`/api/heartbeat-runs/${targetRunId}/cancel`).send({}));
+      expect(res.status).toBe(200);
+      expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
+        action: "tasks:manage_active_checkouts",
+        resource: expect.objectContaining({ type: "issue", companyId, issueId, assigneeAgentId: otherAgentId }),
+      }));
+      expect(mockHeartbeatService.cancelRun).toHaveBeenCalledWith(targetRunId, "Cancelled by agent Builder", expect.objectContaining({
+        resultJson: { cancelledByActorType: "agent", cancelledByAgentId: agentId },
+      }));
+      expect(mockLogActivity).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+        actorType: "agent", actorId: agentId, agentId, runId: callerRunId, action: "heartbeat.cancelled", entityId: targetRunId,
+      }));
+    });
+
+    it("denies an agent without the grant", async () => {
+      mockAccessService.decide.mockImplementation(async (input: { action?: string }) => ({
+        allowed: input.action !== "tasks:manage_active_checkouts",
+        reason: input.action !== "tasks:manage_active_checkouts" ? "allow_explicit_grant" : "deny_missing_grant",
+        explanation: "test",
+      }));
+      const app = await createApp(agentActor);
+      const res = await requestApp(app, (baseUrl) => request(baseUrl).post(`/api/heartbeat-runs/${targetRunId}/cancel`).send({}));
+      expect(res.status).toBe(403);
+      expect(mockHeartbeatService.cancelRun).not.toHaveBeenCalled();
+    });
+
+    it("does not let an agent cancel its own current run", async () => {
+      mockHeartbeatService.getRun.mockResolvedValue({ ...targetRun, id: callerRunId, agentId });
+      const app = await createApp(agentActor);
+      const res = await requestApp(app, (baseUrl) => request(baseUrl).post(`/api/heartbeat-runs/${callerRunId}/cancel`).send({}));
+      expect(res.status).toBe(409);
+      expect(mockHeartbeatService.cancelRun).not.toHaveBeenCalled();
+    });
+  });
 });
 
 vi.mock("../services/agent-lifecycle.js", async (importOriginal) => {
