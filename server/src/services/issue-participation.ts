@@ -114,14 +114,23 @@ export function directHumanCommentCondition() {
   )`;
 }
 
+// A pending request waits on `userId` when it names them, or when it names no
+// one and they are the person responsible for the task. The second case covers
+// tasks an agent created that the person never touched (MAC-92).
 export function pendingUserRequestRowCondition(companyId: string, userId: string, after?: SQL) {
   return sql<boolean>`(${issueThreadInteractions.companyId} = ${companyId}
       AND ${issueThreadInteractions.issueId} = ${issues.id}
       AND ${issueThreadInteractions.status} = 'pending'
       AND ${issues.status} NOT IN ('done', 'cancelled')
       AND ${activeIssueInteractionCondition()}
-      AND ${issueThreadInteractions.addresseeUserId} = ${userId}
       AND ${issueThreadInteractions.addresseeAgentId} IS NULL
+      AND (
+        ${issueThreadInteractions.addresseeUserId} = ${userId}
+        OR (
+          ${issueThreadInteractions.addresseeUserId} IS NULL
+          AND ${issues.responsibleUserId} = ${userId}
+        )
+      )
       AND (
         ${issueThreadInteractions.effectiveResolverPolicy} <> 'not_creator'
         OR ${issueThreadInteractions.createdByUserId} IS DISTINCT FROM ${userId}

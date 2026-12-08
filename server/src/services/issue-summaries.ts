@@ -65,7 +65,7 @@ export async function listIssueNavigationState(
     kind: string; id: string; unread: boolean; participant: boolean; archived: boolean; total: number; unread_count: number;
   }>(sql`
     with navigation_candidates as materialized (
-      select ${issues.id}, ${issues.parentId}, ${issues.conversationAgentId},
+      select ${issues.id}, ${issues.parentId}, ${issues.conversationAgentId}, ${issues.responsibleUserId},
         case when ${issues.id} in (${requested}) then not (${inboxVisibleForUserCondition(companyId, userId)}) else false end as archived
       from ${issues}
       where ${issues.companyId} = ${companyId} and ${issues.hiddenAt} is null
@@ -88,7 +88,8 @@ export async function listIssueNavigationState(
       union
       select c.id from navigation_candidates c join ${issueThreadInteractions}
         on ${issueThreadInteractions.issueId} = c.id and ${issueThreadInteractions.companyId} = ${companyId}
-        where ${issueThreadInteractions.status} = 'pending' and ${issueThreadInteractions.addresseeUserId} = ${userId}
+        where ${issueThreadInteractions.status} = 'pending' and (${issueThreadInteractions.addresseeUserId} = ${userId}
+          or (${issueThreadInteractions.addresseeUserId} is null and c.responsible_user_id = ${userId}))
       union
       select c.id from navigation_candidates c join ${activityLog}
         on ${activityLog.details}->'receipt'->>'issueId' = c.id::text and ${activityLog.companyId} = ${companyId}
@@ -111,7 +112,7 @@ export async function listIssueNavigationState(
     ), navigation_facts as (
       select ${issues.id}, ${issues.companyId}, ${issues.parentId}, ${issues.status},
         ${issues.conversationAgentId}, ${issues.createdByUserId}, ${issues.createdByAgentId},
-        ${issues.assigneeUserId}, ${issues.createdAt}, ${issues.originKind},
+        ${issues.assigneeUserId}, ${issues.responsibleUserId}, ${issues.createdAt}, ${issues.originKind},
         comments.last_comment_at, comments.last_external_comment_at,
         ${issueReadStates.lastReadAt} as last_read_at
       from navigation_candidates c join unread_participants possible on possible.id = c.id

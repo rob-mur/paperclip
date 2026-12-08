@@ -30,4 +30,4 @@ upstream stable release tag with our patches on top, one commit per patch.
 
 | # | Patch | Upstream | Remove when |
 |---|-------|----------|-------------|
-| - | (none yet) | | |
+| 1 | Inbox lists open questions on tasks you are responsible for, and task navigation counts them as unread (MAC-92, MAC-244) | Not reported yet; filing waits on the owner's word | Upstream Mine inbox lists an open-recipient pending request to the task's responsible person: `inbox-mine-candidates.test.ts` "lists an agent-created task with an open question…" passes on the new tag without this commit |
