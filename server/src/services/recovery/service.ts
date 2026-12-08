@@ -950,7 +950,9 @@ function isOperatorCancelledRun(
   const result = parseObject(latestRun.resultJson);
   return (
     result.cancelledByActorType === "user" ||
-    result.cancelledByActorType === "board"
+    result.cancelledByActorType === "board" ||
+    // An authorized agent stopped this run on purpose (MAC-111).
+    result.cancelledByActorType === "agent"
   );
 }
 

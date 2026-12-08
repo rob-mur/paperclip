@@ -25,7 +25,8 @@ export type RunSnapshot = {
   conversationContinuation?: boolean;
   /**
    * True when a person deliberately stopped this run: the board cancel route
-   * (`resultJson.cancelledByActorType` of `user`/`board`), an operator interrupt,
+   * (`resultJson.cancelledByActorType` of `user`/`board`, or `agent` when an
+   * authorized agent stopped it), an operator interrupt,
    * or an agent pause. Release must not immediately re-queue such a run.
    */
   operatorStopped?: boolean;
