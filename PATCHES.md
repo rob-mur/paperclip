@@ -1,0 +1,33 @@
+# Local patches on this fork
+
+This fork runs Paperclip on our own server. Branch `master` mirrors upstream
+`paperclipai/paperclip` and carries nothing of ours. Branch `rob/patches` is an
+upstream stable release tag with our patches on top, one commit per patch.
+
+## Rules
+
+- A patch goes in only when the bug is reported upstream and has gone about a
+  week without a fix. The owner can waive the week for one named patch.
+- Each patch is one commit. Its message has two trailers:
+  - `Upstream:` the upstream issue or PR.
+  - `Remove when:` the exact condition that lets us drop it.
+- Nothing from this fork goes upstream without the owner's word on that exact
+  item.
+
+## Following upstream
+
+- On each new upstream stable tag (not canaries), rebase `rob/patches` onto it.
+  Rebase, not merge, so the patches stay a short list that is easy to read and
+  to drop: `git log <tag>..rob/patches`.
+- Before the rebase, check each patch's `Remove when:` condition. Drop the
+  patches whose condition is met.
+- The Open-Source Maintainer agent does the rebase and resolves conflicts. If a
+  conflict changes what a patch does, the owner decides.
+- Each rebase that ships is tagged `v<upstream version>-rob.<n>`, for example
+  `v2026.1207.0-rob.1`.
+
+## Current patches
+
+| # | Patch | Upstream | Remove when |
+|---|-------|----------|-------------|
+| 1 | Inbox lists open questions on tasks you are responsible for, and task navigation counts them as unread (MAC-92, MAC-244) | Not reported yet; filing waits on the owner's word | Upstream Mine inbox lists an open-recipient pending request to the task's responsible person: `inbox-mine-candidates.test.ts` "lists an agent-created task with an open question…" passes on the new tag without this commit |
