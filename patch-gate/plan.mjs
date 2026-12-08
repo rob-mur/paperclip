@@ -107,7 +107,14 @@ async function matrix({ planFile, baseCached }) {
   for (const tree of planned.trees) {
     if (tree.kind === "base" && baseCached) continue;
     for (const lane of LANES) {
-      include.push({ tree: tree.id, sha: tree.sha, lane: lane.id, history: lane.fullHistory ? 0 : 1, rust: Boolean(lane.rust) });
+      include.push({
+        tree: tree.id,
+        sha: tree.sha,
+        lane: lane.id,
+        history: lane.fullHistory ? 0 : 1,
+        rust: Boolean(lane.rust),
+        name: `lane-${tree.id}-${lane.id}`,
+      });
     }
   }
   output("matrix", { include });

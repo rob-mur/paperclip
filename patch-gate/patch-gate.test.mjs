@@ -141,3 +141,74 @@ test("parses the changed lines of a zero-context diff", () => {
   const diff = "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -3,0 +4,2 @@\n+a\n+b\n@@ -10 +12 @@\n-c\n+d\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
   assert.deepEqual(parseChangedLines(diff), { "x.ts": [4, 5, 12] });
 });
+
+// Reruns: base passes x; p1 fails x (and so the lane), p2 still fails x.
+const rerunPlan = {
+  stack: "s", stackSha: "c2", baseRef: "v1.0.0", baseSha: "b0",
+  trees: [
+    { id: "base", kind: "base", sha: "b0" },
+    { id: "p1", kind: "prefix", patchIndex: 1, sha: "c1", subject: "one", changedFiles: [], changedLines: {} },
+    { id: "p2", kind: "prefix", patchIndex: 2, sha: "c2", subject: "two", whole: true, changedFiles: [], changedLines: {} },
+  ],
+};
+const okChecks = { "test:vitest|a.test.ts|x": "passed", "lane:server-1of8": "passed" };
+const badChecks = { "test:vitest|a.test.ts|x": "failed", "lane:server-1of8": "failed" };
+const rerunResults = {
+  base: { "server-1of8": lane("base", okChecks) },
+  p1: { "server-1of8": lane("p1", badChecks) },
+  p2: { "server-1of8": lane("p2", badChecks) },
+};
+
+test("triage asks to rerun each lane once, on the tree where the failure appeared", () => {
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults });
+  assert.deepEqual(report.toConfirm, [{ tree: "p1", sha: "c1", lane: "server-1of8" }]);
+  assert.equal(report.confirmed, false);
+});
+
+test("a failure that repeats in every rerun is a regression", () => {
+  const report = compareStack({
+    plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults,
+    confirmations: { p1: { "server-1of8": [lane("p1", badChecks), lane("p1", badChecks)] } },
+  });
+  assert.equal(report.verdict, "regressed");
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [1]);
+  assert.deepEqual(report.trees[0].introduced.map((r) => r.confirm), ["confirmed", "confirmed"]);
+});
+
+test("a failure that passes in a rerun is flaky on every tree and does not count", () => {
+  const report = compareStack({
+    plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults,
+    confirmations: { p1: { "server-1of8": [lane("p1", badChecks), lane("p1", okChecks)] } },
+  });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.trees.map((t) => t.status), ["pass", "pass"]);
+  assert.deepEqual(report.trees[0].flaky.map((r) => r.attempts), [["failed", "passed"], ["failed", "passed"]]);
+  assert.match(renderSummary(report), /flaky, not counted: server-1of8: `test a.test.ts › x`.*reruns: failed, passed/);
+});
+
+test("a lane exit failure explained only by a different flaky test is flaky", () => {
+  const otherFlaky = { "test:vitest|a.test.ts|x": "passed", "test:vitest|b.test.ts|y": "failed", "lane:server-1of8": "failed" };
+  const report = compareStack({
+    plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults,
+    confirmations: { p1: { "server-1of8": [lane("p1", otherFlaky), lane("p1", otherFlaky)] } },
+  });
+  assert.equal(report.ok, true);
+});
+
+test("a lane that crashes in every rerun with no test to blame is a regression", () => {
+  const crashChecks = { "lane:server-1of8": "failed" };
+  const results = { ...rerunResults, p1: { "server-1of8": lane("p1", crashChecks) }, p2: { "server-1of8": lane("p2", crashChecks) } };
+  const report = compareStack({
+    plan: rerunPlan, lanes: ["server-1of8"], results,
+    confirmations: { p1: { "server-1of8": [lane("p1", crashChecks), lane("p1", crashChecks)] } },
+  });
+  assert.equal(report.verdict, "regressed");
+  assert.deepEqual(report.trees[1].regressions.map((r) => r.id), ["lane:server-1of8"]);
+});
+
+test("missing reruns keep the regression and make the gate incomplete", () => {
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults, confirmations: {} });
+  assert.equal(report.ok, false);
+  assert.ok(report.incomplete.includes("confirm/p1/server-1of8"));
+  assert.equal(report.trees[0].regressions.length, 2);
+});

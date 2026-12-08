@@ -1,0 +1,94 @@
+# One gate lane per matrix entry: checks out the tree, runs the lane with
+# upstream's scripts and uploads result.json + lane.log as artifact <name>.
+# Called by patch-gate.yml for the first pass and for the reruns.
+name: Patch gate lanes
+
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: JSON job matrix; each entry has tree, sha, lane, history, rust, name
+        type: string
+        required: true
+      base_sha:
+        type: string
+        required: true
+      gate_sha:
+        description: Commit of ci/patch-gate whose scripts run the lanes
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  lane:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    steps:
+      - name: Check out the tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: ${{ matrix.history }}
+          persist-credentials: false
+
+      # The gate's scripts live outside the tree, so no upstream check sees them.
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.gate_sha }}
+          path: _gate
+          persist-credentials: false
+      - name: Move the gate out of the tree
+        run: mv _gate "$RUNNER_TEMP/gate"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        env:
+          NPM_CONFIG_AUDIT: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        with:
+          version: 9.15.4
+
+      - name: Install the pinned Runner Rust toolchain
+        if: matrix.rust
+        working-directory: packages/paperclip-runner
+        run: rustup show
+
+      - name: Install dependencies (upstream's action)
+        if: hashFiles('.github/actions/setup-ci-dependencies/action.yml') != ''
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Install dependencies
+        if: hashFiles('.github/actions/setup-ci-dependencies/action.yml') == ''
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the lane
+        run: >-
+          node "$RUNNER_TEMP/gate/patch-gate/run-lane.mjs"
+          --lane "${{ matrix.lane }}" --tree "${{ matrix.tree }}"
+          --base-sha "${{ inputs.base_sha }}"
+          --tree-sha "${{ matrix.sha }}"
+          --out "$RUNNER_TEMP/out/${{ matrix.name }}"
+
+      - name: Upload the lane result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.name }}
+          path: ${{ runner.temp }}/out/${{ matrix.name }}
+          if-no-files-found: ignore
+          retention-days: 14
+
