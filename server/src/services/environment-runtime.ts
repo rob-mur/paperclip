@@ -48,6 +48,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { currentControllerProcess } from "./controller-process-identity.js";
 import { pendingCleanupMetadataObjectSql } from "./environment-cleanup-state.js";
 import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { isNotNull, isNull } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companySecrets, companySecretVersions, environmentLeases, heartbeatRuns } from "@paperclipai/db";
 import type {
@@ -64,6 +65,7 @@ import type {
 import { resolveDeclaredSandboxCapabilities } from "@paperclipai/shared";
 import type { EffectiveExecutionCapabilities } from "@paperclipai/adapter-utils/execution-target";
 import { MAX_SANDBOX_SYNC_TIMEOUT_MS } from "@paperclipai/adapter-utils/sandbox-managed-runtime";
+import { stopAndVerifySshRun } from "@paperclipai/adapter-utils/ssh";
 import type { RunnerIngressEndpoint } from "@paperclipai/adapter-utils/runner-connectivity";
 import type {
   CommandManagedDuplexChannel,
@@ -1237,6 +1239,29 @@ function createLocalEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
   };
 }
 
+/** Kill what is left of the lease's run on its SSH host and return a stop
+ * receipt only when the host confirms none of the run's processes remain. */
+async function sshRunStopReceipt(db: Db, environment: Environment,
+  lease: Pick<EnvironmentLease, "id" | "companyId" | "heartbeatRunId" | "issueId" | "provider" | "providerLeaseId"
+    | "metadata" | "acquiredAt">) {
+  if (!lease.heartbeatRunId) return undefined;
+  try {
+    const parsed = await resolveEnvironmentDriverConfigForRuntime(db, lease.companyId, environment, {
+      issueId: lease.issueId,
+      heartbeatRunId: lease.heartbeatRunId,
+    });
+    if (parsed.driver !== "ssh") return undefined;
+    const target = lease.metadata ?? {};
+    if (target.host !== parsed.config.host || target.port !== parsed.config.port
+      || target.username !== parsed.config.username) return undefined;
+    const runAgeSec = Math.max(0, Math.ceil((Date.now() - new Date(lease.acquiredAt).getTime()) / 1000)) + 5;
+    if (!await stopAndVerifySshRun(parsed.config, lease.heartbeatRunId, runAgeSec)) return undefined;
+    return remoteTerminationReceipt(lease, { providerLeaseId: lease.providerLeaseId, state: "stopped" });
+  } catch {
+    return undefined;
+  }
+}
+
 function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
   const environmentsSvc = environmentService(db);
 
@@ -1278,7 +1303,13 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
     },
 
     async releaseRunLease(input) {
-      return await environmentsSvc.releaseLease(input.lease.id, input.status);
+      // Continuing after a stopped run needs proof that nothing from it still
+      // runs on the host. Kill what is left of the run there and record a stop
+      // receipt only when the host confirms none of its processes remain.
+      // Without that proof the lease is released as before, with no receipt.
+      const termination = await sshRunStopReceipt(db, input.environment, input.lease);
+      return await environmentsSvc.releaseLease(input.lease.id, input.status,
+        termination ? { cleanupStatus: "success", remoteExecutionTermination: termination } : undefined);
     },
 
     async realizeWorkspace(input) {
@@ -4112,6 +4143,43 @@ export function environmentRuntimeService(
 
   return {
     getDriver,
+
+    /**
+     * An SSH lease released without a stop receipt (the host could not be
+     * reached at release time, or a build before the receipt released it)
+     * leaves its cancelled run without stop proof, and nothing retried it.
+     * Ask the host again: record the receipt only when it confirms none of the
+     * run's processes remain. Leases whose cleanup recorded an outcome are left
+     * alone. Returns the number of leases that gained a receipt.
+     */
+    async confirmReleasedSshRunStops(runIds: string[]): Promise<number> {
+      if (runIds.length === 0) return 0;
+      const rows = await db.select().from(environmentLeases).where(and(
+        inArray(environmentLeases.heartbeatRunId, runIds),
+        eq(environmentLeases.provider, "ssh"),
+        inArray(environmentLeases.status, ["released", "expired", "failed"]),
+        isNotNull(environmentLeases.releasedAt),
+        isNull(environmentLeases.cleanupStatus),
+      ));
+      let confirmed = 0;
+      for (const lease of rows) {
+        if (!lease.environmentId) continue;
+        const environment = await environmentsSvc.getById(lease.environmentId);
+        if (environment?.driver !== "ssh") continue;
+        const termination = await sshRunStopReceipt(db, environment, lease);
+        if (!termination) continue;
+        const updated = await writeEnvironmentCleanup(db, tx => tx.update(environmentLeases).set({
+          cleanupStatus: "success",
+          metadata: sql`coalesce(${environmentLeases.metadata}, '{}'::jsonb) || ${JSON.stringify({ remoteExecutionTermination: termination })}::jsonb`,
+          updatedAt: new Date(),
+        }).where(and(eq(environmentLeases.id, lease.id), eq(environmentLeases.status, lease.status),
+          isNotNull(environmentLeases.releasedAt), isNull(environmentLeases.cleanupStatus)))
+          .returning({ id: environmentLeases.id }),
+        { companyId: lease.companyId, runId: lease.heartbeatRunId ?? undefined, leaseId: lease.id });
+        confirmed += updated.length;
+      }
+      return confirmed;
+    },
 
     async destroyRemoteWorkspaceLease(input: {
       companyId: string; workspaceId: string; leaseId: string; environmentId: string; providerLeaseId: string;
