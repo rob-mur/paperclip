@@ -171,6 +171,9 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   // tasks:manage_active_checkouts and never for the caller's own run.
   { method: "POST", path: /^\/api\/heartbeat-runs\/[^/]+\/cancel$/ },
   { method: "GET", path: /^\/api\/heartbeat-runs\/[^/]+\/(?:events|log|workspace-operations|issues)$/ },
+  // Install a plugin. The server allows an agent only with an explicit
+  // plugins:install grant, which no agent holds by default.
+  { method: "POST", path: /^\/api\/plugins\/install$/ },
   { method: "GET", path: /^\/api\/issues\/[^/]+\/(?:runs|recovery-actions)$/ },
 
   // Task-bound email actions. Company, inbox ownership, task/run authority,

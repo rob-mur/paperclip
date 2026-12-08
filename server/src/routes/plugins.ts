@@ -763,6 +763,28 @@ export function pluginRoutes(
       })));
   }
 
+  /**
+   * Board actors need instance admin. An agent needs an explicit
+   * `plugins:install` grant in its own company. No role or default grant set
+   * includes it, so an operator must turn it on for each agent by name.
+   */
+  async function assertCanInstallPlugins(req: Request): Promise<void> {
+    if (req.actor.type !== "agent") {
+      assertInstanceAdmin(req);
+      return;
+    }
+    const { agentId, companyId } = req.actor;
+    if (!agentId || !companyId) throw forbidden("Agent authentication required");
+    const decision = await authorizationService(db).decidePrincipalGrant({
+      companyId,
+      principalType: "agent",
+      principalId: agentId,
+      permissionKey: "plugins:install",
+      action: "plugins:install",
+    });
+    if (!decision.allowed) throw forbidden("Missing permission: plugins:install");
+  }
+
   function assertPluginBridgeScope(req: Request, companyId: unknown): string | undefined {
     if (companyId === undefined || companyId === null) {
       assertInstanceAdmin(req);
@@ -1188,7 +1210,7 @@ export function pluginRoutes(
    * - `500` — installation succeeded but manifest is missing (indicates a loader bug)
    */
   router.post("/plugins/install", async (req, res) => {
-    assertInstanceAdmin(req);
+    await assertCanInstallPlugins(req);
     assertPluginManagementVisible();
     const { packageName, version, isLocalPath } = req.body as PluginInstallRequest;
 
