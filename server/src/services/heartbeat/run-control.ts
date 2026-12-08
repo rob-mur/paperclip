@@ -134,7 +134,7 @@ import {
   closeWarmNativeSessionsForEnvironment,
 } from "../native-runtime/index.js";
 import { runningProcesses } from "../../adapters/index.js";
-import { parseObject } from "../../adapters/utils.js";
+import { parseObject, stopRunningProcess } from "../../adapters/utils.js";
 import { resumePreservedResultFinalization } from "../preserved-result-finalization.js";
 import { isNativeRunnerOwnershipHeld, nativeManualAdmissionOwnerColumns, nativeRunnerOwnershipNotHeldCondition } from "../native-runtime/native-runner-ownership.js";
 import { readNativeStartupCleanup, acknowledgeNativeStartupCleanup } from "../native-runtime/native-startup-cleanup.js";
@@ -1652,16 +1652,23 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
               }
             }
             if (running) {
-              await terminateHeartbeatRunProcess({
-                pid: running.child.pid,
-                processGroupId: running.processGroupId,
+              await stopRunningProcess(running, {
                 // Codex handles Ctrl-C by cancelling its tool sessions. SIGTERM
                 // can leave commands in their separate process groups alive.
-                signal: !control && agent?.adapterType === "codex_local" ? "SIGINT" : undefined,
+                signal: !control && agent?.adapterType === "codex_local" ? "SIGINT" : "SIGTERM",
+                // The remote group gets SIGTERM whatever the adapter: the
+                // Ctrl-C handling above is for the local Codex process.
+                remoteSignal: "SIGTERM",
                 graceMs: cancellationTerminationGraceMs(
                   running.graceSec,
                   options.terminationGraceMs,
                 ),
+                stopLocal: (signal, graceMs) => terminateHeartbeatRunProcess({
+                  pid: running.child.pid,
+                  processGroupId: running.processGroupId,
+                  signal,
+                  graceMs,
+                }),
               });
             }
             terminationSettled = true;
