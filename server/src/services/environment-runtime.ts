@@ -74,7 +74,7 @@ import type {
   PluginEnvironmentSyncResult,
   PluginSyncOperation,
 } from "@paperclipai/plugin-sdk";
-import { ensureSshWorkspaceReady } from "@paperclipai/adapter-utils/ssh";
+import { ensureSshWorkspaceReady, stopAndVerifySshRun } from "@paperclipai/adapter-utils/ssh";
 import {
   getActiveStepContext,
   runWithRuntimeParent,
@@ -1266,7 +1266,28 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
     },
 
     async releaseRunLease(input) {
-      return await environmentsSvc.releaseLease(input.lease.id, input.status);
+      // Continuing after a stopped run needs proof that nothing from it still
+      // runs on the host. Kill what is left of the run there and record a stop
+      // receipt only when the host confirms none of its processes remain.
+      // Without that proof the lease is released as before, with no receipt.
+      let termination: ReturnType<typeof remoteTerminationReceipt>;
+      if (input.lease.heartbeatRunId) {
+        try {
+          const parsed = await resolveEnvironmentDriverConfigForRuntime(db, input.lease.companyId, input.environment, {
+            issueId: input.lease.issueId,
+            heartbeatRunId: input.lease.heartbeatRunId,
+          });
+          if (parsed.driver === "ssh" && await stopAndVerifySshRun(parsed.config, input.lease.heartbeatRunId)) {
+            termination = remoteTerminationReceipt(input.lease, {
+              providerLeaseId: input.lease.providerLeaseId, state: "stopped",
+            });
+          }
+        } catch {
+          termination = undefined;
+        }
+      }
+      return await environmentsSvc.releaseLease(input.lease.id, input.status,
+        termination ? { cleanupStatus: "success", remoteExecutionTermination: termination } : undefined);
     },
 
     async realizeWorkspace(input) {
