@@ -1,0 +1,137 @@
+#!/usr/bin/env node
+// Plans a gate run from the stack checked out in the current directory.
+//
+//   node plan.mjs plan --stack <ref> [--name <branch>] [--base <tag-or-sha>] --out <plan.json>
+//     Finds the base stable tag and the patch commits, and writes plan.json.
+//     Writes base_sha, cache_key and trees to $GITHUB_OUTPUT.
+//   node plan.mjs matrix --plan <plan.json> --base-cached <true|false>
+//     Writes the tree x lane job matrix to $GITHUB_OUTPUT.
+
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { parseChangedLines } from "./parse.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+// The files that decide what a lane result contains. They key the base cache.
+const RESULT_INPUTS = ["lanes.mjs", "run-lane.mjs", "parse.mjs"];
+const DOCS_ONLY = new Set(["PATCHES.md"]);
+const STABLE_TAG = /^v\d+\.\d+\.\d+$/;
+
+const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
+const lines = (text) => text.split("\n").filter(Boolean);
+
+function output(name, value) {
+  const text = typeof value === "string" ? value : JSON.stringify(value);
+  if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, `${name}=${text}\n`);
+  console.log(`${name}=${text}`);
+}
+
+export function findBase(stack) {
+  // The newest stable release tag in the stack's history. `git describe` would
+  // pick a canary or beta tag, which the stack is not based on.
+  const tags = lines(git("tag", "--merged", stack, "--sort=-v:refname", "--list", "v*")).filter((tag) => STABLE_TAG.test(tag));
+  if (tags.length === 0) throw new Error(`no stable vX.Y.Z tag in the history of ${stack}`);
+  return tags[0];
+}
+
+function plan({ stack, name = stack, base, out }) {
+  const stackSha = git("rev-parse", `${stack}^{commit}`);
+  const baseRef = base || findBase(stackSha);
+  const baseSha = git("rev-parse", `${baseRef}^{commit}`);
+  git("merge-base", "--is-ancestor", baseSha, stackSha);
+
+  const commits = lines(git("rev-list", "--first-parent", "--reverse", `${baseSha}..${stackSha}`)).map((sha) => ({
+    sha,
+    subject: git("log", "-1", "--format=%s", sha),
+    files: lines(git("diff-tree", "--no-commit-id", "--name-only", "-r", "--root", sha)),
+  }));
+  if (commits.length === 0) throw new Error(`${stack} has no commits on top of ${baseRef}`);
+
+  const trees = [{ id: "base", kind: "base", sha: baseSha, label: `base ${baseRef}`, commits: [], changedFiles: [], changedLines: {} }];
+  let folded = [];
+  for (const commit of commits) {
+    const docsOnly = commit.files.length > 0 && commit.files.every((file) => DOCS_ONLY.has(file));
+    folded.push({ sha: commit.sha, subject: commit.subject, docsOnly });
+    if (docsOnly) continue;
+    const index = trees.length;
+    trees.push({
+      id: `p${index}`,
+      kind: "prefix",
+      patchIndex: index,
+      sha: commit.sha,
+      subject: commit.subject,
+      label: `base + patches 1..${index}`,
+      commits: folded,
+      changedFiles: lines(git("diff", "--name-only", baseSha, commit.sha)),
+      changedLines: parseChangedLines(git("diff", "-U0", "--no-color", "--no-ext-diff", baseSha, commit.sha)),
+    });
+    folded = [];
+  }
+  if (trees.length === 1) throw new Error(`${stack} has only docs commits on top of ${baseRef}`);
+  const last = trees.at(-1);
+  last.whole = true;
+  last.label = `base + whole stack (${last.patchIndex} patches)`;
+  // Docs-only commits after the last patch do not change what runs.
+  const trailing = folded;
+
+  const resultHash = createHash("sha256");
+  for (const file of RESULT_INPUTS) resultHash.update(readFileSync(path.join(here, file)));
+  const cacheKey = `patch-gate-base-v1-${baseSha}-${resultHash.digest("hex").slice(0, 16)}`;
+
+  const result = {
+    schema: "patch-gate.plan@1",
+    stack: name,
+    stackSha,
+    baseRef,
+    baseSha,
+    cacheKey,
+    trailingDocsCommits: trailing,
+    trees,
+  };
+  writeFileSync(out, `${JSON.stringify(result, null, 2)}\n`);
+  output("base_sha", baseSha);
+  output("base_ref", baseRef);
+  output("cache_key", cacheKey);
+  console.log(`patch-gate: ${name} = ${baseRef} + ${trees.length - 1} patches (${commits.length} commits)`);
+  for (const tree of trees) console.log(`  ${tree.id}  ${tree.sha.slice(0, 9)}  ${tree.subject ?? tree.label}`);
+}
+
+async function matrix({ planFile, baseCached }) {
+  const { LANES } = await import("./lanes.mjs");
+  const planned = JSON.parse(readFileSync(planFile, "utf8"));
+  const include = [];
+  for (const tree of planned.trees) {
+    if (tree.kind === "base" && baseCached) continue;
+    for (const lane of LANES) {
+      include.push({ tree: tree.id, sha: tree.sha, lane: lane.id, history: lane.fullHistory ? 0 : 1, rust: Boolean(lane.rust) });
+    }
+  }
+  output("matrix", { include });
+  console.log(`patch-gate: ${include.length} lane jobs${baseCached ? " (base results cached)" : ""}`);
+}
+
+const [command, ...rest] = process.argv.slice(2);
+const { values } = parseArgs({
+  args: rest,
+  options: {
+    stack: { type: "string" },
+    name: { type: "string" },
+    base: { type: "string" },
+    out: { type: "string" },
+    plan: { type: "string" },
+    "base-cached": { type: "string" },
+  },
+});
+if (command === "plan") {
+  if (!values.stack || !values.out) throw new Error("plan needs --stack and --out");
+  plan({ stack: values.stack, name: values.name || values.stack, base: values.base || undefined, out: values.out });
+} else if (command === "matrix") {
+  if (!values.plan) throw new Error("matrix needs --plan");
+  await matrix({ planFile: values.plan, baseCached: values["base-cached"] === "true" });
+} else {
+  throw new Error("usage: plan.mjs plan|matrix ...");
+}

@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { compareLane, compareStack, renderSummary } from "./compare-lib.mjs";
+import { parseChangedLines, parsePolicyFindings, parseProfile, parseTscErrors } from "./parse.mjs";
+
+const lane = (tree, checks, findings = []) => ({ schema: "patch-gate.lane@1", lane: "server-1of8", tree, checks, findings });
+const untouched = { changedFiles: [], changedLines: {} };
+
+test("a check failing on base and with the patches is not ours", () => {
+  const result = compareLane(lane("base", { "test:vitest|a.test.ts|x": "failed" }), lane("p1", { "test:vitest|a.test.ts|x": "failed" }), untouched);
+  assert.deepEqual(result.regressions, []);
+  assert.equal(result.failingOnBoth, 1);
+});
+
+test("a check passing on base and failing with the patches regresses", () => {
+  const result = compareLane(lane("base", { "test:vitest|a.test.ts|x": "passed" }), lane("p1", { "test:vitest|a.test.ts|x": "failed" }), untouched);
+  assert.equal(result.regressions.length, 1);
+  assert.equal(result.regressions[0].file, "a.test.ts");
+});
+
+test("a new failing test counts only in a file the patches touch", () => {
+  const tree = lane("p1", { "test:vitest|a.test.ts|new": "failed", "test:vitest|b.test.ts|other": "failed" });
+  const result = compareLane(lane("base", {}), tree, { changedFiles: ["a.test.ts"], changedLines: {} });
+  assert.deepEqual(result.regressions.map((r) => r.id), ["test:vitest|a.test.ts|new"]);
+  assert.deepEqual(result.unverified.map((r) => r.id), ["test:vitest|b.test.ts|other"]);
+});
+
+test("a test that passed on base and did not run with the patches is a warning", () => {
+  const result = compareLane(lane("base", { "test:vitest|a.test.ts|x": "passed" }), lane("p1", {}), untouched);
+  assert.deepEqual(result.regressions, []);
+  assert.equal(result.notRun.length, 1);
+});
+
+test("a new type error regresses even where base already has type errors", () => {
+  const old = { check: "typecheck", file: "a.ts", line: 3, message: "TS2322: old" };
+  const moved = { ...old, line: 9 };
+  const fresh = { check: "typecheck", file: "b.ts", line: 1, message: "TS2345: new" };
+  const result = compareLane(
+    lane("base", { "typecheck:server": "failed" }, [old]),
+    lane("p1", { "typecheck:server": "failed" }, [moved, fresh]),
+    untouched,
+  );
+  assert.deepEqual(result.regressions.map((r) => r.message), ["TS2345: new"]);
+});
+
+test("a new policy finding counts on our lines or when the check was clean on base", () => {
+  const base = lane("base", { "policy:a": "failed", "policy:b": "passed" }, []);
+  const tree = lane("p1", { "policy:a": "failed", "policy:b": "failed" }, [
+    { check: "policy:a", file: "x.ts", line: 5, message: "x.ts bad" },
+    { check: "policy:a", file: "y.ts", line: 5, message: "y.ts bad" },
+  ]);
+  const result = compareLane(base, tree, { changedFiles: ["x.ts"], changedLines: { "x.ts": [5] } });
+  assert.deepEqual(
+    result.regressions.map((r) => r.id),
+    ["policy:b", "policy:a|x.ts|x.ts bad"],
+  );
+});
+
+test("each regression is attributed to the patch that introduced it", () => {
+  const plan = {
+    stack: "rob/patches",
+    stackSha: "c3",
+    baseRef: "v1.0.0",
+    baseSha: "b0",
+    trees: [
+      { id: "base", kind: "base", sha: "b0" },
+      { id: "p1", kind: "prefix", patchIndex: 1, sha: "c1", subject: "one", changedFiles: [], changedLines: {} },
+      { id: "p2", kind: "prefix", patchIndex: 2, sha: "c2", subject: "two", changedFiles: [], changedLines: {} },
+      { id: "p3", kind: "prefix", patchIndex: 3, sha: "c3", subject: "three", whole: true, changedFiles: [], changedLines: {} },
+    ],
+  };
+  const ok = { "test:vitest|a.test.ts|x": "passed", "lane:server-1of8": "passed" };
+  const broken = { "test:vitest|a.test.ts|x": "failed", "lane:server-1of8": "failed" };
+  const report = compareStack({
+    plan,
+    lanes: ["server-1of8"],
+    results: {
+      base: { "server-1of8": lane("base", ok) },
+      p1: { "server-1of8": lane("p1", ok) },
+      p2: { "server-1of8": lane("p2", broken) },
+      p3: { "server-1of8": lane("p3", broken) },
+    },
+  });
+  assert.equal(report.ok, false);
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [2]);
+  assert.deepEqual(report.trees.map((t) => t.status), ["pass", "regressed", "regressed"]);
+  assert.equal(report.trees[2].introduced.length, 0);
+  assert.match(renderSummary(report), /patch 2 `c2` two: 2/);
+});
+
+test("a missing lane result makes the gate incomplete, not green", () => {
+  const plan = {
+    stack: "s", stackSha: "c1", baseRef: "v1.0.0", baseSha: "b0",
+    trees: [{ id: "base", kind: "base", sha: "b0" }, { id: "p1", kind: "prefix", patchIndex: 1, sha: "c1", subject: "one", whole: true, changedFiles: [], changedLines: {} }],
+  };
+  const report = compareStack({ plan, lanes: ["server-1of8"], results: { base: { "server-1of8": lane("base", {}) } } });
+  assert.equal(report.ok, false);
+  assert.equal(report.verdict, "incomplete");
+  assert.deepEqual(report.incomplete, ["p1/server-1of8"]);
+});
+
+test("a module-boundary finding names a file without a line", () => {
+  const [finding] = parsePolicyFindings("policy:module-boundaries", "- server/src/a.ts (routes): imports a feature internal: \"x\"");
+  assert.equal(finding.file, "server/src/a.ts");
+  assert.equal(finding.line, null);
+  const base = lane("base", { "policy:module-boundaries": "failed" });
+  const tree = lane("p1", { "policy:module-boundaries": "failed" }, [finding]);
+  assert.equal(compareLane(base, tree, { changedFiles: ["server/src/a.ts"], changedLines: {} }).regressions.length, 1);
+  assert.equal(compareLane(base, tree, untouched).regressions.length, 0);
+});
+
+test("parses tsc errors in plain and pretty formats", () => {
+  const log = "server/src/a.ts(12,5): error TS2322: Type 'x' is not assignable.\n\u001b[96mui/src/b.tsx\u001b[0m:3:1 - error TS7006: Parameter 'p' implicitly has an 'any' type.\nnoise";
+  assert.deepEqual(parseTscErrors(log), [
+    { check: "typecheck", file: "server/src/a.ts", line: 12, message: "TS2322: Type 'x' is not assignable." },
+    { check: "typecheck", file: "ui/src/b.tsx", line: 3, message: "TS7006: Parameter 'p' implicitly has an 'any' type." },
+  ]);
+});
+
+test("policy finding identity drops the line number", () => {
+  const [finding] = parsePolicyFindings("policy:x", "error: server/src/a.ts:42:7 imports ui internals");
+  assert.equal(finding.file, "server/src/a.ts");
+  assert.equal(finding.line, 42);
+  assert.equal(finding.message, "error: server/src/a.ts imports ui internals");
+});
+
+test("parses profile records; a failure wins over a pass for the same test", () => {
+  const text = [
+    { framework: "vitest", kind: "test", file: "a.test.ts", name: "suite > x", status: "passed" },
+    { framework: "vitest", kind: "test", file: "a.test.ts", name: "suite > x", status: "failed" },
+    { framework: "vitest", kind: "test", file: "a.test.ts", name: "skipped", status: "skipped" },
+    { framework: "node", kind: "file", file: "b.test.mjs", status: "passed" },
+  ].map((record) => JSON.stringify(record)).join("\n");
+  assert.deepEqual(parseProfile(text), {
+    tests: { "vitest|a.test.ts|suite > x": "failed" },
+    files: { "node|b.test.mjs": "passed" },
+  });
+});
+
+test("parses the changed lines of a zero-context diff", () => {
+  const diff = "diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n@@ -3,0 +4,2 @@\n+a\n+b\n@@ -10 +12 @@\n-c\n+d\n--- a/gone.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n";
+  assert.deepEqual(parseChangedLines(diff), { "x.ts": [4, 5, 12] });
+});

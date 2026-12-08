@@ -1,0 +1,216 @@
+# Patch gate: runs upstream's PR checks on the base release tag and on base +
+# each prefix of our patch stack, and fails only on a check that passes on base
+# and fails with the patches. See patch-gate/README.md.
+#
+# This branch (ci/patch-gate) is ours. It is never pushed upstream.
+name: Patch gate
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Branch with the patch stack (base release tag + one commit per patch)
+        default: rob/patches
+        required: true
+      base:
+        description: Base tag or SHA. Empty finds the newest stable vX.Y.Z tag in the stack's history.
+        default: ""
+        required: false
+  push:
+    branches: [ci/patch-gate]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: patch-gate-${{ inputs.stack || 'rob/patches' }}
+  cancel-in-progress: true
+
+env:
+  STACK: ${{ inputs.stack || 'rob/patches' }}
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      matrix: ${{ steps.matrix.outputs.matrix }}
+      cache_key: ${{ steps.plan.outputs.cache_key }}
+      base_sha: ${{ steps.plan.outputs.base_sha }}
+      base_cached: ${{ steps.base_cache.outputs.cache-hit == 'true' }}
+    steps:
+      - name: Check out the stack
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.STACK }}
+          path: stack
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Test the gate itself
+        run: node --test gate/patch-gate/patch-gate.test.mjs
+
+      - name: Plan the trees
+        id: plan
+        working-directory: stack
+        env:
+          BASE: ${{ inputs.base }}
+        run: node ../gate/patch-gate/plan.mjs plan --stack HEAD --name "$STACK" --base "$BASE" --out ../plan.json
+
+      - name: Look up cached base results
+        id: base_cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.plan.outputs.cache_key }}
+          path: base-results
+          lookup-only: true
+
+      - name: Build the job matrix
+        id: matrix
+        run: node gate/patch-gate/plan.mjs matrix --plan plan.json --base-cached "${{ steps.base_cache.outputs.cache-hit == 'true' }}"
+
+      - name: Upload the plan
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: patch-gate-plan
+          path: plan.json
+          retention-days: 14
+
+  lane:
+    name: ${{ matrix.tree }} / ${{ matrix.lane }}
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
+    steps:
+      - name: Check out the tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: ${{ matrix.history }}
+          persist-credentials: false
+
+      # The gate's scripts live outside the tree, so no upstream check sees them.
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: _gate
+          persist-credentials: false
+      - name: Move the gate out of the tree
+        run: mv _gate "$RUNNER_TEMP/gate"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        env:
+          NPM_CONFIG_AUDIT: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        with:
+          version: 9.15.4
+
+      - name: Install the pinned Runner Rust toolchain
+        if: matrix.rust
+        working-directory: packages/paperclip-runner
+        run: rustup show
+
+      - name: Install dependencies (upstream's action)
+        if: hashFiles('.github/actions/setup-ci-dependencies/action.yml') != ''
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Install dependencies
+        if: hashFiles('.github/actions/setup-ci-dependencies/action.yml') == ''
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the lane
+        run: >-
+          node "$RUNNER_TEMP/gate/patch-gate/run-lane.mjs"
+          --lane "${{ matrix.lane }}" --tree "${{ matrix.tree }}"
+          --base-sha "${{ needs.plan.outputs.base_sha }}"
+          --tree-sha "${{ matrix.sha }}"
+          --out "$RUNNER_TEMP/out/lane-${{ matrix.tree }}-${{ matrix.lane }}"
+
+      - name: Upload the lane result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: lane-${{ matrix.tree }}-${{ matrix.lane }}
+          path: ${{ runner.temp }}/out/lane-${{ matrix.tree }}-${{ matrix.lane }}
+          if-no-files-found: ignore
+          retention-days: 14
+
+  compare:
+    name: Compare with base
+    needs: [plan, lane]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: patch-gate-plan
+
+      - name: Download lane results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: lane-*
+          path: results
+
+      - name: Restore cached base results
+        if: needs.plan.outputs.base_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.plan.outputs.cache_key }}
+          path: base-results
+          fail-on-cache-miss: true
+
+      # Cache the base only when every base lane produced a result.
+      - name: Collect base results for the cache
+        id: base
+        if: needs.plan.outputs.base_cached != 'true'
+        run: node patch-gate/collect-base.mjs --plan plan.json --results results --out base-results
+
+      - name: Cache base results for this tag
+        if: steps.base.outputs.complete == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.plan.outputs.cache_key }}
+          path: base-results
+
+      - name: Compare
+        run: >-
+          node patch-gate/compare.mjs --plan plan.json --results results --results base-results
+          --out patch-gate-report.json
+          ${{ needs.plan.outputs.base_cached == 'true' && '--base-from-cache' || '' }}
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: patch-gate-report
+          path: patch-gate-report.json
+          if-no-files-found: ignore
+          retention-days: 90

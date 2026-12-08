@@ -1,0 +1,149 @@
+#!/usr/bin/env node
+// Runs one gate lane on the tree checked out in the current directory and
+// writes <out>/result.json. It always exits 0 when it could run the lane: the
+// lane's own failure is data for the compare job, not a job failure.
+//
+// Usage: node run-lane.mjs --lane <id> --tree <id> --base-sha <sha> --tree-sha <sha> --out <dir>
+
+import { spawn } from "node:child_process";
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { LANES, POLICY_CHECKS } from "./lanes.mjs";
+import { parsePolicyFindings, parseProfile, parseTscErrors, stripAnsi } from "./parse.mjs";
+
+export const RESULT_SCHEMA = "patch-gate.lane@1";
+
+const { values } = parseArgs({
+  options: {
+    lane: { type: "string" },
+    tree: { type: "string" },
+    "base-sha": { type: "string" },
+    "tree-sha": { type: "string" },
+    out: { type: "string" },
+  },
+});
+for (const name of ["lane", "tree", "base-sha", "tree-sha", "out"]) {
+  if (!values[name]) throw new Error(`missing --${name}`);
+}
+const lane = LANES.find((entry) => entry.id === values.lane);
+if (!lane) throw new Error(`unknown lane ${values.lane}`);
+
+const out = path.resolve(values.out);
+const profileDir = path.join(out, "profile");
+mkdirSync(profileDir, { recursive: true });
+const logFile = path.join(out, "lane.log");
+const log = createWriteStream(logFile);
+
+const env = {
+  ...process.env,
+  CI: "true",
+  PAPERCLIP_CI_FULL: "1",
+  PAPERCLIP_CI_PROFILE: "true",
+  PAPERCLIP_CI_PROFILE_DIR: profileDir,
+  PAPERCLIP_CI_PROFILE_JOB: `patch-gate ${lane.id}`,
+  GATE_BASE_SHA: values["base-sha"],
+  GATE_TREE_SHA: values["tree-sha"],
+  CI_NODE_TEST: existsSync("scripts/ci-profile/node-test.mjs") ? "scripts/ci-profile/node-test.mjs" : "--test",
+};
+
+// Streams output to the job log and to lane.log, and returns it.
+function run(command, args, title) {
+  return new Promise((resolve) => {
+    const started = Date.now();
+    let output = "";
+    const header = `\n::group::${title}\n`;
+    process.stdout.write(header);
+    log.write(`\n=== ${title}\n`);
+    const child = spawn(command, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+    const onData = (chunk) => {
+      const text = chunk.toString();
+      output += text;
+      process.stdout.write(text);
+      log.write(text);
+    };
+    child.stdout.on("data", onData);
+    child.stderr.on("data", onData);
+    child.on("error", (error) => onData(`${error.message}\n`));
+    child.on("close", (code, signal) => {
+      const exitCode = signal ? 1 : (code ?? 1);
+      process.stdout.write(`::endgroup::\n${exitCode === 0 ? "passed" : `FAILED (exit ${exitCode})`}: ${title}\n`);
+      log.write(`=== exit ${exitCode} after ${Math.round((Date.now() - started) / 1000)}s\n`);
+      resolve({ exitCode, output });
+    });
+  });
+}
+
+// The typecheck lane prints a summary table of its tasks at the end.
+function parseTypecheckSummary(output) {
+  const checks = {};
+  const text = stripAnsi(output);
+  const start = text.lastIndexOf("Typecheck lane summary");
+  if (start < 0) return checks;
+  for (const line of text.slice(start).split("\n").slice(1)) {
+    const match = /^ {2}(\S.*?)\s{2,}.*?(passed|FAILED(?: \(exit \d+\))?|skipped|not run)\s*$/.exec(line);
+    if (!match) {
+      if (line.trim()) break;
+      continue;
+    }
+    const [, name, state] = match;
+    if (state === "passed") checks[`typecheck:${name.trim()}`] = "passed";
+    else if (state.startsWith("FAILED")) checks[`typecheck:${name.trim()}`] = "failed";
+    // A skipped or not-run task has no result.
+  }
+  return checks;
+}
+
+const started = Date.now();
+const result = {
+  schema: RESULT_SCHEMA,
+  lane: lane.id,
+  tree: values.tree,
+  treeSha: values["tree-sha"],
+  baseSha: values["base-sha"],
+  exitCode: 0,
+  checks: {},
+  findings: [],
+};
+
+if (lane.kind === "policy") {
+  for (const check of POLICY_CHECKS) {
+    const { exitCode, output } = await run("bash", ["-o", "pipefail", "-c", check.run], `policy ${check.id}`);
+    result.checks[`policy:${check.id}`] = exitCode === 0 ? "passed" : "failed";
+    if (exitCode !== 0) result.exitCode ||= exitCode;
+    if (exitCode !== 0) result.findings.push(...parsePolicyFindings(`policy:${check.id}`, output));
+  }
+} else if (lane.kind === "command") {
+  const [command, ...args] = lane.command;
+  const { exitCode, output } = await run(command, [...args, "--full"], lane.id);
+  result.exitCode = exitCode;
+  Object.assign(result.checks, parseTypecheckSummary(output));
+  result.findings.push(...parseTscErrors(output));
+} else if (lane.kind === "task") {
+  env.CI_TASK = lane.task;
+  env.CI_TASK_ARGS = JSON.stringify(lane.args);
+  env.CI_FORCE_TASKS = "true";
+  const { exitCode } = await run("node", ["scripts/ci/run-task.mjs"], `${lane.task} ${lane.args.join(" ")}`);
+  result.exitCode = exitCode;
+} else {
+  throw new Error(`unknown lane kind ${lane.kind}`);
+}
+
+// Every lane can run tests. Upstream's reporters recorded each one.
+const profile = { tests: {}, files: {} };
+for (const name of readdirSync(profileDir)) {
+  if (name.endsWith(".ndjson")) parseProfile(readFileSync(path.join(profileDir, name), "utf8"), profile);
+}
+for (const [key, status] of Object.entries(profile.files)) result.checks[`file:${key}`] = status;
+for (const [key, status] of Object.entries(profile.tests)) result.checks[`test:${key}`] = status;
+result.checks[`lane:${lane.id}`] = result.exitCode === 0 ? "passed" : "failed";
+result.durationMs = Date.now() - started;
+
+await new Promise((resolve) => log.end(resolve));
+writeFileSync(path.join(out, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
+const counted = Object.values(result.checks);
+console.log(
+  `patch-gate: lane ${lane.id} on ${values.tree} exited ${result.exitCode}; ` +
+    `${counted.filter((s) => s === "passed").length} passed, ${counted.filter((s) => s === "failed").length} failed, ` +
+    `${result.findings.length} findings`,
+);
