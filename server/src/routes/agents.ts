@@ -7495,33 +7495,83 @@ export function agentRoutes(
   });
 
   router.post("/heartbeat-runs/:runId/cancel", async (req, res) => {
-    assertBoard(req);
-    const runId = readHeartbeatRunId(req);
+    if (req.actor.type !== "agent") assertBoard(req);
+    let runId: string;
+    try {
+      runId = readHeartbeatRunId(req);
+    } catch (err) {
+      // An agent's permission is decided per run, below. A malformed ID names
+      // no run, so the agent holds no permission for it: answer 403 before the
+      // 400, as the board check does for other callers.
+      if (req.actor.type !== "agent") throw err;
+      res.status(403).json({ error: "You do not have permission to stop this agent's runs." });
+      return;
+    }
     const existing = await getAccessibleResource(req, res, heartbeat.getRun(runId), "Heartbeat run not found");
     if (!existing) return;
     if (!(await assertRunReadAllowed(req, res, existing))) return;
     const requestId = cancellationRequestId(req.body?.cancellationRequestId);
-    // Stamp the cancellation as operator-initiated (this route is board-only).
-    // Recovery reads this to stand down instead of classifying the cancelled
-    // run as agent stranding and re-waking the agent the operator just stopped.
-    const run = await heartbeat.cancelRun(runId, "Cancelled by a board operator", {
-      ...(requestId ? { cancellationRequestId: requestId, cancellationRequestedByUserId: req.actor.userId ?? null } : {}),
-      resultJson: {
-        cancelledByActorType: "user",
-        cancelledByUserId: req.actor.userId ?? null,
-      },
+    // An agent may stop another agent's run only with authority over that
+    // agent's active work (CEO, explicit tasks:manage_active_checkouts grant,
+    // or manager chain). It may not stop its own current run here.
+    let actingAgent: { id: string; name: string } | null = null;
+    if (req.actor.type === "agent") {
+      const actorAgentId = req.actor.agentId;
+      if (!actorAgentId) {
+        res.status(403).json({ error: "Agent authentication required" });
+        return;
+      }
+      if (req.actor.runId && req.actor.runId === existing.id) {
+        res.status(409).json({ error: "An agent cannot cancel its own current run. Finish the run instead." });
+        return;
+      }
+      const issueId = existing.issueId ?? existing.nativeIssueId ??
+        (typeof existing.contextSnapshot?.issueId === "string" ? existing.contextSnapshot.issueId : null);
+      const decision = await access.decide({
+        actor: req.actor,
+        action: "tasks:manage_active_checkouts",
+        resource: { type: "issue", companyId: existing.companyId, issueId, assigneeAgentId: existing.agentId },
+      });
+      if (!decision.allowed) {
+        res.status(403).json({ error: "You do not have permission to stop this agent's runs.", reason: decision.reason });
+        return;
+      }
+      const actorAgent = await svc.getById(actorAgentId);
+      actingAgent = { id: actorAgentId, name: actorAgent?.name ?? "an agent" };
+    }
+    // Stamp who stopped the run. Recovery reads this to stand down instead of
+    // classifying the cancelled run as agent stranding and re-waking the agent
+    // that was just stopped.
+    const run = await heartbeat.cancelRun(runId, actingAgent ? `Cancelled by agent ${actingAgent.name}` : "Cancelled by a board operator", {
+      ...(requestId && !actingAgent ? { cancellationRequestId: requestId, cancellationRequestedByUserId: req.actor.userId ?? null } : {}),
+      resultJson: actingAgent
+        ? { cancelledByActorType: "agent", cancelledByAgentId: actingAgent.id }
+        : { cancelledByActorType: "user", cancelledByUserId: req.actor.userId ?? null },
     });
 
     if (run) {
-      await logActivity(db, {
-        companyId: run.companyId,
-        actorType: "user",
-        actorId: req.actor.userId ?? "board",
-        action: "heartbeat.cancelled",
-        entityType: "heartbeat_run",
-        entityId: run.id,
-        details: { agentId: run.agentId },
-      });
+      const actor = getActorInfo(req);
+      await logActivity(db, actingAgent
+        ? {
+          companyId: run.companyId,
+          actorType: "agent",
+          actorId: actingAgent.id,
+          agentId: actingAgent.id,
+          runId: actor.runId,
+          action: "heartbeat.cancelled",
+          entityType: "heartbeat_run",
+          entityId: run.id,
+          details: { agentId: run.agentId },
+        }
+        : {
+          companyId: run.companyId,
+          actorType: "user",
+          actorId: req.actor.userId ?? "board",
+          action: "heartbeat.cancelled",
+          entityType: "heartbeat_run",
+          entityId: run.id,
+          details: { agentId: run.agentId },
+        });
       // Stop on a task still waiting in line: the run never started, so the
       // task should not keep looking in progress.
       if (existing.status === "queued") {
