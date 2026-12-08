@@ -1242,6 +1242,7 @@ export const PERMISSION_KEYS = [
   "commentary:view",
   "tools:use",
   "tools:manage_runtime",
+  "plugins:install",
   "inbox:manage",
   "users:invite",
   "users:manage_permissions",
