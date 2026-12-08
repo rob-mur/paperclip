@@ -39,3 +39,4 @@ upstream stable release tag with our patches on top, one commit per patch.
 | # | Patch | Upstream | Remove when |
 |---|-------|----------|-------------|
 | 1 | Inbox lists open questions on tasks you are responsible for (MAC-92) | Not reported yet; filing waits on the owner's word | Upstream Mine inbox lists an open-recipient pending request to the task's responsible person: `inbox-mine-candidates.test.ts` "lists an agent-created task with an open question…" passes on the new tag without this commit |
+| 2 | Agent runs can read and save instruction files through the bridge (MAC-94). Owner waived the week on 2026-12-08 (MAC-111) | Not reported yet; filing waits on the owner's word | Upstream bridge allowlist has GET/PUT `/api/agents/:id/instructions-bundle[/file]`: `sandbox-callback-bridge.test.ts` allows them on the new tag without this commit |
