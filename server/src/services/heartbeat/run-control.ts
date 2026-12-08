@@ -1601,6 +1601,8 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
               }
             }
             if (running) {
+              // SSH targets: the local ssh client does not forward signals.
+              await running.remoteSignal?.("SIGTERM");
               await terminateHeartbeatRunProcess({
                 pid: running.child.pid,
                 processGroupId: running.processGroupId,

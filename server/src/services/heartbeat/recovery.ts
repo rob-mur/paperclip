@@ -1401,6 +1401,7 @@ export function createHeartbeatRecovery(db: Db, dependencies: HeartbeatRecoveryD
           });
         }
         if (running && !control) {
+          await running.remoteSignal?.("SIGTERM");
           await terminateHeartbeatRunProcess({
             pid: running.child.pid,
             processGroupId: running.processGroupId,
