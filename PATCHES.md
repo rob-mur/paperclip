@@ -13,6 +13,14 @@ upstream stable release tag with our patches on top, one commit per patch.
   - `Remove when:` the exact condition that lets us drop it.
 - Nothing from this fork goes upstream without the owner's word on that exact
   item.
+- Cap: at most 10 live patches. A live patch is a commit on `rob/patches`
+  above its upstream stable tag that has a `Remove when:` line. Docs commits to
+  this ledger do not count. Count them with:
+  `git log --format=%B <tag>..rob/patches | grep -c '^Remove when:'`
+  While the count is at 10, a new patch goes in only when an old one comes out.
+  The owner can change the cap.
+- The Open-Source Maintainer counts the live patches each week. If the count is
+  over 10, no new patch goes in until enough are dropped to bring it back to 10.
 
 ## Following upstream
 
