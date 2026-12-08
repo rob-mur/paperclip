@@ -322,7 +322,7 @@ export type CancelRunOptions = {
 function runCancellationFenceSql(input: {
   cancellation: ReturnType<typeof requestedRunCancellation>;
   errorCode: string;
-  attribution?: Pick<Record<string, unknown>, "cancelledByActorType" | "cancelledByUserId">;
+  attribution?: Pick<Record<string, unknown>, "cancelledByActorType" | "cancelledByUserId" | "cancelledByAgentId" | "agentStopRequested">;
   reassignmentStopRequested?: boolean;
   preserveCancellation?: boolean;
   budgetEnforcement?: BudgetEnforcementScope;
@@ -1343,13 +1343,20 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
     if (!run) throw notFound("Heartbeat run not found");
     if (options.expectedStatus && run.status !== options.expectedStatus) return null;
 
-
+    const agentStopRequested = options.resultJson?.cancelledByActorType === "agent";
+    if (agentStopRequested) options = { ...options, resultJson: { ...options.resultJson, agentStopRequested: true } };
     const attribution = {
       cancelledByActorType: options.resultJson?.cancelledByActorType,
       cancelledByUserId: options.resultJson?.cancelledByUserId,
+      cancelledByAgentId: options.resultJson?.cancelledByAgentId,
+      agentStopRequested: agentStopRequested || undefined,
     };
     const stopIssueId = run.nativeIssueId ?? run.issueId ?? (typeof run.contextSnapshot?.issueId === "string" ? run.contextSnapshot.issueId : null);
-    const revokesTaskRunWrites = options.resultJson?.cancelledByActorType === "user" || options.errorCode === "issue_reassigned";
+    // A person's Stop, an authorized agent's Stop and a reassignment all revoke
+    // the run's task writes here, before waiting for the process to stop.
+    const revokesTaskRunWrites = options.resultJson?.cancelledByActorType === "user"
+      || agentStopRequested
+      || options.errorCode === "issue_reassigned";
     let cancellationClaimed = false;
     let stopRetryClaimed = false;
     if (stopIssueId && revokesTaskRunWrites) {

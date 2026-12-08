@@ -1599,7 +1599,6 @@ describe("sandbox callback bridge", () => {
   });
 
   it.each([
-    { method: "POST", path: "/api/heartbeat-runs/run-1/cancel" },
     { method: "POST", path: "/api/heartbeat-runs/run-1/retry" },
     { method: "POST", path: "/api/heartbeat-runs/run-1/watchdog-decisions" },
     { method: "POST", path: "/api/issues/issue-1/recovery-actions/resolve" },
@@ -1626,6 +1625,7 @@ describe("sandbox callback bridge", () => {
       { method: "GET", path: "/api/agents/agent-1/instructions-bundle" },
       { method: "GET", path: "/api/agents/agent-1/instructions-bundle/file" },
       { method: "PUT", path: "/api/agents/agent-1/instructions-bundle/file" },
+      { method: "POST", path: "/api/heartbeat-runs/run-1/cancel" },
       { method: "GET", path: "/api/companies/co-1" },
       { method: "GET", path: "/api/companies/co-1/dashboard" },
       { method: "GET", path: "/api/companies/co-1/agents" },
