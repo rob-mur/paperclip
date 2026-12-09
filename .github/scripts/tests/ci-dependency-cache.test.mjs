@@ -174,7 +174,12 @@ test('replay-workspace-postinstall discovers repo hooks, runs workspace hooks be
       name: '@test/server',
       scripts: { postinstall: 'node -e "process.exit(3)"' },
     }));
+    writeFileSync(path.join(tmp, 'packages/alpha/package.json'), JSON.stringify({
+      name: '@test/alpha',
+      scripts: { postinstall: "node -e \"setTimeout(() => require('node:fs').appendFileSync(process.env.ORDER_FILE, 'alpha-late\\n'), 300)\"" },
+    }));
     await assert.rejects(() => replayWorkspacePostinstalls(tmp, { ...process.env, ORDER_FILE: orderFile }), /postinstall in server exited with 3/);
+    assert.match(readFileSync(orderFile, 'utf8'), /alpha-late/, 'a failed hook must not abandon sibling hooks that are still running');
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
