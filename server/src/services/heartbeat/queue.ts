@@ -226,6 +226,7 @@ import type { createRunDispatch } from "../../modules/run-dispatch/index.js";
 import { hasRetainedExternalChatRetry, type IssueAttributionSnapshot, type PostCommitEffect as WakeQueuePostCommitEffect, type createWakeQueue } from "../../modules/wake-queue/index.js";
 import { crashPoint } from "@paperclipai/shared/crash-points";
 import { emitSystemTaskBlockedAfterCommit } from "../product-telemetry.js";
+import { readTaskDrainExemptAgentIds, tagAgentRunWork } from "../task-admission.js";
 
 type HeartbeatRun = typeof heartbeatRuns.$inferSelect;
 type QueuedRunCandidate = Pick<HeartbeatRun, "id" | "companyId" | "agentId" | "status" | "invocationSource" | "createdAt"
@@ -261,7 +262,7 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   isSameTaskScope: (left: string | null, right: string | null) => boolean;
   runTaskKey: (run: HeartbeatRun) => string | null;
   filterZombieCoalesceTarget: <T extends { id: string; status: string }>(run: T | null, live: { has(id: string): boolean }) => T | null;
-  getSchedulingSuppression: () => Promise<{ suppressed: boolean; reason: "worktree_instance" | "database_restore_in_progress" | "task_drain" | null }>;
+  getSchedulingSuppression: (fresh?: boolean, agentId?: string | null) => Promise<{ suppressed: boolean; reason: "worktree_instance" | "database_restore_in_progress" | "task_drain" | null }>;
   isRunAdmissionClosed?: () => boolean;
   isReattachPhaseActive?: () => boolean;
   /** Before a dispatch pass, refresh admission inputs that have gone stale; null when current. */
@@ -2381,12 +2382,21 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     await resumeQueuedRunsAfterDrain();
   }
 
+  // A scan over every agent's queued runs stops only when no agent can start.
+  // A drain that exempts agents lets the scan go on; the per-agent claim gate
+  // then holds every agent the drain does not exempt.
+  async function scanSuppressed() {
+    const suppression = await getSchedulingSuppression();
+    if (!suppression.suppressed) return false;
+    return suppression.reason !== "task_drain" || readTaskDrainExemptAgentIds(new Date()).length === 0;
+  }
+
   // Release admission promptly without first scanning unrelated recovery work.
   // Every run still passes the ordinary per-agent claim and dispatch gates.
   async function resumeQueuedRunsAfterDrain(scope?: { companyId: string }) {
     const refreshing = refreshRunAdmission();
     if (refreshing) await refreshing;
-    if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return;
+    if (isRunAdmissionClosed() || (await scanSuppressed())) return;
     const cutoff = await getWorktreeExecutionCutoff();
     const queuedRuns = await db
       .select({ agentId: heartbeatRuns.agentId })
@@ -2413,7 +2423,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   // the full queued-run pass. Every run still passes the ordinary per-agent
   // claim and dispatch gates, exactly as a new wakeup during startup would.
   async function resumeFreshQueuedRunsAtStartup() {
-    if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return { agents: 0 };
+    if (isRunAdmissionClosed() || (await scanSuppressed())) return { agents: 0 };
     const cutoff = await getWorktreeExecutionCutoff();
     const rows = await db
       .selectDistinct({ agentId: heartbeatRuns.agentId })
@@ -2585,6 +2595,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       run: (request, signal) => runQueuedDispatchPass(agentId, request, signal),
       track: (pass) => {
         const tracked = pass.then(() => undefined);
+        tagAgentRunWork(tracked, agentId);
         activeRunExecutionPromises.add(tracked);
         void tracked.finally(() => activeRunExecutionPromises.delete(tracked));
       },
@@ -2623,7 +2634,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       // Null unless this server has not read the run-start hand-over recently.
       const refreshing = refreshRunAdmission();
       if (refreshing) await refreshing;
-      if (isRunAdmissionClosed() || (await getSchedulingSuppression()).suppressed) return [];
+      if (isRunAdmissionClosed() || (await getSchedulingSuppression(false, agentId)).suppressed) return [];
       const cutoff = await getWorktreeExecutionCutoff();
       const agent = await getAgent(agentId);
       if (!agent) return [];
@@ -2730,6 +2741,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       // it. executeRun resolves only after its finally block finishes flushing
       // run rows/events, so awaiting this promise guarantees the run's writes
       // have landed before a caller (e.g. a test's afterEach) mutates the DB.
+      tagAgentRunWork(execution, claimedRun.agentId);
       activeRunExecutionPromises.add(execution);
       void execution.finally(() => {
         // drainActiveRunExecutions loops on activeRunExecutionPromises.size,
