@@ -70,7 +70,11 @@ export async function replayWorkspacePostinstalls(rootDir = repoRoot, env = proc
   const { workspaceHooks, rootHook } = findWorkspacePostinstallScripts(canonicalRoot);
   // Mirror `pnpm -r --if-present run postinstall && pnpm run postinstall`:
   // run independent workspace hooks in parallel first, then the root hook.
-  await Promise.all(workspaceHooks.map((hook) => runHook(hook, canonicalRoot, env)));
+  // Wait for every workspace hook to exit before failing, so no hook keeps
+  // running after this function returns.
+  const results = await Promise.allSettled(workspaceHooks.map((hook) => runHook(hook, canonicalRoot, env)));
+  const failed = results.find((result) => result.status === "rejected");
+  if (failed) throw failed.reason;
   if (rootHook) {
     await runHook(rootHook, canonicalRoot, env);
   }
