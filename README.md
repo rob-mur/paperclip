@@ -15,7 +15,7 @@ only what our patches change, so upstream's existing failures never block us.
   one is the whole stack. A commit that changes only `PATCHES.md` is folded
   into the next patch and gets no tree of its own.
 
-On each tree it runs upstream's PR checks from `pr-trusted.yml`, in 18 lanes
+It runs upstream's PR checks from `pr-trusted.yml`, in 18 lanes
 (see `patch-gate/lanes.mjs`):
 
 - `policy`: upstream's static source checks, one result per step. Upstream
@@ -58,28 +58,33 @@ A new policy finding is a regression in two cases:
   counts when it is in a file that our patches touch.
 - That policy check passed on base.
 
-**Reruns (flaky tests).** One run per tree is not enough: upstream has
-timing-sensitive tests that sometimes fail on a healthy tree. So the gate
-works in two passes:
+**Which trees run which lanes.** To keep the Actions load small, the gate
+runs in stages. A green stack needs only 18 lane jobs (base comes from the cache):
 
-1. The `Triage` job compares the first pass with base. For each new failure it
-   finds the tree where the failure first appeared, and picks that lane on
-   that tree to rerun.
-2. The `Reruns` job runs each picked lane twice more (`CONFIRM_ATTEMPTS` in
-   `compare-lib.mjs`).
-3. A test, test file, policy step or typecheck task counts only if it failed
-   in the first pass and in every rerun. If it passes once, it is flaky. The
-   summary lists it with 🎲 and it does not count on any tree.
-4. A failed lane exit code counts if the lane has a real failing test. It also
-   counts if every rerun fails with no new failing test (for example, a crash).
+1. **First pass.** Every lane runs on base (unless cached) and on the whole
+   stack. Earlier prefixes do not run yet.
+2. **Triage.** The `Triage` job compares the whole stack with base. Each lane
+   with a new failing check is picked for reruns.
+3. **Reruns (flaky tests).** The `Reruns` job runs each picked lane twice more on
+   the whole stack (`CONFIRM_ATTEMPTS` in `compare-lib.mjs`). A test, test
+   file, policy step or typecheck task counts only if it failed in the first
+   pass and in every rerun. If it passes once, it is flaky: the summary lists
+   it with 🎲 and it does not count. A failed lane exit code counts if the lane
+   has a real failing test. It also counts if every rerun fails with no new
+   failing test (for example, a crash). Type errors and policy findings come
+   from static checks, so they are not rerun.
+4. **Bisect.** The `Bisect plan` job picks each lane that still has a
+   regression. The `Bisect` job runs that lane once on every earlier prefix.
+5. **Attribution.** A regression belongs to the first prefix where it
+   appears. The summary names that patch. A lane exit code is blamed on a
+   prefix only if a real failure in that lane appears there too.
 
-Type errors and policy findings come from static checks, so the gate does not
-rerun them. If a rerun result is missing, the regression still counts and the
+Limit: a regression that one patch adds and a later patch removes is not
+seen, because the gate judges the stack we ship. Prefix trees that no
+bisect needed show `not-run`.
+
+If a rerun or bisect result is missing, the regression still counts and the
 verdict is `incomplete`.
-
-**Attribution.** For each prefix k, the regressions that are new since prefix
-k-1 belong to patch k. The summary names that patch. The gate fails if any
-prefix has a regression against base.
 
 **Missing lanes.** If a lane result is missing (for example, a job crashed),
 the verdict is `incomplete`. The gate does not pass.
@@ -91,14 +96,15 @@ the verdict is `incomplete`. The gate does not pass.
   (schema `patch-gate.report@1`). It has these fields:
   - `ok`, `verdict`
   - `culprits`: the patch index, SHA, subject and number of regressions
-  - for each tree: `status`, `regressions`, `introduced`, `cleared`,
+  - for each tree: `status` (`pass`, `regressed`, `incomplete` or
+    `not-run`), `lanesRun`, `regressions`, `introduced`, `cleared`,
     `unverified`, `notRun`, `failingOnBoth`
   - `skipped`, `runUrl`
 - One `lane-<tree>-<lane>` artifact per lane, with `result.json`
-  (`patch-gate.lane@1`) and the full `lane.log`. Reruns upload
-  `confirm-<tree>-<lane>-<n>`.
-- The report also has `confirmed`, the `toConfirm` lanes, and for each
-  tree the `flaky` list with each rerun's result.
+  (`patch-gate.lane@1`) and the full `lane.log`. Bisect jobs upload the
+  same name for their prefix tree. Reruns upload `confirm-<tree>-<lane>-<n>`.
+- The report also has `phase`, `confirmed`, the `toConfirm` and `toBisect`
+  lanes, and for the whole stack the `flaky` list with each rerun's result.
 
 ## Base cache
 

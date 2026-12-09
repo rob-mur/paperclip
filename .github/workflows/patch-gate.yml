@@ -1,6 +1,7 @@
 # Patch gate: runs upstream's PR checks on the base release tag and on base +
-# each prefix of our patch stack, and fails only on a check that passes on base
-# and fails with the patches. See patch-gate/README.md.
+# the whole patch stack, and fails only on a check that passes on base and
+# fails with the patches. Lanes that regress are rerun to rule out flaky tests,
+# then run on each earlier prefix of the stack to name the patch. See README.md.
 #
 # This branch (ci/patch-gate) is ours. It is never pushed upstream.
 name: Patch gate
@@ -93,7 +94,7 @@ jobs:
       base_sha: ${{ needs.plan.outputs.base_sha }}
       gate_sha: ${{ github.sha }}
 
-  # Compares the first pass with base and picks the lanes to rerun. It also
+  # Compares the whole stack with base and picks the lanes to rerun. It also
   # caches the base results.
   triage:
     name: Triage
@@ -149,7 +150,7 @@ jobs:
           node patch-gate/compare.mjs --triage --plan plan.json --results results --results base-results
           --out triage-report.json
 
-  # Reruns each lane that showed a new failure, on the tree where it appeared.
+  # Reruns each lane that showed a new failure on the whole stack.
   confirm:
     name: Reruns
     needs: [plan, triage]
@@ -160,10 +161,70 @@ jobs:
       base_sha: ${{ needs.plan.outputs.base_sha }}
       gate_sha: ${{ github.sha }}
 
+  # Judges the reruns and picks the lanes with a real regression. Those lanes
+  # run once on each earlier prefix, to find the patch that introduced it.
+  bisect_plan:
+    name: Bisect plan
+    needs: [plan, triage, confirm]
+    if: ${{ always() && needs.triage.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      bisect_matrix: ${{ steps.compare.outputs.bisect_matrix }}
+      bisect_jobs: ${{ steps.compare.outputs.bisect_jobs }}
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: patch-gate-plan
+
+      - name: Download lane results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: lane-*
+          path: results
+
+      - name: Download rerun results
+        if: needs.triage.outputs.confirm_jobs != '0'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: confirm-*
+          path: confirm
+
+      - name: Restore cached base results
+        if: needs.plan.outputs.base_cached == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ needs.plan.outputs.cache_key }}
+          path: base-results
+          fail-on-cache-miss: true
+
+      - name: Find the lanes to bisect
+        id: compare
+        run: >-
+          node patch-gate/compare.mjs --bisect --plan plan.json --results results --results base-results
+          --confirm confirm --out bisect-report.json
+
+  bisect:
+    name: Bisect
+    needs: [plan, bisect_plan]
+    if: ${{ always() && needs.bisect_plan.result == 'success' && needs.bisect_plan.outputs.bisect_jobs != '0' }}
+    uses: ./.github/workflows/patch-gate-lanes.yml
+    with:
+      matrix: ${{ needs.bisect_plan.outputs.bisect_matrix }}
+      base_sha: ${{ needs.plan.outputs.base_sha }}
+      gate_sha: ${{ github.sha }}
+
   compare:
     name: Compare with base
-    needs: [plan, triage, confirm]
-    if: ${{ always() && needs.plan.result == 'success' && needs.triage.result == 'success' }}
+    needs: [plan, triage, confirm, bisect_plan, bisect]
+    if: ${{ always() && needs.plan.result == 'success' && needs.triage.result == 'success' && needs.bisect_plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:

@@ -142,7 +142,7 @@ test("parses the changed lines of a zero-context diff", () => {
   assert.deepEqual(parseChangedLines(diff), { "x.ts": [4, 5, 12] });
 });
 
-// Reruns: base passes x; p1 fails x (and so the lane), p2 still fails x.
+// Reruns and bisect: base passes x; p1 fails x (and so the lane), p2 (whole) still fails x.
 const rerunPlan = {
   stack: "s", stackSha: "c2", baseRef: "v1.0.0", baseSha: "b0",
   trees: [
@@ -153,62 +153,111 @@ const rerunPlan = {
 };
 const okChecks = { "test:vitest|a.test.ts|x": "passed", "lane:server-1of8": "passed" };
 const badChecks = { "test:vitest|a.test.ts|x": "failed", "lane:server-1of8": "failed" };
-const rerunResults = {
+// The first pass runs base and the whole stack only.
+const firstPass = {
   base: { "server-1of8": lane("base", okChecks) },
-  p1: { "server-1of8": lane("p1", badChecks) },
   p2: { "server-1of8": lane("p2", badChecks) },
 };
+const twoFails = { p2: { "server-1of8": [lane("p2", badChecks), lane("p2", badChecks)] } };
 
-test("triage asks to rerun each lane once, on the tree where the failure appeared", () => {
-  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults });
-  assert.deepEqual(report.toConfirm, [{ tree: "p1", sha: "c1", lane: "server-1of8" }]);
+test("triage reruns each lane that fails on the whole stack, on the whole stack only", () => {
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, phase: "triage" });
+  assert.deepEqual(report.toConfirm, [{ tree: "p2", sha: "c2", lane: "server-1of8" }]);
+  assert.deepEqual(report.toBisect, []);
   assert.equal(report.confirmed, false);
 });
 
-test("a failure that repeats in every rerun is a regression", () => {
-  const report = compareStack({
-    plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults,
-    confirmations: { p1: { "server-1of8": [lane("p1", badChecks), lane("p1", badChecks)] } },
-  });
-  assert.equal(report.verdict, "regressed");
-  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [1]);
-  assert.deepEqual(report.trees[0].introduced.map((r) => r.confirm), ["confirmed", "confirmed"]);
+test("a green whole stack needs no reruns and no prefix runs", () => {
+  const results = { base: firstPass.base, p2: { "server-1of8": lane("p2", okChecks) } };
+  const triage = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, phase: "triage" });
+  assert.deepEqual(triage.toConfirm, []);
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, confirmations: {} });
+  assert.equal(report.verdict, "pass");
+  assert.deepEqual(report.trees.map((t) => t.status), ["not-run", "pass"]);
+  assert.deepEqual(report.toBisect, []);
 });
 
-test("a failure that passes in a rerun is flaky on every tree and does not count", () => {
+test("a confirmed regression is bisected over the earlier prefixes", () => {
   const report = compareStack({
-    plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults,
-    confirmations: { p1: { "server-1of8": [lane("p1", badChecks), lane("p1", okChecks)] } },
+    plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, confirmations: twoFails, phase: "bisect",
   });
+  assert.deepEqual(report.toBisect, [{ tree: "p1", sha: "c1", lane: "server-1of8" }]);
+});
+
+test("the first prefix that shows a confirmed regression is blamed", () => {
+  const results = { ...firstPass, p1: { "server-1of8": lane("p1", badChecks) } };
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, confirmations: twoFails });
+  assert.equal(report.verdict, "regressed");
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [1]);
+  assert.deepEqual(report.trees[1].regressions.map((r) => r.confirm), ["confirmed", "confirmed"]);
+});
+
+test("a regression absent on the earlier prefix is blamed on the last patch", () => {
+  const results = { ...firstPass, p1: { "server-1of8": lane("p1", okChecks) } };
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, confirmations: twoFails });
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [2]);
+  assert.deepEqual(report.trees.map((t) => t.status), ["pass", "regressed"]);
+});
+
+test("a missing bisect result makes the gate incomplete", () => {
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, confirmations: twoFails });
+  assert.ok(report.incomplete.includes("p1/server-1of8"));
+  assert.equal(report.trees[0].status, "incomplete");
+});
+
+test("a prefix failure that is gone on the whole stack is not blamed", () => {
+  const y = "test:vitest|b.test.ts|y";
+  const results = {
+    base: { "server-1of8": lane("base", { ...okChecks, [y]: "passed" }) },
+    p1: { "server-1of8": lane("p1", { ...badChecks, [y]: "failed" }) },
+    p2: { "server-1of8": lane("p2", { ...badChecks, [y]: "passed" }) },
+  };
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, confirmations: twoFails });
+  assert.deepEqual(report.trees[0].regressions.map((r) => r.id).sort(), ["lane:server-1of8", "test:vitest|a.test.ts|x"]);
+});
+
+test("a lane exit code is not blamed on a prefix where only a flaky test failed", () => {
+  const flakyOnly = { "test:vitest|a.test.ts|x": "passed", "test:vitest|b.test.ts|y": "failed", "lane:server-1of8": "failed" };
+  const results = { ...firstPass, p1: { "server-1of8": lane("p1", flakyOnly) } };
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, confirmations: twoFails });
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [2]);
+  assert.equal(report.trees[0].regressions.length, 0);
+});
+
+test("a failure that passes in a rerun is flaky and nothing is bisected", () => {
+  const confirmations = { p2: { "server-1of8": [lane("p2", badChecks), lane("p2", okChecks)] } };
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, confirmations });
   assert.equal(report.ok, true);
-  assert.deepEqual(report.trees.map((t) => t.status), ["pass", "pass"]);
-  assert.deepEqual(report.trees[0].flaky.map((r) => r.attempts), [["failed", "passed"], ["failed", "passed"]]);
+  assert.deepEqual(report.toBisect, []);
+  assert.deepEqual(report.trees.map((t) => t.status), ["not-run", "pass"]);
+  assert.deepEqual(report.trees[1].flaky.map((r) => r.attempts), [["failed", "passed"], ["failed", "passed"]]);
   assert.match(renderSummary(report), /flaky, not counted: server-1of8: `test a.test.ts › x`.*reruns: failed, passed/);
 });
 
 test("a lane exit failure explained only by a different flaky test is flaky", () => {
   const otherFlaky = { "test:vitest|a.test.ts|x": "passed", "test:vitest|b.test.ts|y": "failed", "lane:server-1of8": "failed" };
   const report = compareStack({
-    plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults,
-    confirmations: { p1: { "server-1of8": [lane("p1", otherFlaky), lane("p1", otherFlaky)] } },
+    plan: rerunPlan, lanes: ["server-1of8"], results: firstPass,
+    confirmations: { p2: { "server-1of8": [lane("p2", otherFlaky), lane("p2", otherFlaky)] } },
   });
   assert.equal(report.ok, true);
 });
 
 test("a lane that crashes in every rerun with no test to blame is a regression", () => {
   const crashChecks = { "lane:server-1of8": "failed" };
-  const results = { ...rerunResults, p1: { "server-1of8": lane("p1", crashChecks) }, p2: { "server-1of8": lane("p2", crashChecks) } };
+  const results = { base: firstPass.base, p1: { "server-1of8": lane("p1", crashChecks) }, p2: { "server-1of8": lane("p2", crashChecks) } };
   const report = compareStack({
     plan: rerunPlan, lanes: ["server-1of8"], results,
-    confirmations: { p1: { "server-1of8": [lane("p1", crashChecks), lane("p1", crashChecks)] } },
+    confirmations: { p2: { "server-1of8": [lane("p2", crashChecks), lane("p2", crashChecks)] } },
   });
   assert.equal(report.verdict, "regressed");
-  assert.deepEqual(report.trees[1].regressions.map((r) => r.id), ["lane:server-1of8"]);
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [1]);
 });
 
 test("missing reruns keep the regression and make the gate incomplete", () => {
-  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: rerunResults, confirmations: {} });
+  const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, confirmations: {}, phase: "bisect" });
   assert.equal(report.ok, false);
-  assert.ok(report.incomplete.includes("confirm/p1/server-1of8"));
-  assert.equal(report.trees[0].regressions.length, 2);
+  assert.ok(report.incomplete.includes("confirm/p2/server-1of8"));
+  assert.equal(report.trees[1].regressions.length, 2);
+  assert.equal(report.toBisect.length, 1);
 });

@@ -105,104 +105,138 @@ function judge(regression, attempts, { base, confirmedInLane }) {
   return { verdict: crash ? "confirmed" : "flaky", attempts: seen };
 }
 
+const laneOf = (regressions) => [...new Set(regressions.map((r) => r.lane))];
+
+function emptyPart() {
+  return { regressions: [], unverified: [], notRun: [], failingOnBoth: 0, checks: 0, missing: [] };
+}
+
+function addLane(part, lanePart, result) {
+  part.checks += Object.keys(result.checks).length;
+  part.regressions.push(...lanePart.regressions);
+  part.unverified.push(...lanePart.unverified);
+  part.notRun.push(...lanePart.notRun);
+  part.failingOnBoth += lanePart.failingOnBoth;
+}
+
+// The gate runs in three phases, so a green stack costs one job per lane:
+//
+//   "triage": every lane ran on base and on the whole stack. Each lane with a
+//     new failing check on the whole stack goes in `toConfirm`, to be rerun
+//     CONFIRM_ATTEMPTS times on the whole stack.
+//   "bisect": the reruns are in `confirmations`. A candidate that does not fail
+//     again in every rerun is flaky and does not count. Each lane with a real
+//     regression goes in `toBisect`, to be run once on every other prefix.
+//   "final": the prefix results are in `results`. For each regression, the
+//     patch that introduced it is the first prefix where it appears.
+//
 // results: { [treeId]: { [laneId]: laneResult } }
 // confirmations: { [treeId]: { [laneId]: laneResult[] } } holds the reruns.
-// Without confirmations, every candidate regression counts and the report
-// lists in `toConfirm` the lanes to rerun. With them, a candidate that does
-// not fail again in every rerun is moved to `flaky` and does not count.
-export function compareStack({ plan, results, lanes, baseFromCache = false, confirmations = null }) {
+export function compareStack({ plan, results, lanes, baseFromCache = false, confirmations = null, phase = "final" }) {
   const baseTree = plan.trees.find((tree) => tree.kind === "base");
   const prefixes = plan.trees.filter((tree) => tree.kind === "prefix");
+  const whole = prefixes.find((tree) => tree.whole) ?? prefixes.at(-1);
   const baseResults = results[baseTree.id] ?? {};
   const incomplete = [];
+  const addIncomplete = (item) => {
+    if (!incomplete.includes(item)) incomplete.push(item);
+  };
 
-  const raw = prefixes.map((tree) => {
-    const treeResults = results[tree.id] ?? {};
-    const part = { regressions: [], unverified: [], notRun: [], failingOnBoth: 0, checks: 0, missing: [] };
-    for (const lane of lanes) {
-      const base = baseResults[lane];
-      const result = treeResults[lane];
-      if (!base) part.missing.push(`base/${lane}`);
-      if (!result) part.missing.push(`${tree.id}/${lane}`);
-      if (!base || !result) continue;
-      part.checks += Object.keys(result.checks).length;
-      const lanePart = compareLane(base, result, tree);
-      part.regressions.push(...lanePart.regressions);
-      part.unverified.push(...lanePart.unverified);
-      part.notRun.push(...lanePart.notRun);
-      part.failingOnBoth += lanePart.failingOnBoth;
-    }
-    incomplete.push(...part.missing.filter((item) => !incomplete.includes(item)));
-    return part;
-  });
-
-  // A regression's origin is the tree where it appeared after being absent on
-  // the tree before. Reruns happen on the origin tree only.
-  const origins = [];
-  raw.forEach((part, index) => {
-    const before = origins[index - 1] ?? new Map();
-    origins.push(new Map(part.regressions.map((r) => [regressionKey(r), before.get(regressionKey(r)) ?? index])));
-  });
-
-  const toConfirm = [];
-  const wanted = new Set();
-  raw.forEach((part, index) => {
-    for (const regression of part.regressions) {
-      // Type errors and policy findings come from static checks: no reruns.
-      if (regression.kind !== "check" || origins[index].get(regressionKey(regression)) !== index) continue;
-      const tree = prefixes[index];
-      const pair = `${tree.id}/${regression.lane}`;
-      if (wanted.has(pair)) continue;
-      wanted.add(pair);
-      toConfirm.push({ tree: tree.id, sha: tree.sha, lane: regression.lane });
-    }
-  });
-
-  // verdicts: "<origin index>|<key>" -> judge result
-  const verdicts = new Map();
-  if (confirmations) {
-    raw.forEach((part, index) => {
-      const tree = prefixes[index];
-      const own = part.regressions.filter(
-        (r) => r.kind === "check" && origins[index].get(regressionKey(r)) === index,
-      );
-      const byLane = new Map();
-      for (const r of own) byLane.set(r.lane, [...(byLane.get(r.lane) ?? []), r]);
-      for (const [lane, candidates] of byLane) {
-        const attempts = confirmations[tree.id]?.[lane] ?? [];
-        if (attempts.length < CONFIRM_ATTEMPTS) incomplete.push(`confirm/${tree.id}/${lane}`);
-        let confirmedInLane = false;
-        for (const r of candidates.filter((c) => !isLaneCheck(c))) {
-          const result = judge(r, attempts, { base: baseResults[lane] });
-          verdicts.set(`${index}|${regressionKey(r)}`, result);
-          if (result.verdict !== "flaky") confirmedInLane = true;
-        }
-        for (const r of candidates.filter(isLaneCheck)) {
-          verdicts.set(`${index}|${regressionKey(r)}`, judge(r, attempts, { base: baseResults[lane], confirmedInLane }));
-        }
-      }
-    });
+  // 1. Every lane: the whole stack against base.
+  const wholePart = emptyPart();
+  for (const lane of lanes) {
+    const base = baseResults[lane];
+    const result = results[whole.id]?.[lane];
+    if (!base) wholePart.missing.push(`base/${lane}`);
+    if (!result) wholePart.missing.push(`${whole.id}/${lane}`);
+    if (!base || !result) continue;
+    addLane(wholePart, compareLane(base, result, whole), result);
   }
+  wholePart.missing.forEach(addIncomplete);
+
+  // 2. Reruns. Type errors and policy findings come from static checks: no reruns.
+  const confirmLanes = laneOf(wholePart.regressions.filter((r) => r.kind === "check"));
+  const toConfirm = confirmLanes.map((lane) => ({ tree: whole.id, sha: whole.sha, lane }));
+
+  const verdicts = new Map();
+  if (phase !== "triage") {
+    for (const lane of confirmLanes) {
+      const attempts = confirmations?.[whole.id]?.[lane] ?? [];
+      if (attempts.length < CONFIRM_ATTEMPTS) addIncomplete(`confirm/${whole.id}/${lane}`);
+      const candidates = wholePart.regressions.filter((r) => r.kind === "check" && r.lane === lane);
+      let confirmedInLane = false;
+      for (const r of candidates.filter((c) => !isLaneCheck(c))) {
+        const judged = judge(r, attempts, { base: baseResults[lane] });
+        verdicts.set(regressionKey(r), judged);
+        if (judged.verdict !== "flaky") confirmedInLane = true;
+      }
+      for (const r of candidates.filter(isLaneCheck)) {
+        verdicts.set(regressionKey(r), judge(r, attempts, { base: baseResults[lane], confirmedInLane }));
+      }
+    }
+  }
+  const wholeRegressions = [];
+  const wholeFlaky = [];
+  for (const regression of wholePart.regressions) {
+    const judged = verdicts.get(regressionKey(regression));
+    if (judged?.verdict === "flaky") wholeFlaky.push({ ...regression, attempts: judged.attempts });
+    else wholeRegressions.push(judged ? { ...regression, confirm: judged.verdict, attempts: judged.attempts } : regression);
+  }
+
+  // 3. Bisect: the lanes with a regression on the whole stack, on every other prefix.
+  const wholeKeys = new Set(wholeRegressions.map(regressionKey));
+  const bisectLanes = phase === "triage" ? [] : laneOf(wholeRegressions);
+  const earlier = prefixes.filter((tree) => tree !== whole);
+  const toBisect = earlier.flatMap((tree) => bisectLanes.map((lane) => ({ tree: tree.id, sha: tree.sha, lane })));
+  // A lane whose only regression on the whole stack is its exit code crashed.
+  const crashLanes = new Set(
+    bisectLanes.filter((lane) => !wholeRegressions.some((r) => r.lane === lane && !isLaneCheck(r))),
+  );
 
   const trees = [];
   let previous = new Map();
-  raw.forEach((part, index) => {
-    const tree = prefixes[index];
-    const regressions = [];
-    const flaky = [];
-    for (const regression of part.regressions) {
-      const origin = origins[index].get(regressionKey(regression));
-      const judged = verdicts.get(`${origin}|${regressionKey(regression)}`);
-      if (judged?.verdict === "flaky") {
-        if (origin === index) flaky.push({ ...regression, attempts: judged.attempts });
-        continue;
+  for (const tree of prefixes) {
+    let part;
+    let regressions;
+    let flaky = [];
+    let lanesRun;
+    if (tree === whole) {
+      part = wholePart;
+      regressions = wholeRegressions;
+      flaky = wholeFlaky;
+      lanesRun = lanes.length;
+    } else {
+      part = emptyPart();
+      lanesRun = 0;
+      for (const lane of phase === "final" ? bisectLanes : []) {
+        const result = results[tree.id]?.[lane];
+        if (!result) {
+          part.missing.push(`${tree.id}/${lane}`);
+          continue;
+        }
+        lanesRun += 1;
+        addLane(part, compareLane(baseResults[lane], result, tree), result);
       }
-      regressions.push(judged ? { ...regression, confirm: judged.verdict, attempts: judged.attempts } : regression);
+      part.missing.forEach(addIncomplete);
+      // Only the regressions that survive to the whole stack are attributed.
+      // A failure seen here and gone by the whole stack is noise or was fixed
+      // by a later patch; the gate judges the stack we ship.
+      const kept = part.regressions.filter((r) => wholeKeys.has(regressionKey(r)));
+      const testLanes = new Set(kept.filter((r) => !isLaneCheck(r)).map((r) => r.lane));
+      // A lane exit code is blamed here only with a real failure here to explain it.
+      regressions = kept.filter((r) => !isLaneCheck(r) || testLanes.has(r.lane) || crashLanes.has(r.lane));
     }
+
     const current = new Map(regressions.map((regression) => [regressionKey(regression), regression]));
     const introduced = [...current.keys()].filter((key) => !previous.has(key)).map((key) => current.get(key));
     const cleared = [...previous.keys()].filter((key) => !current.has(key)).map((key) => previous.get(key));
     previous = current;
+
+    let status;
+    if (part.missing.length > 0) status = "incomplete";
+    else if (regressions.length > 0) status = "regressed";
+    else if (lanesRun === 0) status = "not-run";
+    else status = "pass";
 
     trees.push({
       id: tree.id,
@@ -210,8 +244,9 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
       patchIndex: tree.patchIndex,
       subject: tree.subject,
       label: tree.label,
-      whole: Boolean(tree.whole),
-      status: part.missing.length > 0 ? "incomplete" : regressions.length > 0 ? "regressed" : "pass",
+      whole: tree === whole,
+      status,
+      lanesRun,
       checks: part.checks,
       failingOnBoth: part.failingOnBoth,
       regressions,
@@ -222,14 +257,15 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
       notRun: part.notRun,
       missing: part.missing,
     });
-  });
+  }
 
   const regressed = trees.filter((tree) => tree.regressions.length > 0);
   return {
     schema: REPORT_SCHEMA,
+    phase,
     ok: regressed.length === 0 && incomplete.length === 0,
     verdict: regressed.length > 0 ? "regressed" : incomplete.length > 0 ? "incomplete" : "pass",
-    confirmed: Boolean(confirmations),
+    confirmed: phase !== "triage",
     stack: plan.stack,
     stackSha: plan.stackSha,
     baseRef: plan.baseRef,
@@ -242,6 +278,7 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
       .filter((tree) => tree.introduced.length > 0)
       .map((tree) => ({ patchIndex: tree.patchIndex, sha: tree.sha, subject: tree.subject, introduced: tree.introduced.length })),
     toConfirm,
+    toBisect,
     incomplete,
   };
 }
@@ -262,12 +299,13 @@ const reruns = (regression) => (regression.attempts ? `; reruns: ${regression.at
 
 export function renderSummary(report, { skipped = [], runUrl } = {}) {
   const out = [];
-  const icon = { pass: "✅", regressed: "❌", incomplete: "⚠️" };
+  const icon = { pass: "✅", regressed: "❌", incomplete: "⚠️", "not-run": "➖" };
   out.push(`## Patch gate: ${icon[report.verdict]} ${report.verdict}`);
   out.push("");
   out.push(
     `${code(report.stack)} (${code(short(report.stackSha))}) on ${code(report.baseRef)} (${code(short(report.baseSha))}). ` +
-      `Base results ${report.baseFromCache ? "from cache" : "from this run"}. ${report.lanes.length} lanes per tree.`,
+      `Base results ${report.baseFromCache ? "from cache" : "from this run"}. ${report.lanes.length} lanes on base and on the whole stack; ` +
+      "earlier prefixes run only the lanes that regress on the whole stack, to find the patch.",
   );
   out.push("");
   if (report.culprits.length > 0) {
@@ -277,11 +315,11 @@ export function renderSummary(report, { skipped = [], runUrl } = {}) {
     }
     out.push("");
   }
-  out.push("| Tree | Commit | Patch | Result | Regressions (new here) | Failing on base too | Unverified | Not run |");
-  out.push("| --- | --- | --- | --- | --- | --- | --- | --- |");
+  out.push("| Tree | Commit | Patch | Lanes run | Result | Regressions (new here) | Failing on base too | Unverified | Not run |");
+  out.push("| --- | --- | --- | --- | --- | --- | --- | --- | --- |");
   for (const tree of report.trees) {
     out.push(
-      `| ${tree.label} | ${code(short(tree.sha))} | ${tree.subject} | ${icon[tree.status]} ${tree.status} | ` +
+      `| ${tree.label} | ${code(short(tree.sha))} | ${tree.subject} | ${tree.lanesRun} | ${icon[tree.status]} ${tree.status} | ` +
         `${tree.regressions.length} (${tree.introduced.length}) | ${tree.failingOnBoth} | ${tree.unverified.length} | ${tree.notRun.length} |`,
     );
   }
@@ -318,7 +356,7 @@ export function renderSummary(report, { skipped = [], runUrl } = {}) {
   }
   out.push(
     "Fails only on a check that passes on base and fails with the patches" +
-      (report.confirmed ? `, and fails again in each of ${CONFIRM_ATTEMPTS} reruns of its lane. ` : ". ") +
+      (report.confirmed ? `, and fails again in each of ${CONFIRM_ATTEMPTS} reruns of its lane on the whole stack. ` : ". ") +
       "Report: `patch-gate-report.json`.",
   );
   if (runUrl) out.push(`Run: ${runUrl}`);

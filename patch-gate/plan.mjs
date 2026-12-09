@@ -5,7 +5,9 @@
 //     Finds the base stable tag and the patch commits, and writes plan.json.
 //     Writes base_sha, cache_key and trees to $GITHUB_OUTPUT.
 //   node plan.mjs matrix --plan <plan.json> --base-cached <true|false>
-//     Writes the tree x lane job matrix to $GITHUB_OUTPUT.
+//     Writes the first-pass job matrix to $GITHUB_OUTPUT: every lane on base
+//     (unless cached) and on the whole stack. Prefix trees run later, only for
+//     lanes that regress on the whole stack (see compare.mjs --bisect).
 
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -106,6 +108,7 @@ async function matrix({ planFile, baseCached }) {
   const include = [];
   for (const tree of planned.trees) {
     if (tree.kind === "base" && baseCached) continue;
+    if (tree.kind === "prefix" && !tree.whole) continue;
     for (const lane of LANES) {
       include.push({
         tree: tree.id,
