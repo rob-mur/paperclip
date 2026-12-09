@@ -752,6 +752,9 @@ async function streamLocalFileToSsh(input: {
     });
     source.on("error", fail);
     ssh.on("error", fail);
+    // pipe() leaves the destination without an error listener, so an EPIPE
+    // from an ssh that the server dropped would crash the process (MAC-400).
+    ssh.stdin?.on("error", fail);
     if (input.progress) {
       input.progress.counter.on("error", fail);
       source.pipe(input.progress.counter).pipe(ssh.stdin ?? null);
@@ -1671,6 +1674,9 @@ export async function syncDirectoryToSsh(input: {
 
     tar.on("error", fail);
     ssh.on("error", fail);
+    // pipe() leaves the destination without an error listener, so an EPIPE
+    // from an ssh that the server dropped would crash the process (MAC-400).
+    ssh.stdin?.on("error", fail);
     tar.on("close", (code) => {
       tarExited = true;
       tarExitCode = code;
