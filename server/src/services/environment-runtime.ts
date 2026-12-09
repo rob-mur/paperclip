@@ -1292,6 +1292,17 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
         termination ? { cleanupStatus: "success", remoteExecutionTermination: termination } : undefined);
     },
 
+    async retryPendingSandboxTeardown({ environment, lease }) {
+      // A lease whose run died with an earlier server reaches the cleanup
+      // sweep. An SSH host keeps no sandbox to destroy; only the run's own
+      // processes can remain. Release the lease only when the host confirms
+      // they are gone, so the sweep retries an unconfirmed stop.
+      if (!environment) throw new Error("SSH lease cleanup needs the lease's environment to reach the host.");
+      const termination = await sshRunStopReceipt(db, environment, lease);
+      if (!termination) throw new Error("The SSH host did not confirm that the run's processes stopped.");
+      return termination;
+    },
+
     async realizeWorkspace(input) {
       const record = buildWorkspaceRealizationRecordFromDriverInput({
         environment: input.environment,
