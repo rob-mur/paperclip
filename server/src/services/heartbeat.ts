@@ -592,6 +592,7 @@ import type { MonitorFingerprintProvider } from "./heartbeat/issue-monitor-chang
 import { createForgePullRequestReader } from "./forge-pull-request-reader.js";
 
 import { computeTaskDrain, applyTaskDrain, startTaskDrain, stopTaskDrain, readTaskDrain, subscribeTaskDrainChanges,
+  isAgentHeldByTaskDrain, countExemptAgentRunWork,
   subscribeTaskDrainExpiry } from "./task-admission.js";
 
 const execFile = promisify(execFileCallback);
@@ -697,15 +698,23 @@ export function getTaskDrainStatus(): {
   pendingWakes: number;
   quiescent: boolean;
   ownerId?: string;
+  exemptAgentIds: string[];
+  exemptActiveRuns: number;
 } {
-  const state = readTaskDrain(new Date());
-  const activeRuns = activeRunExecutionPromises.size;
+  const now = new Date();
+  const state = readTaskDrain(now);
+  const exemptAgentIds = state?.exemptAgentIds ?? [];
+  // The drain waits only for runs it holds; an exempt agent keeps working.
+  const exemptActiveRuns = countExemptAgentRunWork(activeRunExecutionPromises, now);
+  const activeRuns = activeRunExecutionPromises.size - exemptActiveRuns;
   const pendingWakes = activeWakeupPromises.size;
   return {
     ...(state?.ownerId ? { ownerId: state.ownerId } : {}),
     draining: state !== null,
     startedAt: state?.startedAt ?? null,
     expiresAt: state?.expiresAt ?? null,
+    exemptAgentIds,
+    exemptActiveRuns,
     activeRuns,
     pendingWakes,
     quiescent: activeRuns === 0 && pendingWakes === 0,
@@ -884,7 +893,7 @@ function isTruthyRuntimeEnvValue(value: string | undefined) {
 
 export function resolveHeartbeatSchedulingSuppression(
   env: Record<string, string | undefined> = process.env,
-  overrides: { allowWorktreeRunExecution?: boolean } = {},
+  overrides: { allowWorktreeRunExecution?: boolean; agentId?: string | null } = {},
 ): {
   suppressed: boolean;
   reason:
@@ -902,7 +911,7 @@ export function resolveHeartbeatSchedulingSuppression(
   ) {
     return { suppressed: true, reason: "database_restore_in_progress" };
   }
-  if (readTaskDrain(new Date()) !== null) {
+  if (isAgentHeldByTaskDrain(overrides.agentId, new Date())) {
     return { suppressed: true, reason: "task_drain" };
   }
   return { suppressed: false, reason: null };
@@ -1011,10 +1020,13 @@ export function heartbeatService(
     }
     return cachedWorktreeRunExecutionOverride;
   };
-  const getSchedulingSuppression = async (fresh = false) => {
+  // Pass agentId when the work is for one agent, so a drain that exempts
+  // that agent does not hold it.
+  const getSchedulingSuppression = async (fresh = false, agentId?: string | null) => {
     const override = await resolveWorktreeRunExecutionOverride(fresh);
     return resolveHeartbeatSchedulingSuppression(runtimeEnv, {
       allowWorktreeRunExecution: override.allowed,
+      agentId,
     });
   };
   const getWorktreeExecutionCutoff = async () => {
@@ -2032,7 +2044,8 @@ export function heartbeatService(
   ) {
     const attemptStartedAtMs = Date.now();
     let attestedQuestionResponseAtMs: number | null = null;
-    if ((await getSchedulingSuppression()).suppressed) {
+    let run = await getRun(runId);
+    if ((await getSchedulingSuppression(false, run?.agentId)).suppressed) {
       try {
         await releaseRunClaimedJustBeforeSuppression(runId);
       } catch (err) {
@@ -2048,7 +2061,6 @@ export function heartbeatService(
     let legacyLocalAdapterEntered = false;
     let legacyPreparationFailedBeforeDispatch = false;
     let persistUsageCaptureFailure: (() => Promise<void>) | undefined;
-    let run = await getRun(runId);
     if (!run) return;
     if (run.status !== "queued" && run.status !== "running") return;
 
