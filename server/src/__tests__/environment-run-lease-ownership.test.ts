@@ -9,6 +9,7 @@ import {
   createDb,
   environmentLeases,
   environments,
+  heartbeatRunEvents,
   heartbeatRuns,
   issues,
   nativeRunFinalizations,
@@ -32,6 +33,13 @@ import {
   runOwnershipReconciliationPass,
   settleOwnableKind,
 } from "../services/recovery/ownership-invariant-report.js";
+
+// The SSH host answers whether a stopped run's processes are gone.
+const sshHost = vi.hoisted(() => ({ stopVerified: vi.fn(async () => true) }));
+vi.mock("@paperclipai/adapter-utils/ssh", async importOriginal => ({
+  ...(await importOriginal<typeof import("@paperclipai/adapter-utils/ssh")>()),
+  stopAndVerifySshRun: sshHost.stopVerified,
+}));
 
 const support = await getEmbeddedPostgresTestSupport();
 const suite = support.supported ? describe : describe.skip;
@@ -195,6 +203,48 @@ suite("environment_run_lease_active on the shared ownership path", () => {
     await db.delete(heartbeatRuns);
     await db.delete(completionContracts);
     await db.delete(issues).where(eq(issues.id, issueId));
+  });
+
+  it("releases a stopped SSH run's lease while other runs use the same remote folder", async () => {
+    const sshEnvironmentId = randomUUID();
+    await db.insert(environments).values({ id: sshEnvironmentId, name: "Dev host", driver: "ssh", status: "active",
+      config: { host: "dev.example", port: 22, username: "dev", remoteWorkspacePath: "/home/dev/work" } });
+    // Every lease on an SSH environment names the same remote folder.
+    const sshLease = async (runId: string) => {
+      const id = randomUUID();
+      await db.insert(environmentLeases).values({ id, companyId, heartbeatRunId: runId, status: "active",
+        leasePolicy: "ephemeral", environmentId: sshEnvironmentId, provider: "ssh",
+        providerLeaseId: "ssh://dev@dev.example:22/home/dev/work",
+        metadata: { driver: "ssh", [ENVIRONMENT_LEASE_CONTROLLER_KEY]: await deadHolder() } });
+      return id;
+    };
+    // An earlier boot started both runs, then the server restarted under them.
+    const stopped = await run("running");
+    const stillRunning = await run("running");
+    const stoppedLease = await sshLease(stopped);
+    const stillRunningLease = await sshLease(stillRunning);
+    const heartbeat = heartbeatService(db);
+
+    await heartbeat.cancelRun(stopped, "Stopped by a board operator");
+    await runOwnershipReconciliationPass(db, { state: createOwnershipReportState() });
+    expect((await row(stoppedLease)).status).toBe("pending_cleanup");
+    expect((await row(stillRunningLease)).status).toBe("active");
+
+    await heartbeat.cancelRun(stillRunning, "Stopped by a board operator");
+    await runOwnershipReconciliationPass(db, { state: createOwnershipReportState() });
+    expect((await row(stillRunningLease)).status).toBe("pending_cleanup");
+    // The cleanup sweep stops what is left of each run on the host, then
+    // releases its lease, so the task can continue.
+    await heartbeat.sweepPendingCleanupLeases({ backoffMs: 0 });
+    for (const [id, runId] of [[stoppedLease, stopped], [stillRunningLease, stillRunning]]) {
+      const released = await row(id);
+      expect(released).toMatchObject({ status: "expired", cleanupStatus: "success" });
+      expect(released.releasedAt).not.toBeNull();
+      expect(sshHost.stopVerified).toHaveBeenCalledWith(expect.objectContaining({ host: "dev.example" }), runId);
+    }
+    await db.delete(heartbeatRunEvents);
+    await db.delete(environmentLeases);
+    await db.delete(environments).where(eq(environments.id, sshEnvironmentId));
   });
 
   it("keeps a lease while its run is active, whatever its holder", async () => {
