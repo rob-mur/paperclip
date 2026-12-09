@@ -1,10 +1,11 @@
 import { execFile } from "node:child_process";
+import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer, type IncomingMessage, type Server as HttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
@@ -19,8 +20,39 @@ import type { StorageService } from "../storage/types.js";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CLI_TSX_BIN = path.resolve(__dirname, "../../../cli/node_modules/.bin/tsx");
-const CLI_ENTRY = path.resolve(__dirname, "../../../cli/src/index.ts");
+const REPO_ROOT = path.resolve(__dirname, "../../..");
+const CLI_DIR = path.join(REPO_ROOT, "cli");
+
+// Starting the CLI through tsx costs about 1.5s per call, and this file calls it
+// about 20 times. Bundle it once with the shipped esbuild config and run the
+// bundle with plain node. The output directory sits directly under cli/, as
+// cli/dist does, so `../package.json` lookups from the bundle still resolve.
+// The shipped config keeps the dependencies of every bundled workspace package
+// external, because the published package installs them. In this pnpm checkout
+// only cli's own dependencies resolve from cli/, so bundle each installed
+// dependency that cli/ cannot reach. Optional platform packages that are not
+// installed stay external, as in the shipped build.
+async function bundleCli(outdir: string): Promise<string> {
+  const { build } = await import("esbuild");
+  const configUrl = pathToFileURL(path.join(CLI_DIR, "esbuild.config.mjs")).href;
+  const { default: cliBuildConfig } = (await import(configUrl)) as {
+    default: import("esbuild").BuildOptions;
+  };
+  await build({
+    ...cliBuildConfig,
+    absWorkingDir: CLI_DIR,
+    entryPoints: { index: "src/index.ts" },
+    outdir,
+    external: (cliBuildConfig.external ?? []).filter(
+      (name) =>
+        [CLI_DIR, REPO_ROOT].some((dir) => existsSync(path.join(dir, "node_modules", name))) ||
+        !existsSync(path.join(REPO_ROOT, "node_modules/.pnpm/node_modules", name)),
+    ),
+    sourcemap: false,
+    logLevel: "silent",
+  });
+  return path.join(outdir, "index.js");
+}
 
 const noopStorage: StorageService = {
   provider: "local_disk",
@@ -50,8 +82,12 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
   let apiBase: string;
   let tempHomeDir: string;
   let appShutdown: (() => Promise<void>) | undefined;
+  let cliBundleDir: string | undefined;
+  let cliEntry: string;
 
   beforeAll(async () => {
+    cliBundleDir = await mkdtemp(path.join(CLI_DIR, "tmp-headless-e2e-"));
+    cliEntry = await bundleCli(cliBundleDir);
     tempHomeDir = await mkdtemp(path.join(os.tmpdir(), "pc-headless-e2e-"));
     if (external) {
       db = createDb(external);
@@ -91,6 +127,9 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
     await appShutdown?.();
     await db?.$client.end();
     await temporary?.cleanup();
+    if (cliBundleDir) {
+      await rm(cliBundleDir, { recursive: true, force: true }).catch(() => {});
+    }
     if (tempHomeDir) {
       await rm(tempHomeDir, { recursive: true, force: true }).catch(() => {});
     }
@@ -315,7 +354,7 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
     };
 
     const runCli = async (args: string[]) => {
-      const { stdout } = await execFileAsync(CLI_TSX_BIN, [CLI_ENTRY, ...args], {
+      const { stdout } = await execFileAsync(process.execPath, [cliEntry, ...args], {
         env: cliEnv,
         timeout: 20_000,
       });
@@ -446,7 +485,14 @@ databaseSuite("Headless Paperclip full-stack E2E (createApp + SDK + pc CLI)", ()
         "15s",
         "--json",
       ]);
-      await waitRequestArrived;
+      // If `pc wait` exits before it sends its request, fail now with its error
+      // instead of hanging until the test time limit.
+      await Promise.race([
+        waitRequestArrived,
+        waitPromise.then((stdout) => {
+          throw new Error(`pc wait exited before sending its request: ${stdout}`);
+        }),
+      ]);
       postInterval = setInterval(() => {
         void livePoster.post("deploys", "Scheduled live ping");
       }, 250);
