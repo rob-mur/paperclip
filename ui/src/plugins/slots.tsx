@@ -246,6 +246,12 @@ const pluginLoadStates = new Map<string, PluginLoadState>();
 const inflightImports = new Map<string, Promise<void>>();
 
 /**
+ * The last load failure for each plugin ID, so an outlet can say why a slot
+ * is empty instead of rendering nothing.
+ */
+const pluginLoadErrors = new Map<string, string>();
+
+/**
  * Build the full URL for a plugin's UI entry module.
  *
  * The server serves plugin UI bundles at `/_plugins/:pluginId/ui/*`.
@@ -382,44 +388,34 @@ function getShimBlobUrl(specifier: "react" | "react-dom" | "react-dom/client" | 
 }
 
 /**
+ * Host-provided bare specifiers and the shim each one resolves to.
+ */
+const BARE_SPECIFIER_SHIMS: Record<string, Parameters<typeof getShimBlobUrl>[0]> = {
+  "@paperclipai/plugin-sdk/ui": "sdk-ui",
+  "@paperclipai/plugin-sdk/ui/hooks": "sdk-ui",
+  "react/jsx-runtime": "react/jsx-runtime",
+  "react-dom/client": "react-dom/client",
+  "react-dom": "react-dom",
+  "react": "react",
+};
+
+/**
+ * Matches the specifier of a static import or re-export: `from "x"`,
+ * `import "x"`, and the minified forms `}from"x"` and `import"x"`.
+ */
+const IMPORT_SPECIFIER_PATTERN = /(?<![\w$.])(from|import)(\s*)(["'])([^"'\n]+)\3/g;
+
+/**
  * Rewrite bare specifier imports in an ESM source string to use blob URLs.
- *
- * This handles the standard import patterns emitted by esbuild/rollup:
- * - `import { ... } from "react";`
- * - `import React from "react";`
- * - `import * as React from "react";`
- * - `import { ... } from "@paperclipai/plugin-sdk/ui";`
- *
- * Also handles re-exports:
- * - `export { ... } from "react";`
+ * Handles plain and minified bundles, including re-exports
+ * (`export { ... } from "react"`).
  */
 function rewriteBareSpecifiers(source: string): string {
-  // Build a mapping of bare specifiers to blob URLs.
-  const rewrites: Record<string, string> = {
-    '"@paperclipai/plugin-sdk/ui"': `"${getShimBlobUrl("sdk-ui")}"`,
-    "'@paperclipai/plugin-sdk/ui'": `'${getShimBlobUrl("sdk-ui")}'`,
-    '"@paperclipai/plugin-sdk/ui/hooks"': `"${getShimBlobUrl("sdk-ui")}"`,
-    "'@paperclipai/plugin-sdk/ui/hooks'": `'${getShimBlobUrl("sdk-ui")}'`,
-    '"react/jsx-runtime"': `"${getShimBlobUrl("react/jsx-runtime")}"`,
-    "'react/jsx-runtime'": `'${getShimBlobUrl("react/jsx-runtime")}'`,
-    '"react-dom/client"': `"${getShimBlobUrl("react-dom/client")}"`,
-    "'react-dom/client'": `'${getShimBlobUrl("react-dom/client")}'`,
-    '"react-dom"': `"${getShimBlobUrl("react-dom")}"`,
-    "'react-dom'": `'${getShimBlobUrl("react-dom")}'`,
-    '"react"': `"${getShimBlobUrl("react")}"`,
-    "'react'": `'${getShimBlobUrl("react")}'`,
-  };
-
-  let result = source;
-  for (const [from, to] of Object.entries(rewrites)) {
-    // Only rewrite in import/export from contexts, not in arbitrary strings.
-    // The regex matches `from "..."` or `from '...'` patterns.
-    result = result.replaceAll(` from ${from}`, ` from ${to}`);
-    // Also handle `import "..."` (side-effect imports)
-    result = result.replaceAll(`import ${from}`, `import ${to}`);
-  }
-
-  return result;
+  return source.replace(IMPORT_SPECIFIER_PATTERN, (match, keyword: string, gap: string, quote: string, specifier: string) => {
+    const shim = BARE_SPECIFIER_SHIMS[specifier];
+    if (!shim) return match;
+    return `${keyword}${gap}${quote}${getShimBlobUrl(shim)}${quote}`;
+  });
 }
 
 /**
@@ -558,8 +554,10 @@ async function loadPluginModule(contribution: PluginUiContribution): Promise<voi
       }
 
       pluginLoadStates.set(moduleKey, "loaded");
+      pluginLoadErrors.delete(pluginId);
     } catch (err) {
       pluginLoadStates.set(moduleKey, "error");
+      pluginLoadErrors.set(pluginId, err instanceof Error ? err.message : String(err));
       console.error(`Failed to load UI module for plugin "${pluginKey}"`, err);
     } finally {
       inflightImports.delete(pluginId);
@@ -892,6 +890,14 @@ export function PluginSlotMount({
 
   if (!component) {
     if (fallback !== undefined) return fallback;
+    const loadError = pluginLoadErrors.get(slot.pluginId);
+    if (loadError) {
+      return (
+        <div role="alert" title={loadError} className={cn("rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs text-destructive", className)}>
+          {slot.pluginDisplayName}: failed to load ({loadError})
+        </div>
+      );
+    }
     if (missingBehavior === "hidden") return null;
     return (
       <div className={cn("rounded-md border border-dashed border-border px-2 py-1 text-xs text-muted-foreground", className)}>
@@ -936,9 +942,10 @@ type PluginSlotOutletProps = {
 
 /**
  * Renders the plugin slots for a host location. An outlet never shows a
- * fetch error: while the contributions cannot be loaded it renders the last
- * loaded slots, or nothing if none have loaded yet. Failures are reported on
- * the plugin settings pages, where someone can act on them.
+ * contributions fetch error: while the contributions cannot be loaded it
+ * renders the last loaded slots, or nothing if none have loaded yet. Those
+ * failures are reported on the plugin settings pages, where someone can act
+ * on them. A slot whose plugin module failed to load shows that load error.
  */
 export function PluginSlotOutlet({
   slotTypes,
@@ -982,6 +989,7 @@ export function PluginSlotOutlet({
 export function _resetPluginModuleLoader(): void {
   pluginLoadStates.clear();
   inflightImports.clear();
+  pluginLoadErrors.clear();
   registry.clear();
   if (typeof URL.revokeObjectURL === "function") {
     for (const url of Object.values(shimBlobUrls)) {
