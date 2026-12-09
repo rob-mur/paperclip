@@ -2,6 +2,7 @@ import { connectionRemovalToast, GOOGLE_CONTENT_DELETION_NOTICE } from "@/featur
 import { AGGREGATOR_NAMES, aggregatorManagementUrl, isAppAggregator, type AggregatorAppSnapshot, type AggregatorAppsResponse } from "@paperclipai/shared/aggregator-apps";
 import type { CatalogSource } from "./CatalogSourceFilters";
 import { ConnectorsToolbar } from "./ConnectorsToolbar";
+import { ConnectorsEmptyState } from "./ConnectorsEmptyState";
 import { ExecutorManagementSetup } from "./ExecutorManagementSetup";
 import { ArcadeDiscoverySetup } from "./ArcadeDiscoverySetup";
 import { AggregatorAppManager } from "./AggregatorAppManager";
@@ -30,7 +31,6 @@ import {
   ChevronRight,
   Clock3,
   ExternalLink,
-  Link2,
   Loader2,
   MoreHorizontal,
   PauseCircle,
@@ -1207,10 +1207,7 @@ export function Browse({ renderAccountDetails = (connection) => connection.conne
           ))}
         </div>
       ) : nothingMatches && !pluginKey ? (
-        <div className="flex flex-col items-start gap-3 rounded-xl border border-dashed border-border bg-card px-4 py-6 text-sm text-muted-foreground">
-          <p className="flex items-center gap-2"><Link2 className="h-4 w-4" />No connectors match “{query.trim()}”.</p>
-          <Button variant="outline" size="sm" onClick={() => changeQuery("")}>Clear search</Button>
-        </div>
+        <ConnectorsEmptyState query={query} source={source} onClearSearch={() => changeQuery("")} />
       ) : (
         openRow ? (
           <div className={cn("mx-auto flex w-full max-w-3xl flex-col gap-8", ANALYTICS_MASK_CLASS)}>
