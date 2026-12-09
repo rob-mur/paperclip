@@ -10,6 +10,8 @@ function pathContainsSegmentOrDescendant(relative: string, segment: string): boo
 }
 
 export function excludePatternMatches(relative: string, pattern: string): boolean {
+  // A leading "/" anchors one exact path (and its descendants) at the root.
+  if (pattern.startsWith("/")) return isRelativePathOrDescendant(relative, pattern.slice(1));
   if (pattern.startsWith("*/") && pattern.endsWith("/*")) {
     return pathContainsSegmentOrDescendant(relative, pattern.slice(2, -2));
   }
