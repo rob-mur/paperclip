@@ -15,10 +15,18 @@ upstream stable release tag with our patches on top, one commit per patch.
   item.
 - Cap: at most 10 live patches. A live patch is a commit on `rob/patches`
   above its upstream stable tag that has a `Remove when:` line. Docs commits to
-  this ledger do not count. Count them with:
-  `git log --format=%B <tag>..rob/patches | grep -c '^Remove when:'`
+  this ledger do not count. Backports do not count (owner, 2026-12-09, MAC-357):
+  a backport is a cherry-pick of a fix that upstream has already merged. Its
+  commit has a `Backport-of:` trailer with the upstream PR, and its
+  `Remove when:` is the first upstream stable tag that contains that PR.
+  Count the live patches with:
+  `git log --format=%B --invert-grep --grep='^Backport-of:' <tag>..rob/patches | grep -c '^Remove when:'`
   While the count is at 10, a new patch goes in only when an old one comes out.
   The owner can change the cap.
+- Patches that make the same kind of change for the same reason share one
+  commit, for example routes added to the bridge allowlist. Its `Remove when:`
+  lists each part. When upstream fixes one part, edit the commit to take that
+  part out. Drop the commit when no part is left.
 - The Open-Source Maintainer counts the live patches each week. If the count is
   over 10, no new patch goes in until enough are dropped to bring it back to 10.
 
@@ -49,3 +57,9 @@ upstream stable release tag with our patches on top, one commit per patch.
 | 9 | Backport of upstream's own fix: the lease of a dead SSH run settles even while other leases name the same remote folder (MAC-373) | [#22548](https://github.com/paperclipai/paperclip/pull/22548), merged 2026-12-05 for [#22622](https://github.com/paperclipai/paperclip/issues/22622) (first reported as [#20861](https://github.com/paperclipai/paperclip/issues/20861) on 2026-11-11) | The new upstream stable tag contains `22bf6e53cd8b` (`git merge-base --is-ancestor 22bf6e53cd8b <tag>`); first expected in v2026.1209.0 |
 | 10 | The pending_cleanup sweep releases the lease of a dead SSH run once the host confirms none of the run's processes remain, so a task blocked by "has not released its environment lease" can continue (MAC-373). Uses the verified stop from patch 4 | [#15676](https://github.com/paperclipai/paperclip/issues/15676), open since 2026-10-09 | The SSH driver upstream cleans up a pending_cleanup SSH lease: `environment-run-lease-ownership.test.ts` "releases a stopped SSH run's lease…" passes on the new tag without this commit. If patch 4 is dropped first, rebuild this one on upstream's verified SSH stop |
 | 11 | SSH runs: the queue bridge helper holds a host lease. The host worker renews it every 10 s, and the helper exits when it is older than 120 s, so a Paperclip server that dies without a clean shutdown no longer leaves one `paperclip-bridge-server.mjs` per run alive on the host (MAC-357) | [#14704](https://github.com/paperclipai/paperclip/issues/14704), open since 2026-11-01 | Upstream stops or expires the queue bridge helper after the host dies without a clean shutdown: a helper whose host is SIGKILLed exits on its own on the new tag without this commit |
+| 12 | Plugin UI slots load minified plugin bundles (`}from"react"`) and show an error when a module fails to load; the Installed plugins tab says nothing is installed in place of `No connectors match ""` (PR #2). Added to the ledger on 2026-12-09 (MAC-357); its commit gets the trailers at the next rebase | [#6023](https://github.com/paperclipai/paperclip/issues/6023), open since 2026-05-15 (bare-specifier part only; the empty-state text is not reported) | Upstream `rewriteBareSpecifiers` rewrites imports with no whitespace before the specifier: `slots-rewrite.test.ts` "rewrites the bare imports of a minified bundle" passes on the new tag without this commit |
+
+Planned at the next rebase (owner, 2026-12-09, MAC-357): rows 2 and 6 become
+one "bridge allowlist additions" commit, and row 12's commit gets its
+`Upstream:` and `Remove when:` trailers. That rebase rewrites `rob/patches`
+anyway, so the open patch PRs rebase once, not twice.
