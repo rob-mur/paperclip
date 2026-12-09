@@ -3179,6 +3179,94 @@ describe("sandbox callback bridge", () => {
     expect(stderr).toContain("EADDRINUSE");
   }, 15_000);
 
+  it("keeps the queue gateway alive while the host renews its lease and exits once the lease goes stale", async () => {
+    // MAC-357: the gateway runs under nohup, so when the Paperclip server dies
+    // without its shutdown code nothing sends it SIGTERM. The host lease is the
+    // only signal it gets that its host is gone.
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-bridge-lease-"));
+    cleanupDirs.push(rootDir);
+    const entrypoint = path.join(rootDir, "paperclip-bridge-server.mjs");
+    await writeFile(entrypoint, getSandboxCallbackBridgeServerSource(), "utf8");
+    const queueDir = path.join(rootDir, "queue");
+    await mkdir(queueDir, { recursive: true });
+    const leaseFile = sandboxCallbackBridgeDirectories(queueDir).leaseFile;
+
+    const child = spawn(process.execPath, [entrypoint], {
+      env: {
+        ...process.env,
+        PAPERCLIP_BRIDGE_QUEUE_DIR: queueDir,
+        PAPERCLIP_BRIDGE_TOKEN: "test-token",
+        PAPERCLIP_BRIDGE_PORT: "0",
+        PAPERCLIP_BRIDGE_LEASE_TIMEOUT_MS: "400",
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk;
+    });
+    let exitCode: number | null | undefined;
+    const exited = new Promise<void>((resolve) => {
+      child.on("close", (code) => {
+        exitCode = code;
+        resolve();
+      });
+    });
+    cleanupFns.push(async () => {
+      if (exitCode === undefined) child.kill("SIGKILL");
+    });
+    const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    // No lease file yet: a host that never renews (an older host) keeps the
+    // earlier behaviour, so the gateway stays up past the lease timeout.
+    await sleep(1_000);
+    expect(exitCode).toBeUndefined();
+
+    // The host renews the lease well inside the timeout: the gateway stays up.
+    for (let i = 0; i < 10; i += 1) {
+      await writeFile(leaseFile, "", "utf8");
+      await sleep(100);
+    }
+    expect(exitCode).toBeUndefined();
+
+    // The host stops renewing: the gateway exits on its own.
+    const stoppedRenewingAt = Date.now();
+    await Promise.race([exited, sleep(5_000)]);
+    expect(exitCode).toBe(0);
+    expect(Date.now() - stoppedRenewingAt).toBeGreaterThanOrEqual(300);
+    expect(stderr).toContain("host lease");
+  }, 15_000);
+
+  it("writes the host lease when the worker starts, renews it while running, and stops renewing after stop", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-bridge-lease-worker-"));
+    cleanupDirs.push(rootDir);
+    const queueDir = path.join(rootDir, "queue");
+    const leaseFile = sandboxCallbackBridgeDirectories(queueDir).leaseFile;
+    const worker = await startSandboxCallbackBridgeWorker({
+      client: createFileSystemSandboxCallbackBridgeQueueClient(),
+      queueDir,
+      leaseRenewIntervalMs: 50,
+      handleRequest: async () => ({ status: 200, body: "{}" }),
+    });
+    let stopped = false;
+    cleanupFns.push(async () => {
+      if (!stopped) await worker.stop();
+    });
+
+    // The lease exists before the caller starts the gateway, so the gateway
+    // enforces it from its first check.
+    const firstMtime = (await fs.stat(leaseFile)).mtimeMs;
+    await utimes(leaseFile, new Date(0), new Date(0));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await fs.stat(leaseFile)).mtimeMs).toBeGreaterThanOrEqual(firstMtime);
+
+    await worker.stop();
+    stopped = true;
+    await utimes(leaseFile, new Date(0), new Date(0));
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect((await fs.stat(leaseFile)).mtimeMs).toBe(0);
+  }, 15_000);
+
   it("exits nonzero for the retired duplex_v1 mode instead of starting the queue gateway", async () => {
     // The closed mode allowlist rejects `duplex_v1` before the queue-directory
     // check, so a stale `duplex_v1` launch environment fails startup instead
