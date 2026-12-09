@@ -19,9 +19,30 @@ function countFindings(findings = []) {
   return counts;
 }
 
-export const regressionKey = (regression) => `${regression.lane}|${regression.kind}|${regression.id}`;
+// Upstream splits some suites into shards by test file ("server-3of8"). A
+// patch that adds or removes a test file moves other files to another shard,
+// so tests are compared across all shards of a suite: the lane group.
+export const laneGroup = (laneId) => laneId.replace(/-\d+of\d+$/, "");
 
-// Compares one lane of one tree with the same lane on base.
+export const regressionKey = (regression) => `${laneGroup(regression.lane)}|${regression.kind}|${regression.id}`;
+
+// Merges the results of the lanes of one group into one result. `laneOf`
+// records the lane each check ran in (the failing one, if it failed in one).
+export function mergeLanes(results) {
+  const merged = { lane: results[0]?.lane ?? null, checks: {}, findings: [], laneOf: {} };
+  for (const result of results) {
+    for (const [id, state] of Object.entries(result.checks)) {
+      if (merged.checks[id] === "failed") continue;
+      merged.checks[id] = state;
+      merged.laneOf[id] = result.lane;
+    }
+    merged.findings.push(...(result.findings ?? []));
+  }
+  return merged;
+}
+
+// Compares one lane (or one merged lane group) of one tree with the same lane
+// (or group) on base.
 export function compareLane(base, tree, { changedFiles, changedLines }) {
   const touched = new Set(changedFiles);
   const regressions = [];
@@ -29,6 +50,7 @@ export function compareLane(base, tree, { changedFiles, changedLines }) {
   const notRun = [];
   let failingOnBoth = 0;
   const lane = tree.lane;
+  const laneFor = (result, id) => result.laneOf?.[id] ?? result.lane;
 
   const ids = new Set([...Object.keys(base.checks), ...Object.keys(tree.checks)]);
   for (const id of [...ids].sort()) {
@@ -37,14 +59,14 @@ export function compareLane(base, tree, { changedFiles, changedLines }) {
     const file = checkFile(id);
     if (after === "failed" && before === "failed") failingOnBoth += 1;
     else if (after === "failed" && before === "passed") {
-      regressions.push({ lane, kind: "check", id, file, base: "passed", tree: "failed" });
+      regressions.push({ lane: laneFor(tree, id), kind: "check", id, file, base: "passed", tree: "failed" });
     } else if (after === "failed" && before === undefined) {
       // New with our patches, or not reached on base. If the patches touch the
       // file, the failure is ours. Otherwise there is nothing to compare with.
-      if (file && touched.has(file)) regressions.push({ lane, kind: "check", id, file, base: "absent", tree: "failed" });
-      else unverified.push({ lane, id, file });
+      if (file && touched.has(file)) regressions.push({ lane: laneFor(tree, id), kind: "check", id, file, base: "absent", tree: "failed" });
+      else unverified.push({ lane: laneFor(tree, id), id, file });
     } else if (before === "passed" && after === undefined) {
-      notRun.push({ lane, id, file });
+      notRun.push({ lane: laneFor(base, id), id, file });
     }
   }
 
@@ -111,8 +133,8 @@ function emptyPart() {
   return { regressions: [], unverified: [], notRun: [], failingOnBoth: 0, checks: 0, missing: [] };
 }
 
-function addLane(part, lanePart, result) {
-  part.checks += Object.keys(result.checks).length;
+function addLane(part, lanePart, laneResults) {
+  for (const result of laneResults) part.checks += Object.keys(result.checks).length;
   part.regressions.push(...lanePart.regressions);
   part.unverified.push(...lanePart.unverified);
   part.notRun.push(...lanePart.notRun);
@@ -137,21 +159,36 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
   const prefixes = plan.trees.filter((tree) => tree.kind === "prefix");
   const whole = prefixes.find((tree) => tree.whole) ?? prefixes.at(-1);
   const baseResults = results[baseTree.id] ?? {};
+  const groups = [...new Set(lanes.map(laneGroup))];
+  const lanesIn = (group) => lanes.filter((lane) => laneGroup(lane) === group);
+  const baseGroup = new Map(
+    groups.map((group) => [group, mergeLanes(lanesIn(group).map((lane) => baseResults[lane]).filter(Boolean))]),
+  );
   const incomplete = [];
   const addIncomplete = (item) => {
     if (!incomplete.includes(item)) incomplete.push(item);
   };
 
+  // Compares one group of lanes of a tree with base. A group with a missing
+  // lane result on either side is not compared, and the gate is incomplete.
+  const compareGroup = (part, tree, group) => {
+    const missing = [];
+    const treeResults = [];
+    for (const lane of lanesIn(group)) {
+      if (!baseResults[lane]) missing.push(`base/${lane}`);
+      const result = results[tree.id]?.[lane];
+      if (result) treeResults.push(result);
+      else missing.push(`${tree.id}/${lane}`);
+    }
+    part.missing.push(...missing.filter((item) => !part.missing.includes(item)));
+    if (missing.length > 0) return 0;
+    addLane(part, compareLane(baseGroup.get(group), mergeLanes(treeResults), tree), treeResults);
+    return treeResults.length;
+  };
+
   // 1. Every lane: the whole stack against base.
   const wholePart = emptyPart();
-  for (const lane of lanes) {
-    const base = baseResults[lane];
-    const result = results[whole.id]?.[lane];
-    if (!base) wholePart.missing.push(`base/${lane}`);
-    if (!result) wholePart.missing.push(`${whole.id}/${lane}`);
-    if (!base || !result) continue;
-    addLane(wholePart, compareLane(base, result, whole), result);
-  }
+  for (const group of groups) compareGroup(wholePart, whole, group);
   wholePart.missing.forEach(addIncomplete);
 
   // 2. Reruns. Type errors and policy findings come from static checks: no reruns.
@@ -166,32 +203,36 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
       const candidates = wholePart.regressions.filter((r) => r.kind === "check" && r.lane === lane);
       let confirmedInLane = false;
       for (const r of candidates.filter((c) => !isLaneCheck(c))) {
-        const judged = judge(r, attempts, { base: baseResults[lane] });
+        const judged = judge(r, attempts, { base: baseGroup.get(laneGroup(lane)) });
         verdicts.set(regressionKey(r), judged);
         if (judged.verdict !== "flaky") confirmedInLane = true;
       }
       for (const r of candidates.filter(isLaneCheck)) {
-        verdicts.set(regressionKey(r), judge(r, attempts, { base: baseResults[lane], confirmedInLane }));
+        verdicts.set(regressionKey(r), judge(r, attempts, { base: baseGroup.get(laneGroup(lane)), confirmedInLane }));
       }
     }
   }
-  const wholeRegressions = [];
+  const judgedRegressions = [];
   const wholeFlaky = [];
   for (const regression of wholePart.regressions) {
     const judged = verdicts.get(regressionKey(regression));
     if (judged?.verdict === "flaky") wholeFlaky.push({ ...regression, attempts: judged.attempts });
-    else wholeRegressions.push(judged ? { ...regression, confirm: judged.verdict, attempts: judged.attempts } : regression);
+    else judgedRegressions.push(judged ? { ...regression, confirm: judged.verdict, attempts: judged.attempts } : regression);
   }
+  // A lane exit code counts on its own only when the lane crashed: no real
+  // test or finding in its group explains it. An explained exit code is not
+  // attributed, because the failing test can sit in another shard on an
+  // earlier prefix.
+  const explainedGroups = new Set(judgedRegressions.filter((r) => !isLaneCheck(r)).map((r) => laneGroup(r.lane)));
+  const wholeRegressions = judgedRegressions.filter((r) => !isLaneCheck(r) || !explainedGroups.has(laneGroup(r.lane)));
 
-  // 3. Bisect: the lanes with a regression on the whole stack, on every other prefix.
+  // 3. Bisect: every lane of each group with a regression on the whole stack,
+  // on every other prefix. A failing test can sit in another shard there.
   const wholeKeys = new Set(wholeRegressions.map(regressionKey));
-  const bisectLanes = phase === "triage" ? [] : laneOf(wholeRegressions);
+  const bisectGroups = phase === "triage" ? [] : [...new Set(wholeRegressions.map((r) => laneGroup(r.lane)))];
+  const bisectLanes = bisectGroups.flatMap(lanesIn);
   const earlier = prefixes.filter((tree) => tree !== whole);
   const toBisect = earlier.flatMap((tree) => bisectLanes.map((lane) => ({ tree: tree.id, sha: tree.sha, lane })));
-  // A lane whose only regression on the whole stack is its exit code crashed.
-  const crashLanes = new Set(
-    bisectLanes.filter((lane) => !wholeRegressions.some((r) => r.lane === lane && !isLaneCheck(r))),
-  );
 
   const trees = [];
   let previous = new Map();
@@ -208,23 +249,13 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
     } else {
       part = emptyPart();
       lanesRun = 0;
-      for (const lane of phase === "final" ? bisectLanes : []) {
-        const result = results[tree.id]?.[lane];
-        if (!result) {
-          part.missing.push(`${tree.id}/${lane}`);
-          continue;
-        }
-        lanesRun += 1;
-        addLane(part, compareLane(baseResults[lane], result, tree), result);
-      }
+      for (const group of phase === "final" ? bisectGroups : []) lanesRun += compareGroup(part, tree, group);
       part.missing.forEach(addIncomplete);
       // Only the regressions that survive to the whole stack are attributed.
       // A failure seen here and gone by the whole stack is noise or was fixed
-      // by a later patch; the gate judges the stack we ship.
-      const kept = part.regressions.filter((r) => wholeKeys.has(regressionKey(r)));
-      const testLanes = new Set(kept.filter((r) => !isLaneCheck(r)).map((r) => r.lane));
-      // A lane exit code is blamed here only with a real failure here to explain it.
-      regressions = kept.filter((r) => !isLaneCheck(r) || testLanes.has(r.lane) || crashLanes.has(r.lane));
+      // by a later patch; the gate judges the stack we ship. The only lane
+      // exit codes left on the whole stack are crashes.
+      regressions = part.regressions.filter((r) => wholeKeys.has(regressionKey(r)));
     }
 
     const current = new Map(regressions.map((regression) => [regressionKey(regression), regression]));

@@ -85,7 +85,7 @@ test("each regression is attributed to the patch that introduced it", () => {
   assert.deepEqual(report.culprits.map((c) => c.patchIndex), [2]);
   assert.deepEqual(report.trees.map((t) => t.status), ["pass", "regressed", "regressed"]);
   assert.equal(report.trees[2].introduced.length, 0);
-  assert.match(renderSummary(report), /patch 2 `c2` two: 2/);
+  assert.match(renderSummary(report), /patch 2 `c2` two: 1/);
 });
 
 test("a missing lane result makes the gate incomplete, not green", () => {
@@ -189,7 +189,8 @@ test("the first prefix that shows a confirmed regression is blamed", () => {
   const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, confirmations: twoFails });
   assert.equal(report.verdict, "regressed");
   assert.deepEqual(report.culprits.map((c) => c.patchIndex), [1]);
-  assert.deepEqual(report.trees[1].regressions.map((r) => r.confirm), ["confirmed", "confirmed"]);
+  // The lane exit code is explained by the failing test, so only the test counts.
+  assert.deepEqual(report.trees[1].regressions.map((r) => r.confirm), ["confirmed"]);
 });
 
 test("a regression absent on the earlier prefix is blamed on the last patch", () => {
@@ -213,7 +214,7 @@ test("a prefix failure that is gone on the whole stack is not blamed", () => {
     p2: { "server-1of8": lane("p2", { ...badChecks, [y]: "passed" }) },
   };
   const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results, confirmations: twoFails });
-  assert.deepEqual(report.trees[0].regressions.map((r) => r.id).sort(), ["lane:server-1of8", "test:vitest|a.test.ts|x"]);
+  assert.deepEqual(report.trees[0].regressions.map((r) => r.id), ["test:vitest|a.test.ts|x"]);
 });
 
 test("a lane exit code is not blamed on a prefix where only a flaky test failed", () => {
@@ -258,6 +259,86 @@ test("missing reruns keep the regression and make the gate incomplete", () => {
   const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, confirmations: {}, phase: "bisect" });
   assert.equal(report.ok, false);
   assert.ok(report.incomplete.includes("confirm/p2/server-1of8"));
-  assert.equal(report.trees[1].regressions.length, 2);
+  assert.equal(report.trees[1].regressions.length, 1);
   assert.equal(report.toBisect.length, 1);
+});
+
+// Upstream shards suites by test file. A patch that adds a test file moves
+// other files to another shard, so tests are compared across all shards.
+const shardLane = (name, tree, checks) => ({ ...lane(tree, checks), lane: name });
+const shardPlan = rerunPlan;
+const shards = ["server-1of2", "server-2of2", "chat"];
+const x = "test:vitest|a.test.ts|x";
+
+test("a test that moved to another shard is compared with its base result", () => {
+  const results = {
+    base: {
+      "server-1of2": shardLane("server-1of2", "base", { [x]: "passed", "lane:server-1of2": "passed" }),
+      "server-2of2": shardLane("server-2of2", "base", { "lane:server-2of2": "passed" }),
+      chat: shardLane("chat", "base", { "lane:chat": "passed" }),
+    },
+    p2: {
+      "server-1of2": shardLane("server-1of2", "p2", { "lane:server-1of2": "passed" }),
+      "server-2of2": shardLane("server-2of2", "p2", { [x]: "failed", "lane:server-2of2": "failed" }),
+      chat: shardLane("chat", "p2", { "lane:chat": "passed" }),
+    },
+  };
+  const report = compareStack({ plan: shardPlan, lanes: shards, results, phase: "triage" });
+  const tip = report.trees.at(-1);
+  assert.deepEqual(tip.regressions.map((r) => [r.lane, r.id]), [["server-2of2", x]]);
+  assert.deepEqual(tip.unverified, []);
+  assert.deepEqual(tip.notRun, []);
+  // The rerun goes to the shard where it failed.
+  assert.deepEqual(report.toConfirm.map((t) => t.lane), ["server-2of2"]);
+});
+
+test("bisect runs every shard of the group and finds a test that moved shards", () => {
+  const ok1 = { [x]: "passed", "lane:server-1of2": "passed" };
+  const results = {
+    base: {
+      "server-1of2": shardLane("server-1of2", "base", ok1),
+      "server-2of2": shardLane("server-2of2", "base", { "lane:server-2of2": "passed" }),
+      chat: shardLane("chat", "base", { "lane:chat": "passed" }),
+    },
+    // On p1 the test is still in shard 1 and already fails there.
+    p1: {
+      "server-1of2": shardLane("server-1of2", "p1", { [x]: "failed", "lane:server-1of2": "failed" }),
+      "server-2of2": shardLane("server-2of2", "p1", { "lane:server-2of2": "passed" }),
+    },
+    // Patch 2 adds a test file, and the test moves to shard 2.
+    p2: {
+      "server-1of2": shardLane("server-1of2", "p2", { "lane:server-1of2": "passed" }),
+      "server-2of2": shardLane("server-2of2", "p2", { [x]: "failed", "lane:server-2of2": "failed" }),
+      chat: shardLane("chat", "p2", { "lane:chat": "passed" }),
+    },
+  };
+  const bad2 = shardLane("server-2of2", "p2", { [x]: "failed", "lane:server-2of2": "failed" });
+  const confirmations = { p2: { "server-2of2": [bad2, bad2] } };
+  const bisect = compareStack({ plan: shardPlan, lanes: shards, results, confirmations, phase: "bisect" });
+  assert.deepEqual(bisect.toBisect.map((t) => `${t.tree}/${t.lane}`), ["p1/server-1of2", "p1/server-2of2"]);
+  const report = compareStack({ plan: shardPlan, lanes: shards, results, confirmations });
+  assert.equal(report.verdict, "regressed");
+  assert.deepEqual(report.culprits.map((c) => [c.patchIndex, c.introduced]), [[1, 1]]);
+  assert.deepEqual(report.trees[0].regressions.map((r) => [r.lane, r.id]), [["server-1of2", x]]);
+});
+
+test("a missing shard of a bisected group makes the gate incomplete", () => {
+  const results = {
+    base: {
+      "server-1of2": shardLane("server-1of2", "base", { [x]: "passed", "lane:server-1of2": "passed" }),
+      "server-2of2": shardLane("server-2of2", "base", { "lane:server-2of2": "passed" }),
+      chat: shardLane("chat", "base", { "lane:chat": "passed" }),
+    },
+    p1: { "server-1of2": shardLane("server-1of2", "p1", { [x]: "failed", "lane:server-1of2": "failed" }) },
+    p2: {
+      "server-1of2": shardLane("server-1of2", "p2", { [x]: "failed", "lane:server-1of2": "failed" }),
+      "server-2of2": shardLane("server-2of2", "p2", { "lane:server-2of2": "passed" }),
+      chat: shardLane("chat", "p2", { "lane:chat": "passed" }),
+    },
+  };
+  const bad = shardLane("server-1of2", "p2", { [x]: "failed", "lane:server-1of2": "failed" });
+  const report = compareStack({ plan: shardPlan, lanes: shards, results, confirmations: { p2: { "server-1of2": [bad, bad] } } });
+  assert.equal(report.verdict, "regressed");
+  assert.ok(report.incomplete.includes("p1/server-2of2"));
+  assert.equal(report.trees[0].status, "incomplete");
 });
