@@ -1608,6 +1608,8 @@ describe("sandbox callback bridge", () => {
       { method: "GET", path: "/api/companies/co-1/email/tasks/issue-1" },
       { method: "GET", path: "/api/companies/co-1/email/deliveries/send-1" },
       { method: "POST", path: "/api/companies/co-1/email/send" },
+      // Create a company skill (MAC-89).
+      { method: "POST", path: "/api/companies/co-1/skills" },
       // Hire skill (paperclip-create-agent): discovery + submit + issue linking
       { method: "GET", path: "/llms/agent-configuration.txt" },
       { method: "GET", path: "/llms/agent-configuration/claude_local.txt" },
@@ -1685,6 +1687,11 @@ describe("sandbox callback bridge", () => {
       // grows new actions later.
       { method: "POST", path: "/api/execution-workspaces/ws-1/runtime-services/delete" },
       { method: "POST", path: "/api/companies/co-1/agents" },
+      // Skill create is allowed; agent edits and skill sub-resources are not.
+      { method: "PATCH", path: "/api/agents/agent-1" },
+      { method: "POST", path: "/api/companies/co-1/skills/skill-1" },
+      { method: "PATCH", path: "/api/companies/co-1/skills/skill-1" },
+      { method: "DELETE", path: "/api/companies/co-1/skills/skill-1" },
       // The hire allowlist must not over-match: only the exact .txt discovery
       // files, only agent-hires (not /agents), and no sub-resources beyond it.
       { method: "GET", path: "/llms/agent-configuration" },
