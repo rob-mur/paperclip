@@ -1,0 +1,177 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import {
+  changedLineCoverage,
+  checkSize,
+  checkTests,
+  checkTrailers,
+  checkUpstreamRules,
+  coverageStatus,
+  fixupSubject,
+  mutateRanges,
+  parseAddedLines,
+  parseLcov,
+  parseTrailers,
+  renderQualityTable,
+  rowVerdict,
+  summarizeMutation,
+  summarizeSemgrep,
+} from "./quality-lib.mjs";
+
+const PATCH_MESSAGE = `Fail only the SSH transfer when ssh drops its stdin
+
+Body text.
+
+Upstream: https://github.com/paperclipai/paperclip/issues/11943 (MAC-400)
+Remove when: ssh-stdin-epipe.test.ts passes on the new tag without this commit
+
+Co-authored-by: Paperclip <noreply@paperclip.ing>`;
+
+test("trailers are found outside git's last trailer paragraph", () => {
+  const trailers = parseTrailers([PATCH_MESSAGE]);
+  assert.deepEqual(Object.keys(trailers).sort(), ["Remove when", "Upstream"]);
+  assert.equal(checkTrailers(trailers).status, "pass");
+});
+
+test("a patch without Remove when fails the trailer check", () => {
+  const result = checkTrailers(parseTrailers(["Fix a thing\n\nUpstream: #1"]));
+  assert.deepEqual(result, { status: "fail", missing: ["Remove when"] });
+});
+
+test("a backport passes with Backport-of in place of Upstream", () => {
+  const result = checkTrailers(parseTrailers(["Backport\n\nBackport-of: #22548\nRemove when: tag has it"]));
+  assert.equal(result.status, "pass");
+});
+
+test("a prose line that only mentions upstream is not a trailer", () => {
+  assert.deepEqual(parseTrailers(["The upstream fix: not merged yet"]), {});
+});
+
+test("a fixup names the patch whose trailers it inherits", () => {
+  assert.equal(fixupSubject("fixup! Let an agent install plugins\n\nBody"), "Let an agent install plugins");
+  assert.equal(fixupSubject("fixup! fixup! Twice"), "Twice");
+  assert.equal(fixupSubject("Fix a thing"), null);
+});
+
+test("a step that changes only the ledger has no trailer or test verdict", () => {
+  assert.deepEqual(checkTrailers({}, { ledgerOnly: true }), { status: "n/a", missing: [] });
+  assert.equal(checkTests([], {}).status, "n/a");
+  const table = renderQualityTable([row({ tests: { status: "n/a", testFiles: [] }, trailers: { status: "n/a", missing: [] } })]);
+  assert.match(table, /➖ ledger only \|/);
+});
+
+test("a patch must change a test unless it gives No-test-reason", () => {
+  assert.equal(checkTests(["server/src/a.ts"], {}).status, "fail");
+  assert.equal(checkTests(["server/src/a.ts", "server/src/a.test.ts"], {}).status, "pass");
+  assert.equal(checkTests(["tests/e2e/flow.spec.ts"], {}).status, "pass");
+  const excused = checkTests(["docs/a.md"], { "No-test-reason": ["docs only"] });
+  assert.deepEqual(excused, { status: "pass", testFiles: [], reason: "docs only" });
+});
+
+test("size counts lines and upstream files, not the ledger or new files", () => {
+  const numstat = [
+    { file: "PATCHES.md", added: 500, deleted: 0 },
+    { file: "server/a.ts", added: 10, deleted: 5 },
+    { file: "server/new.ts", added: 20, deleted: 0 },
+  ];
+  const result = checkSize(numstat, new Set(["server/a.ts", "PATCHES.md"]), {});
+  assert.deepEqual(result, { status: "pass", lines: 35, upstreamFiles: 1, newFiles: 1, over: [] });
+});
+
+test("an oversized patch fails without Size-reason and warns with it", () => {
+  const numstat = Array.from({ length: 11 }, (_, i) => ({ file: `f${i}.ts`, added: 1, deleted: 0 }));
+  const base = new Set(numstat.map((entry) => entry.file));
+  assert.equal(checkSize(numstat, base, {}).status, "fail");
+  assert.equal(checkSize([{ file: "x.ts", added: 301, deleted: 0 }], new Set(), {}).status, "fail");
+  const excused = checkSize(numstat, base, { "Size-reason": ["one feature"] });
+  assert.equal(excused.status, "warn");
+  assert.equal(excused.reason, "one feature");
+});
+
+test("upstream rules flag internal ids, added comments and files crossing 1,000 lines", () => {
+  const result = checkUpstreamRules({
+    messages: [PATCH_MESSAGE, "See MAC-400 and UTF-8"],
+    addedLines: {
+      "a.ts": [{ line: 3, text: "  // why" }, { line: 4, text: "  x = a * b;" }, { line: 5, text: "   * jsdoc" }],
+      "PATCHES.md": [{ line: 1, text: "// not code" }],
+    },
+    lineCounts: { "a.ts": { before: 990, after: 1010 }, "b.ts": { before: 1200, after: 1300 } },
+  });
+  assert.deepEqual(result.internalRefs, ["MAC-400"]);
+  assert.deepEqual(result.comments, [{ file: "a.ts", line: 3 }, { file: "a.ts", line: 5 }]);
+  assert.deepEqual(result.over1000.map((entry) => entry.file), ["a.ts"]);
+  assert.equal(result.status, "fail");
+  assert.equal(checkUpstreamRules({ messages: ["Fix #12"], addedLines: { "a.ts": [{ line: 1, text: "x();" }] }, lineCounts: {} }).status, "pass");
+});
+
+test("added lines keep their new line numbers", () => {
+  const diff = ["+++ b/a.ts", "@@ -10,0 +11,2 @@", "+one", "+two", "@@ -20 +22 @@", "-old", "+new"].join("\n");
+  assert.deepEqual(parseAddedLines(diff), { "a.ts": [{ line: 11, text: "one" }, { line: 12, text: "two" }, { line: 22, text: "new" }] });
+});
+
+const LCOV = ["SF:src/a.ts", "DA:1,1", "DA:2,0", "DA:3,4", "end_of_record", "SF:src/b.ts", "DA:1,0", "end_of_record"].join("\n");
+
+test("coverage counts only changed lines that lcov instruments", () => {
+  const result = changedLineCoverage({ changedLines: { "src/a.ts": [1, 2, 3, 9], "src/a.test.ts": [1] }, lcov: parseLcov(LCOV), sources: {} });
+  assert.deepEqual(result, { covered: 2, total: 3, pct: 66.7, uncovered: { "src/a.ts": [2] }, unloaded: [] });
+  assert.equal(coverageStatus(result), "fail");
+});
+
+test("a changed file no test loads counts its code lines as uncovered", () => {
+  const sources = { "src/c.ts": "export const a = 1;\n\n// note\n}\nrun();" };
+  const result = changedLineCoverage({ changedLines: { "src/c.ts": [1, 2, 3, 4, 5] }, lcov: {}, sources });
+  assert.deepEqual(result, { covered: 0, total: 2, pct: 0, uncovered: { "src/c.ts": [1, 5] }, unloaded: ["src/c.ts"] });
+});
+
+test("a patch with no executable source lines has no coverage verdict", () => {
+  const result = changedLineCoverage({ changedLines: { "doc/a.md": [1] }, lcov: {}, sources: {} });
+  assert.equal(coverageStatus(result), "n/a");
+});
+
+test("mutate ranges merge consecutive changed source lines", () => {
+  assert.deepEqual(mutateRanges({ "src/a.ts": [5, 1, 2, 3, 3], "src/a.test.ts": [1], "README.md": [1] }), ["src/a.ts:1-3", "src/a.ts:5-5"]);
+});
+
+test("the mutation score counts only mutants that a test runs", () => {
+  const mutant = (status, line) => ({ status, mutatorName: "BooleanLiteral", replacement: "false", location: { start: { line } } });
+  const report = { files: { "src/a.ts": { mutants: [mutant("Killed", 1), mutant("Killed", 2), mutant("Timeout", 3), mutant("Survived", 4), mutant("NoCoverage", 5)] } } };
+  const result = summarizeMutation(report);
+  assert.equal(result.score, 75);
+  assert.equal(result.status, "fail");
+  assert.deepEqual(result.survivors.map((entry) => [entry.line, entry.status]), [[4, "Survived"], [5, "NoCoverage"]]);
+  assert.equal(summarizeMutation({ files: { "src/a.ts": { mutants: [mutant("NoCoverage", 1)] } } }).status, "n/a");
+});
+
+test("any new Semgrep finding fails the patch", () => {
+  const result = summarizeSemgrep({ results: [{ check_id: "r1", path: "a.ts", start: { line: 3 }, extra: { severity: "WARNING" } }], errors: [] });
+  assert.deepEqual(result, { status: "fail", findings: [{ rule: "r1", file: "a.ts", line: 3, severity: "WARNING" }], errors: 0 });
+  assert.equal(summarizeSemgrep({ results: [] }).status, "pass");
+});
+
+const row = (overrides = {}) => ({
+  patchIndex: 1,
+  sha: "0123456789abcdef",
+  subject: "Fix | thing",
+  tests: { status: "pass", testFiles: ["a.test.ts"] },
+  size: { status: "pass", lines: 10, upstreamFiles: 1, newFiles: 0, over: [] },
+  trailers: { status: "pass", missing: [] },
+  rules: { status: "pass", problems: [] },
+  coverage: { status: "pass", total: 10, covered: 9, pct: 90 },
+  mutation: { status: "pass", score: 100, survived: 0, noCoverage: 0 },
+  semgrep: { status: "pass", findings: [] },
+  ...overrides,
+});
+
+test("a patch with a missing dynamic result is incomplete, a failing gate fails it", () => {
+  assert.equal(rowVerdict(row()), "pass");
+  assert.equal(rowVerdict(row({ mutation: undefined })), "incomplete");
+  assert.equal(rowVerdict(row({ size: { status: "warn", lines: 400, upstreamFiles: 1, newFiles: 0, over: [] } })), "pass");
+  assert.equal(rowVerdict(row({ semgrep: { status: "fail", findings: [{}] } })), "fail");
+});
+
+test("the table has one row per patch and escapes pipes", () => {
+  const table = renderQualityTable([row(), row({ patchIndex: 2, trailers: { status: "fail", missing: ["Upstream"] } })]);
+  assert.match(table, /\| 1 \| `012345678` Fix \\\| thing \|/);
+  assert.match(table, /❌ missing Upstream/);
+  assert.equal(table.split("\n").filter((line) => /^\| \d/.test(line)).length, 2);
+});

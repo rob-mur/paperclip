@@ -106,6 +106,31 @@ the verdict is `incomplete`. The gate does not pass.
 - The report also has `phase`, `confirmed`, the `toConfirm` and `toBisect`
   lanes, and for the whole stack the `flaky` list with each rerun's result.
 
+## Quality gates
+
+The quality gates judge each patch on its own: the lines it changes, against
+the tree before it (base + patches 1..k-1 for patch k). They are reported in
+their own job, `Quality report`, and artifact `patch-quality-report`. A
+quality finding does not change the regression verdict above.
+
+| Gate | Pass when | Where |
+| --- | --- | --- |
+| Tests | The patch adds or changes a test file, or a commit has `No-test-reason:` | `plan` job |
+| Coverage | At least 80% of the changed executable lines run in `vitest related`. A changed file that no test loads counts as uncovered | `quality` job |
+| Mutation | Stryker, on the changed lines only: at least 80% of the mutants that a test runs are killed. Survivors and uncovered mutants are listed | `quality` job |
+| Semgrep | `semgrep scan --config p/default --baseline-commit <tree before>` finds nothing new | `quality` job |
+| Size | At most 300 changed lines and 10 upstream files (`PATCHES.md` and new files do not count). Above that, a `Size-reason:` trailer turns the fail into a warning | `plan` job |
+| Trailers | The patch has `Upstream:` (or `Backport-of:`) and `Remove when:`. A `fixup!` commit uses the trailers of the patch it fixes | `plan` job |
+| Upstream rules | No internal ticket ids (`MAC-123`) in commit messages, no added code comments, and no code file that goes from under 1,000 lines to over 1,000. These are upstream's PR rules (`CONTRIBUTING.md`). Upstream has no DCO and no commit message format | `plan` job |
+
+A step that changes only `PATCHES.md` is not a patch: its trailer, test and
+rule gates are `n/a`.
+
+Stryker stops when a related test already fails before mutation. The
+`quality` job deletes, in its throwaway checkout, the test files that failed in
+the coverage run, then runs Stryker. The result lists them as
+`excludedFailingTests`.
+
 ## Base cache
 
 Base results are cached once for each tag. The cache key is

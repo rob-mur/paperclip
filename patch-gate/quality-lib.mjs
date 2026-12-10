@@ -1,0 +1,293 @@
+// Pure functions for the quality gates (quality.mjs). Each gate judges one
+// patch: the lines it changes against the tree before it (base + the patches
+// before it). See README.md, "Quality gates".
+
+export const THRESHOLDS = {
+  // Share of the patch's changed, executable source lines that its tests run.
+  coverage: 80,
+  // Share of mutants on covered changed lines that the tests kill.
+  mutation: 80,
+  // Above either, the patch needs a `Size-reason:` trailer.
+  lines: 300,
+  files: 10,
+};
+
+// The ledger is ours; it never goes upstream and is not part of a patch.
+export const LEDGER = new Set(["PATCHES.md"]);
+
+// Upstream's own test-file patterns (.github/scripts/check-pr-test-coverage.mjs).
+const TEST_PATTERNS = [/\.test\.(ts|js|tsx|jsx|mjs|cjs)$/, /\.spec\.(ts|js|tsx|jsx|mjs|cjs)$/, /(?:^|\/)tests?\//, /\/__tests__\//];
+const SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
+
+export const isTestFile = (file) => TEST_PATTERNS.some((pattern) => pattern.test(file));
+export const isSourceFile = (file) => SOURCE.test(file) && !file.endsWith(".d.ts") && !isTestFile(file) && !LEDGER.has(file);
+
+const TRAILER_KEYS = ["Upstream", "Remove when", "Backport-of", "No-test-reason", "Size-reason", "Signed-off-by"];
+const TRAILER_LINE = new RegExp(`^(${TRAILER_KEYS.join("|")}):[ \\t]*(\\S.*)$`, "i");
+
+// Trailer lines anywhere in the messages, keyed by canonical name. Our patch
+// commits put `Upstream:` and `Remove when:` in a paragraph before the
+// `Co-authored-by:` block, so only reading git's last-paragraph trailer block
+// would miss them.
+export function parseTrailers(messages) {
+  const trailers = {};
+  for (const message of messages) {
+    for (const line of message.split("\n")) {
+      const match = TRAILER_LINE.exec(line.trim());
+      if (!match) continue;
+      const key = TRAILER_KEYS.find((name) => name.toLowerCase() === match[1].toLowerCase());
+      (trailers[key] ??= []).push(match[2].trim());
+    }
+  }
+  return trailers;
+}
+
+// A `fixup!` commit is folded into its patch at the next rebase, so the
+// patch's trailers count for it.
+export function fixupSubject(message) {
+  const subject = message.split("\n")[0];
+  if (!subject.startsWith("fixup! ")) return null;
+  return subject.replace(/^(fixup! )+/, "");
+}
+
+// A backport names its upstream PR in `Backport-of:` (PATCHES.md, Commits).
+// A step that changes only the ledger is not a patch.
+export function checkTrailers(trailers, { ledgerOnly = false } = {}) {
+  if (ledgerOnly) return { status: "n/a", missing: [] };
+  const missing = [];
+  if (!trailers.Upstream && !trailers["Backport-of"]) missing.push("Upstream");
+  if (!trailers["Remove when"]) missing.push("Remove when");
+  return { status: missing.length ? "fail" : "pass", missing };
+}
+
+export function checkTests(files, trailers) {
+  if (files.length === 0) return { status: "n/a", testFiles: [] };
+  const testFiles = files.filter(isTestFile);
+  if (testFiles.length) return { status: "pass", testFiles };
+  if (trailers["No-test-reason"]) return { status: "pass", testFiles, reason: trailers["No-test-reason"][0] };
+  return { status: "fail", testFiles };
+}
+
+// numstat: [{ file, added, deleted }] with binary files as added = deleted = 0.
+export function checkSize(numstat, baseFiles, trailers, thresholds = THRESHOLDS) {
+  const counted = numstat.filter((entry) => !LEDGER.has(entry.file));
+  const lines = counted.reduce((sum, entry) => sum + entry.added + entry.deleted, 0);
+  const upstreamFiles = counted.filter((entry) => baseFiles.has(entry.file)).length;
+  const newFiles = counted.length - upstreamFiles;
+  const over = [];
+  if (lines > thresholds.lines) over.push(`${lines} lines > ${thresholds.lines}`);
+  if (upstreamFiles > thresholds.files) over.push(`${upstreamFiles} upstream files > ${thresholds.files}`);
+  const reason = trailers["Size-reason"]?.[0];
+  const status = over.length === 0 ? "pass" : reason ? "warn" : "fail";
+  return { status, lines, upstreamFiles, newFiles, over, ...(reason ? { reason } : {}) };
+}
+
+// A line that starts a comment, continues a block comment or closes one.
+const isComment = (text) => /^\s*(\/\/|\/\*|\*)/.test(text);
+
+// Upstream's CONTRIBUTING.md rules that a diff can show:
+// - no internal ticket ids in commits (only public GitHub issues and PRs),
+// - no code comments in a PR,
+// - no code file moved from under 1,000 lines to over 1,000 lines.
+// Upstream has no DCO and no commit message format; it squash-merges.
+export function checkUpstreamRules({ messages, addedLines, lineCounts, internalPrefixes = ["MAC"] }) {
+  const idPattern = new RegExp(`\\b(?:${internalPrefixes.join("|")})-\\d+\\b`, "g");
+  const internalRefs = [...new Set(messages.flatMap((message) => message.match(idPattern) ?? []))].sort();
+  const comments = [];
+  for (const [file, added] of Object.entries(addedLines)) {
+    if (!SOURCE.test(file) || LEDGER.has(file)) continue;
+    for (const { line, text } of added) if (isComment(text)) comments.push({ file, line });
+  }
+  const over1000 = Object.entries(lineCounts)
+    .filter(([file, { before, after }]) => SOURCE.test(file) && before < 1000 && after > 1000)
+    .map(([file, { before, after }]) => ({ file, before, after }));
+  const problems = [];
+  if (internalRefs.length) problems.push(`internal ids in messages: ${internalRefs.join(", ")}`);
+  if (comments.length) problems.push(`${comments.length} added comment lines`);
+  if (over1000.length) problems.push(`over 1,000 lines: ${over1000.map((entry) => entry.file).join(", ")}`);
+  return { status: problems.length ? "fail" : "pass", internalRefs, comments, over1000, problems };
+}
+
+// Added lines with their new line numbers, from `git diff -U0`.
+export function parseAddedLines(diffText) {
+  const added = {};
+  let file = null;
+  let next = 0;
+  for (const line of diffText.split("\n")) {
+    if (line.startsWith("+++ ")) {
+      file = line === "+++ /dev/null" ? null : line.slice(4).replace(/^b\//, "");
+      continue;
+    }
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (hunk) {
+      next = Number(hunk[1]);
+      continue;
+    }
+    if (file && line.startsWith("+")) {
+      (added[file] ??= []).push({ line: next, text: line.slice(1) });
+      next += 1;
+    }
+  }
+  return added;
+}
+
+// lcov text -> { file: Map(line -> hits) }.
+export function parseLcov(text) {
+  const files = {};
+  let current = null;
+  for (const line of text.split("\n")) {
+    if (line.startsWith("SF:")) {
+      current = new Map();
+      files[line.slice(3).trim()] = current;
+    } else if (line.startsWith("DA:") && current) {
+      const [number, hits] = line.slice(3).split(",");
+      current.set(Number(number), Number(hits));
+    } else if (line === "end_of_record") current = null;
+  }
+  return files;
+}
+
+// A line counts as code when it is not blank, not only a comment and not only
+// closing brackets. Used for files no test loaded, so lcov has no record.
+const isCodeLine = (text) => text !== undefined && text.trim() !== "" && !isComment(text) && !/^[\s)}\];,]*$/.test(text);
+
+// changedLines: { file: [line] } of the patch; sources: { file: text } of the
+// tree, for files missing from lcov. Only source files count.
+export function changedLineCoverage({ changedLines, lcov, sources }) {
+  let covered = 0;
+  let total = 0;
+  const uncovered = {};
+  const unloaded = [];
+  for (const [file, numbers] of Object.entries(changedLines)) {
+    if (!isSourceFile(file) || numbers.length === 0) continue;
+    const hits = lcov[file];
+    if (!hits) {
+      const text = (sources[file] ?? "").split("\n");
+      const code = numbers.filter((n) => isCodeLine(text[n - 1]));
+      if (code.length) {
+        unloaded.push(file);
+        total += code.length;
+        uncovered[file] = code;
+      }
+      continue;
+    }
+    for (const n of numbers) {
+      if (!hits.has(n)) continue;
+      total += 1;
+      if (hits.get(n) > 0) covered += 1;
+      else (uncovered[file] ??= []).push(n);
+    }
+  }
+  const pct = total ? Math.round((covered / total) * 1000) / 10 : null;
+  return { covered, total, pct, uncovered, unloaded };
+}
+
+export function coverageStatus(coverage, threshold = THRESHOLDS.coverage) {
+  if (coverage.total === 0) return "n/a";
+  return coverage.pct >= threshold ? "pass" : "fail";
+}
+
+// Stryker `--mutate` patterns for the changed source lines: file:start-end.
+export function mutateRanges(changedLines) {
+  const ranges = [];
+  for (const [file, numbers] of Object.entries(changedLines)) {
+    if (!isSourceFile(file)) continue;
+    const sorted = [...new Set(numbers)].sort((a, b) => a - b);
+    let start = null;
+    let end = null;
+    for (const n of sorted) {
+      if (start !== null && n === end + 1) {
+        end = n;
+        continue;
+      }
+      if (start !== null) ranges.push(`${file}:${start}-${end}`);
+      start = n;
+      end = n;
+    }
+    if (start !== null) ranges.push(`${file}:${start}-${end}`);
+  }
+  return ranges;
+}
+
+// Stryker's JSON report (mutation-testing-report-schema) -> counts and the
+// survivors. The score counts only mutants that some test runs, so it measures
+// whether the tests check what they run; uncovered lines are the coverage gate's.
+export function summarizeMutation(report, threshold = THRESHOLDS.mutation) {
+  const counts = { Killed: 0, Survived: 0, NoCoverage: 0, Timeout: 0, CompileError: 0, RuntimeError: 0, Ignored: 0 };
+  const survivors = [];
+  for (const [file, result] of Object.entries(report.files ?? {})) {
+    for (const mutant of result.mutants ?? []) {
+      counts[mutant.status] = (counts[mutant.status] ?? 0) + 1;
+      if (mutant.status === "Survived" || mutant.status === "NoCoverage") {
+        survivors.push({
+          file,
+          line: mutant.location?.start?.line,
+          mutator: mutant.mutatorName,
+          replacement: mutant.replacement,
+          status: mutant.status,
+        });
+      }
+    }
+  }
+  const detected = counts.Killed + counts.Timeout;
+  const covered = detected + counts.Survived;
+  const score = covered ? Math.round((detected / covered) * 1000) / 10 : null;
+  const status = covered === 0 ? "n/a" : score >= threshold ? "pass" : "fail";
+  return { status, score, killed: counts.Killed, timeout: counts.Timeout, survived: counts.Survived, noCoverage: counts.NoCoverage, errors: counts.CompileError + counts.RuntimeError, survivors };
+}
+
+// Semgrep JSON (run with --baseline-commit, so it lists only new findings).
+export function summarizeSemgrep(report) {
+  const findings = (report.results ?? []).map((result) => ({
+    rule: result.check_id,
+    file: result.path,
+    line: result.start?.line,
+    severity: result.extra?.severity,
+  }));
+  const errors = (report.errors ?? []).filter((error) => error.level === "error" || error.type === "SemgrepError").length;
+  return { status: findings.length ? "fail" : "pass", findings, errors };
+}
+
+const ICON = { pass: "✅", warn: "⚠️", fail: "❌", "n/a": "➖", missing: "❔", error: "💥" };
+const cell = (status, text) => `${ICON[status] ?? "❔"} ${text}`.trim();
+
+function gateCells(row) {
+  const { tests, size, trailers, rules, coverage, mutation, semgrep } = row;
+  return [
+    cell(tests.status, tests.status === "n/a" ? "ledger only" : tests.status === "pass" ? (tests.reason ? "No-test-reason" : `${tests.testFiles.length} test file${tests.testFiles.length === 1 ? "" : "s"}`) : "no test change"),
+    coverage ? cell(coverage.status, coverage.total ? `${coverage.pct}% (${coverage.covered}/${coverage.total})` : coverage.status === "n/a" ? "no source lines" : coverage.error ?? "") : cell("missing", "no result"),
+    mutation
+      ? cell(mutation.status, mutation.score === null || mutation.score === undefined ? mutation.error ?? "no mutants on covered lines" : `${mutation.score}%, ${mutation.survived} survived, ${mutation.noCoverage} uncovered`)
+      : cell("missing", "no result"),
+    semgrep ? cell(semgrep.status, semgrep.findings ? `${semgrep.findings.length} new` : semgrep.error ?? "") : cell("missing", "no result"),
+    cell(size.status, `${size.lines} lines, ${size.upstreamFiles} upstream files${size.newFiles ? ` + ${size.newFiles} new` : ""}`),
+    cell(trailers.status, trailers.status === "n/a" ? "ledger only" : trailers.missing.length ? `missing ${trailers.missing.join(", ")}` : "Upstream, Remove when"),
+    cell(rules.status, rules.status === "n/a" ? "ledger only" : rules.problems.length ? rules.problems.join("; ") : "ok"),
+  ];
+}
+
+const GATES = ["tests", "coverage", "mutation", "semgrep", "size", "trailers", "rules"];
+
+// A patch passes when no gate fails and no dynamic result is missing.
+export function rowVerdict(row) {
+  const statuses = GATES.map((gate) => row[gate]?.status ?? "missing");
+  if (statuses.includes("fail")) return "fail";
+  if (statuses.includes("missing") || statuses.includes("error")) return "incomplete";
+  return "pass";
+}
+
+export function renderQualityTable(rows, thresholds = THRESHOLDS) {
+  const out = [
+    `## Quality gates, per patch`,
+    "",
+    `Each patch is judged on the lines it changes against the tree before it. Coverage ≥ ${thresholds.coverage}% of changed executable lines; mutation score ≥ ${thresholds.mutation}% of mutants on covered changed lines; size above ${thresholds.lines} lines or ${thresholds.files} upstream files needs \`Size-reason:\`.`,
+    "",
+    "| # | Patch | Tests | Coverage | Mutation | Semgrep | Size | Trailers | Upstream rules | Result |",
+    "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+  ];
+  for (const row of rows) {
+    const subject = row.subject.replace(/\|/g, "\\|");
+    out.push(`| ${row.patchIndex} | \`${row.sha.slice(0, 9)}\` ${subject} | ${gateCells(row).join(" | ")} | ${cell(rowVerdict(row) === "incomplete" ? "missing" : rowVerdict(row), rowVerdict(row))} |`);
+  }
+  return `${out.join("\n")}\n`;
+}

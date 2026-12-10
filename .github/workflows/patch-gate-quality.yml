@@ -1,0 +1,102 @@
+# Quality gates for one patch per matrix entry: Semgrep (new findings only),
+# coverage of the changed lines, and Stryker on the changed lines, each against
+# the tree before the patch. Uploads result.json and the logs as artifact
+# <name>. Called by patch-gate.yml. See README.md, "Quality gates".
+name: Patch gate quality
+
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: JSON job matrix; each entry has tree, sha, prev, name
+        type: string
+        required: true
+      gate_sha:
+        description: Commit of ci/patch-gate whose scripts run the gates
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    steps:
+      - name: Check out the tree
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ matrix.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.gate_sha }}
+          path: _gate
+          persist-credentials: false
+      - name: Move the gate out of the tree
+        run: mv _gate "$RUNNER_TEMP/gate"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # Semgrep compares with the tree before the patch, so it runs on the
+      # clean checkout before anything is installed.
+      - name: Semgrep, new findings only
+        run: |
+          pipx install semgrep
+          node "$RUNNER_TEMP/gate/patch-gate/quality.mjs" semgrep --prev "${{ matrix.prev }}" --out "$RUNNER_TEMP/out/${{ matrix.name }}"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        env:
+          NPM_CONFIG_AUDIT: "false"
+          NPM_CONFIG_FUND: "false"
+          NPM_CONFIG_UPDATE_NOTIFIER: "false"
+        with:
+          version: 9.15.4
+
+      - name: Install dependencies (upstream's action)
+        if: hashFiles('.github/actions/setup-ci-dependencies/action.yml') != ''
+        uses: ./.github/actions/setup-ci-dependencies
+
+      - name: Install dependencies
+        if: hashFiles('.github/actions/setup-ci-dependencies/action.yml') == ''
+        run: pnpm install --frozen-lockfile
+
+      # Coverage-v8 must match the tree's vitest version.
+      - name: Install coverage and Stryker
+        run: |
+          vitest_version=$(node -p "require('vitest/package.json').version")
+          pnpm add -Dw "@vitest/coverage-v8@$vitest_version" @stryker-mutator/core@10.1.1 @stryker-mutator/vitest-runner@10.1.1
+          for script in scripts/ensure-workspace-package-links.mjs scripts/ensure-plugin-build-deps.mjs; do
+            if [ -f "$script" ]; then node "$script"; fi
+          done
+
+      - name: Coverage and mutation of the changed lines
+        run: >-
+          node "$RUNNER_TEMP/gate/patch-gate/quality.mjs" dynamic
+          --tree "${{ matrix.tree }}" --sha "${{ matrix.sha }}" --prev "${{ matrix.prev }}"
+          --out "$RUNNER_TEMP/out/${{ matrix.name }}"
+
+      - name: Upload the result
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: ${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/out/${{ matrix.name }}
+            !${{ runner.temp }}/out/${{ matrix.name }}/coverage/**
+          if-no-files-found: ignore
+          retention-days: 14
