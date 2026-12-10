@@ -76,6 +76,7 @@ import type {
   PluginSyncOperation,
 } from "@paperclipai/plugin-sdk";
 import { ensureSshWorkspaceReady, stopAndVerifySshRun } from "@paperclipai/adapter-utils/ssh";
+import { parseObject } from "../adapters/utils.js";
 import {
   getActiveStepContext,
   runWithRuntimeParent,
@@ -1161,6 +1162,12 @@ export function findReusableSandboxLeaseId(input: {
   });
 }
 
+function runSlotCap(input: { environment: Environment; heartbeatRunId?: string | null }): number | undefined {
+  if (!input.heartbeatRunId) return undefined;
+  const max = parseObject(parseObject(input.environment.config).capacity).maxConcurrentRuns;
+  return typeof max === "number" ? max : undefined;
+}
+
 function createLocalEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
   const environmentsSvc = environmentService(db);
 
@@ -1177,6 +1184,7 @@ function createLocalEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
         leasePolicy: "ephemeral",
         provider: "local",
         assertCompanyBinding: input.assertCompanyBinding,
+        maxConcurrentRuns: runSlotCap(input),
         metadata: {
           ...(input.agentId ? { agentId: input.agentId } : {}),
           driver: input.environment.driver,
@@ -1270,6 +1278,7 @@ function createSshEnvironmentDriver(db: Db): EnvironmentRuntimeDriver {
         provider: "ssh",
         assertCompanyBinding: input.assertCompanyBinding,
         providerLeaseId: `ssh://${parsed.config.username}@${parsed.config.host}:${parsed.config.port}${remoteCwd}`,
+        maxConcurrentRuns: runSlotCap(input),
         metadata: {
           ...(input.agentId ? { agentId: input.agentId } : {}),
           driver: input.environment.driver,
