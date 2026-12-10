@@ -760,20 +760,26 @@ export function shouldAutoCheckoutIssueForWake(input: {
   const executionState = parseIssueExecutionState(input.issueExecutionState);
   if (executionState?.status === "pending") return false;
 
-  const issueStatus = readNonEmptyString(input.issueStatus);
-  if (
-    issueStatus !== "todo" &&
-    issueStatus !== "backlog" &&
-    issueStatus !== "blocked" &&
-    issueStatus !== "in_progress"
-  ) {
-    return false;
-  }
-
   // A compaction run does no task work, so it never claims a parked task.
   if (isContextCompactionRun(input.contextSnapshot)) return false;
   const wakeReason = readNonEmptyString(input.contextSnapshot?.wakeReason);
   if (!wakeReason) return false;
+
+  const issueStatus = readNonEmptyString(input.issueStatus);
+  // A comment or a reassignment starts new work on a task waiting in review,
+  // so the run claims it like a resolved interaction continuation does.
+  // Other wakes (monitor checks, children done) leave the review in place.
+  const startsWorkFromReview = issueStatus === "in_review" &&
+    (wakeReason === "issue_commented" || wakeReason === "issue_assigned");
+  if (
+    issueStatus !== "todo" &&
+    issueStatus !== "backlog" &&
+    issueStatus !== "blocked" &&
+    issueStatus !== "in_progress" &&
+    !startsWorkFromReview
+  ) {
+    return false;
+  }
   if (wakeReason === "issue_comment_mentioned") return false;
   if (wakeReason === "source_scoped_recovery_action") return false;
   if (wakeReason.startsWith("execution_")) return false;
@@ -2470,11 +2476,14 @@ export function heartbeatService(
           agentId: agent.id,
         })
       ) {
+        const claimsReviewIssue = issueContext.status === "in_review";
         try {
           await timePreparation("issue_checkout", () => issuesSvc.checkout(
             issueId,
             agent.id,
-            typeof context.workspaceReconstructionActionId === "string" ? ["todo"] : ["todo", "backlog", "blocked"],
+            typeof context.workspaceReconstructionActionId === "string"
+              ? ["todo"]
+              : ["todo", "backlog", "blocked", ...(claimsReviewIssue ? ["in_review"] : [])],
             run.id,
           ));
           context[PAPERCLIP_HARNESS_CHECKOUT_KEY] = true;

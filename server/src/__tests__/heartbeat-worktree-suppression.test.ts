@@ -341,9 +341,11 @@ describeEmbeddedPostgres("heartbeat worktree suppression", () => {
       .select({ contextSnapshot: heartbeatRuns.contextSnapshot })
       .from(heartbeatRuns)
       .orderBy(heartbeatRuns.createdAt);
+    // The assignment wake claims the review issue (fork patch, MAC-506), so the
+    // follow-up is the in-progress disposition repair, not review-path recovery.
     expect(runs.map((entry) => entry.contextSnapshot?.wakeReason)).toEqual([
       "issue_assigned",
-      "issue_review_path_lost",
+      "issue_disposition_repair",
     ]);
   }, 10_000);
 
