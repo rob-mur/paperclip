@@ -6,7 +6,7 @@ import {
 describe("shouldAutoCheckoutIssueForWake", () => {
   it.each([
     { issueAssigneeAgentId: "another-agent" }, { isDependencyReady: false },
-    { issueStatus: "done" }, { issueStatus: "cancelled" }, { issueStatus: "in_review" },
+    { issueStatus: "done" }, { issueStatus: "cancelled" },
     { contextSnapshot: {} }, { contextSnapshot: { wakeReason: "issue_comment_mentioned" } },
     { contextSnapshot: { wakeReason: "source_scoped_recovery_action" } },
     { contextSnapshot: { wakeReason: "execution_resumed" } },
@@ -27,6 +27,45 @@ describe("shouldAutoCheckoutIssueForWake", () => {
       agentId: "agent-1",
     })).toBe(true);
   });
+
+  it.each(["issue_commented", "issue_assigned"])(
+    "claims a review issue when a %s wake starts new work on it",
+    wakeReason => {
+      expect(shouldAutoCheckoutIssueForWake({
+        contextSnapshot: { wakeReason },
+        issueStatus: "in_review",
+        issueAssigneeAgentId: "agent-1",
+        isDependencyReady: true,
+        agentId: "agent-1",
+      })).toBe(true);
+    },
+  );
+
+  it.each(["issue_monitor_due", "issue_children_completed", "issue_blockers_resolved", "issue_comment_mentioned"])(
+    "leaves a review issue in review for a %s wake",
+    wakeReason => {
+      expect(shouldAutoCheckoutIssueForWake({
+        contextSnapshot: { wakeReason },
+        issueStatus: "in_review",
+        issueAssigneeAgentId: "agent-1",
+        isDependencyReady: true,
+        agentId: "agent-1",
+      })).toBe(false);
+    },
+  );
+
+  it.each(["issue_commented", "issue_assigned"])(
+    "leaves a review issue in review for a %s wake that reports a lost review path",
+    wakeReason => {
+      expect(shouldAutoCheckoutIssueForWake({
+        contextSnapshot: { wakeReason, reviewPathLost: true },
+        issueStatus: "in_review",
+        issueAssigneeAgentId: "agent-1",
+        isDependencyReady: true,
+        agentId: "agent-1",
+      })).toBe(false);
+    },
+  );
 
   it("leaves an idle review issue in review without an actionable wake", () => {
     expect(shouldAutoCheckoutIssueForWake({
