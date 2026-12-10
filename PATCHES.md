@@ -76,43 +76,15 @@ decides whether we keep it.
 
 ## Following upstream
 
-The release track does this. It is the `release-track.yml` workflow on branch
-`ci/patch-gate`, and its README there explains each step. The Paperclip
-Maintainer's daily routine starts it once a day.
-
-1. **Find a new tag.** The track takes the newest upstream stable tag
-   (`vX.Y.Z`, never a canary or a beta). If `rob/patches` is already on that
-   tag, the run stops there.
-2. **Check each `Remove when:`.** The `release-track` block below gives each
-   row's check:
-   - `ancestor`: the row can go when the tag contains that upstream commit.
-   - `test`: the track copies our test files onto the clean tag and runs
-     them. The row can go when they pass there without our commit.
-   - `manual`: no automatic check. The weekly fork check looks at it.
-
-   A row whose check passes is dropped: its commits leave the stack, and its
-   line leaves the table and the block.
-3. **Rebase.** The track replays the stack onto the tag on the branch
-   `release-track/candidate`. Merges flatten into one line, each `fixup!`
-   commit folds into its patch, and commits that change only this file are
-   replaced by one ledger commit at the end. Rebase, not merge, so the
-   patches stay a short list that is easy to read and to drop:
-   `git log <tag>..rob/patches`.
-4. **Gate.** The patch gate runs on the candidate with the tag as its base.
-5. **Ship.** If the rebase is clean and the gate passes, `rob/patches` moves
-   to the candidate and gets the tag `v<upstream version>-rob.<n>`, for
-   example `v2026.1207.0-rob.1`. The Paperclip Maintainer then deploys it with
-   `deploy-paperclip.sh` and checks the server's health. The server does not
-   update by itself.
-6. **Stop on a failure.** On a conflict or a gate failure, `rob/patches`
-   stays where it is. The run report names the patch, the upstream commit
-   that broke it (a bisect over the upstream range) and the gate output. The
-   Paperclip Maintainer opens a fix task from it. If the fix changes what a
-   patch does, the owner decides.
-
-When you add or change a patch, keep its entry in the block in step: the
-commit subjects and the check. A subject that is not in the stack shows up in
-the run report.
+- On each new upstream stable tag (not canaries), rebase `rob/patches` onto it.
+  Rebase, not merge, so the patches stay a short list that is easy to read and
+  to drop: `git log <tag>..rob/patches`.
+- Before the rebase, check each patch's `Remove when:` condition. Drop the
+  patches whose condition is met.
+- The Paperclip Maintainer agent does the rebase and resolves conflicts. If a
+  conflict changes what a patch does, the owner decides.
+- Each rebase that ships is tagged `v<upstream version>-rob.<n>`, for example
+  `v2026.1207.0-rob.1`.
 
 ## Current patches
 
@@ -135,10 +107,9 @@ the run report.
 | 15 | Carried feature. An agent can list fallback environments after its default one (`runtimeConfig.fallbackEnvironmentIds`). Each environment can have `capacity.maxConcurrentRuns` and `capacity.admissionCommand`; a run goes to the first environment that has room and admits it, and the environment that ran the task last time is tried first. Used so runs move to the work laptop or `dev-3` when `dev-1` is off (MAC-26). Port of upstream's open PR. Owner's word on 2026-12-10 (MAC-26) | PR [#17402](https://github.com/paperclipai/paperclip/pull/17402), open since 2026-10-24; same need as issue [#23973](https://github.com/paperclipai/paperclip/issues/23973) | The new upstream stable tag contains #17402 or an equal change: `environment-overflow.test.ts` passes on the new tag without this commit |
 | 16 | Bug fix. An agent cannot close a task as done when its closing comment, or another comment from the same run on that task, asks the user to decide or act ("Your decision", "Tell me which…", "Should I…?"). The update is refused and the agent is told to post a question card and move the task to in review, so the ask reaches the inbox (MAC-500, real case MAC-483). Owner's word on 2026-12-10 (MAC-500) | [#24426](https://github.com/paperclipai/paperclip/issues/24426), filed 2026-12-10 | Upstream refuses or reroutes an agent's move to done whose closing comment asks the user for something: `issue-execution-policy-routes.test.ts` "agent closes an issue as done with an ask for the user" passes on the new tag without this commit |
 | 17 | Carried feature. A monitor can list the pull or merge requests it watches (`executionPolicy.monitor.targets`, on Forgejo, GitHub or GitLab). A scheduled check then reads them first and skips the agent run, without using up an attempt, while the head, state, CI, review and comment count are unchanged, CI is not failing and the base branch has not moved under a finished CI. First check, last attempt, timeout and a forge read error always wake the agent. Monitors without targets work as before. Saves about 28M tokens a month (MAC-572, MAC-604). Owner's word on 2026-12-10 (MAC-572) | PR [#24443](https://github.com/paperclipai/paperclip/pull/24443), opened 2026-12-10 (owner approved with the feature, MAC-572 / MAC-490) | Upstream skips an unchanged scheduled monitor check for declared PR targets: `issue-monitor-scheduler.test.ts` "skips an unchanged target without a run or an attempt…" passes on the new tag without this commit |
-| 18 | Carried feature. The Paperclip skill's `SKILL.md` keeps the hot path (about 54K characters, about 18.5K tokens, down from 84K) and moves 23 less common sections to `references/extended.md`, each listed under "Less Common Workflows" with when to read it. Saves about 64M weighted tokens a week (owner picked this lever on MAC-546, filed as MAC-570). On a rebase conflict, put upstream's new text in whichever file holds that section now | PR [#24503](https://github.com/paperclipai/paperclip/pull/24503), opened 2026-12-11 (owner approved with the feature, MAC-546 / MAC-490) | Upstream `SKILL.md` is no larger than 55,000 characters and links each moved section: `paperclip-skill-utils.test.ts` "keeps SKILL.md small and points to every section moved…" passes on the new tag without this commit |
-| 19 | Bug fix, tests only. The release onboarding e2e scenario starts on the company step even when an agentless company's Dashboard has left an onboarding draft, so fork PR CI no longer fails at random on it (MAC-524). Owner's word on 2026-12-10 (MAC-524). Upstream fixed the same race in [`fb6e5ff065`](https://github.com/paperclipai/paperclip/commit/fb6e5ff065eaa3b2320ef176d35c54cd253080bf) (#24476, on `master` 2026-12-11, in no stable tag yet): `openOnboarding()` clears the draft from an init script before the app starts. Since MAC-794 the patch makes the same change to `onboarding-scenario.ts` and `release-onboarding.spec.ts` as that commit, byte for byte, so it applies on upstream `master`. Our regression spec is in its own file, `release-onboarding-agentless.spec.ts` | [#24427](https://github.com/paperclipai/paperclip/issues/24427), filed 2026-12-10 (MAC-524); fixed upstream by #24476 | The new upstream stable tag contains `fb6e5ff065` (`git merge-base --is-ancestor fb6e5ff065 <tag>`). That tag's `onboarding-scenario.ts` is the one our spec "…starts a new company when an agentless company is selected" passes against in fork CI (MAC-794) |
+| 18 | Carried feature. The Paperclip skill's `SKILL.md` keeps the hot path (about 54K characters, about 18.5K tokens, down from 84K) and moves 23 less common sections to `references/extended.md`, each listed under "Less Common Workflows" with when to read it. Saves about 64M weighted tokens a week (owner picked this lever on MAC-546, filed as MAC-570). On a rebase conflict, put upstream's new text in whichever file holds that section now | Upstream PR to be opened (MAC-570 follow-up) | Upstream `SKILL.md` is no larger than 55,000 characters and links each moved section: `paperclip-skill-utils.test.ts` "keeps SKILL.md small and points to every section moved…" passes on the new tag without this commit |
+| 19 | Bug fix, tests only. The release onboarding e2e scenario clears the onboarding draft on `/onboarding` and reloads, so a draft left by the Dashboard's auto-open for an agentless company no longer sends it to the agent step. Before this, fork PR CI failed at random and blocked merges (MAC-524). Owner's word on 2026-12-10 (MAC-524) | [#24427](https://github.com/paperclipai/paperclip/issues/24427), filed 2026-12-10 (MAC-524) | Upstream `openOnboarding()` starts on the company step after an agentless company's Dashboard: `release-onboarding.spec.ts` "…starts a new company when an agentless company is selected", taken from this commit, passes against the new tag's `onboarding-scenario.ts` |
 | 20 | Bug fix. A bundled skill (such as `paperclip`) moves to the files this build ships when they differ from the company head. The server publishes them as a new system version only when the head is a system version that is the newest non-release revision, and the shipped files match no saved version. A release snapshot or a version that a user or agent published stays the head (MAC-570). Owner's word on 2026-12-10 (MAC-570) | [#24477](https://github.com/paperclipai/paperclip/issues/24477), filed 2026-12-10 (MAC-570) | Upstream advances a system-published bundled head to new shipped files: `company-skills-service.test.ts` "publishes shipped files the company never had as the new head, once" passes on the new tag without this commit |
-| 21 | Bug fix. Adapter skill sync removes only links into the Paperclip checkout's own `.agents/skills`, not every link whose target has `/.agents/skills/` in it. Before this, the opencode, gemini, pi, cursor and acpx adapters deleted every device skill that `npx skills` links from `~/.agents/skills` (`ralph*`, `forge-*`, `review-*`). Pi now reads its home when it runs, not at import, and the adapter tests that ran a real `execute()` (`adapter-cost-failure-paths.test.ts` and 6 others) use a temp `HOME`, so a test run no longer writes into the real `~/.claude`, `~/.gemini`, `~/.cursor`, `~/.pi` or `~/.codex` (MAC-724, MAC-725) | [#24501](https://github.com/paperclipai/paperclip/issues/24501), filed 2026-12-11. Owner's word on 2026-12-11 (MAC-725) | Upstream keeps a skills-home link into a `.agents/skills` dir outside the Paperclip checkout: `paperclip-skill-utils.test.ts` "keeps device skills that npx skills links into ~/.agents/skills" passes on the new tag without this commit |
 
 Carried features (rows 2, 3, 5, 6, 15, 17 and 18) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -153,30 +124,3 @@ Planned at the next rebase (owner, 2026-12-09, MAC-357):
 
 That rebase rewrites `rob/patches` anyway, so the open patch PRs rebase once,
 not twice.
-
-### Removal checks for the release track
-
-```release-track
-[
-  { "row": 1, "subjects": ["fix(inbox): list open questions on tasks the person is responsible for"], "check": { "kind": "test", "files": ["server/src/__tests__/inbox-mine-candidates.test.ts"], "name": "lists an agent-created task with an open question for the person responsible for it" } },
-  { "row": 2, "subjects": ["Allow agent runs to read and save instruction files through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
-  { "row": 3, "subjects": ["Let authorized agents cancel heartbeat runs through the bridge"], "check": { "kind": "manual", "note": "upstream lets an agent with tasks:manage_active_checkouts cancel a run through the bridge" } },
-  { "row": 4, "subjects": ["Stop the remote process group when an SSH agent run is stopped"], "check": { "kind": "manual", "note": "needs a real SSH host; checked at the weekly fork check" } },
-  { "row": 5, "subjects": ["Let an agent with an explicit grant install plugins"], "check": { "kind": "manual", "note": "upstream lets an agent with an explicit grant install a plugin through the bridge" } },
-  { "row": 6, "subjects": ["Let agent runs create a company skill through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
-  { "row": 7, "subjects": ["Fail only the SSH transfer when ssh drops its stdin, not the server (#5)"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-stdin-epipe.test.ts"] } },
-  { "row": 8, "subjects": ["Skip build output when syncing an SSH workspace to and from the host"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-fixture.test.ts"], "name": "keeps build output and Git-ignored paths out of SSH sync in both directions, at any depth" } },
-  { "row": 9, "subjects": ["fix(recovery): settle SSH leases that share one workspace path (#22548)"], "check": { "kind": "ancestor", "commit": "22bf6e53cd8b" } },
-  { "row": 10, "subjects": ["Release a dead SSH run's lease from the pending_cleanup sweep"], "check": { "kind": "test", "files": ["server/src/__tests__/environment-run-lease-ownership.test.ts"], "name": "releases a stopped SSH run's lease while other runs use the same remote folder" } },
-  { "row": 11, "subjects": ["Stop the SSH bridge helper once its host is gone"], "check": { "kind": "manual", "note": "needs a SIGKILLed host; checked at the weekly fork check" } },
-  { "row": 12, "subjects": ["Load minified plugin UI modules and show load errors in the outlet"], "check": { "kind": "test", "files": ["ui/src/plugins/slots-rewrite.test.ts"], "name": "rewrites the bare imports of a minified bundle" } },
-  { "row": 13, "subjects": ["Let the SSH queue bridge carry uploads over 580 KB"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-fixture.test.ts"], "name": "forwards attachment uploads across the SSH queue size boundary and recovers after rejection" } },
-  { "row": 14, "subjects": ["Move a review task to in progress when a comment or reassignment wakes its agent"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-auto-checkout.test.ts"], "name": "claims a review issue when a" } },
-  { "row": 15, "subjects": ["Let agent runs fall back to other environments when the default one is off"], "check": { "kind": "test", "files": ["server/src/services/heartbeat/environment-overflow.test.ts"] } },
-  { "row": 16, "subjects": ["Refuse an agent's move to done when its closing comment asks the user"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-execution-policy-routes.test.ts"], "name": "agent closes an issue as done with an ask for the user" } },
-  { "row": 17, "subjects": ["Skip monitor wakes when the watched PR or CI has not changed (#20)"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-monitor-scheduler.test.ts"], "name": "skips an unchanged target without a run or an attempt and reschedules the next check" } },
-  { "row": 18, "subjects": ["Slim the Paperclip skill: move less common workflows to references/extended.md"], "check": { "kind": "test", "files": ["server/src/__tests__/paperclip-skill-utils.test.ts"], "name": "keeps SKILL.md small and points to every section moved to references/extended.md" } },
-  { "row": 19, "subjects": ["test(e2e): release onboarding scenario clears a mounted wizard's draft"], "check": { "kind": "ancestor", "commit": "fb6e5ff065" } },
-  { "row": 21, "subjects": ["Keep device skills linked from ~/.agents/skills when adapters sync skills"], "check": { "kind": "test", "files": ["server/src/__tests__/paperclip-skill-utils.test.ts"], "name": "keeps device skills that npx skills links into ~/.agents/skills" } }
-]
-```
