@@ -11,12 +11,17 @@ async function getJson<T>(page: Page, url: string): Promise<T> {
 const ONBOARDING_DRAFT_STORAGE_KEY = "paperclip-onboarding-state";
 
 async function openOnboarding(page: Page) {
-  await page.evaluate((key) => {
-    window.localStorage.removeItem(key);
-  }, ONBOARDING_DRAFT_STORAGE_KEY);
+  // A wizard that is still mounted (for example the Dashboard's auto-open for
+  // an agentless company) writes its draft back on its next state change, and
+  // /onboarding then resumes that draft. Clear the draft on /onboarding when
+  // the page unloads, so no wizard can run after it, and reload.
   await page.goto("/onboarding");
+  await page.evaluate((key) => {
+    window.addEventListener("pagehide", () => window.localStorage.removeItem(key));
+  }, ONBOARDING_DRAFT_STORAGE_KEY);
+  await page.reload();
 
-  const orgNameField = page.getByRole("textbox");
+  const orgNameField = page.locator("#onboarding-company-name");
   await expect(orgNameField).toBeVisible({ timeout: 20_000 });
   return orgNameField;
 }
