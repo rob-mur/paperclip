@@ -45,6 +45,7 @@ import {
   readPaperclipIssueWorkModeFromContext,
   resolveLegacyPaperclipDesiredSkillNames,
   removeMaintainerOnlySkillSymlinks,
+  resolvePaperclipSkillsDir,
   renderTemplate,
   hydrateFreshSessionHandoff,
   selectPaperclipPromptSections,
@@ -165,6 +166,7 @@ export async function ensureCursorSkillsInjected(
   const removedSkills = await removeMaintainerOnlySkillSymlinks(
     skillsHome,
     skillsEntries.map((entry) => entry.runtimeName),
+    await resolvePaperclipSkillsDir(__moduleDir),
   );
   for (const skillName of removedSkills) {
     await onLog(
