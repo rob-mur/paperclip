@@ -3991,6 +3991,13 @@
       "when": 1797809789167,
       "tag": "0571_whole_diamondback",
       "breakpoints": true
+    },
+    {
+      "idx": 572,
+      "version": "7",
+      "when": 1797809849167,
+      "tag": "0572_paperclip_ask_runtime_skill",
+      "breakpoints": true
     }
   ]
 }
