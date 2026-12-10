@@ -122,3 +122,51 @@ gh workflow run patch-gate.yml --repo rob-mur/paperclip --ref ci/patch-gate \
 
 A push to `ci/patch-gate` runs the gate on `rob/patches` too. To test the gate
 itself, run `node --test patch-gate/patch-gate.test.mjs`.
+
+## Release track
+
+`.github/workflows/release-track.yml` moves `rob/patches` onto a new upstream
+stable tag. The code is in `release-track/`, and its tests run at the start
+of each run.
+
+1. **Find the tag.** It takes the newest upstream `vX.Y.Z` tag. Canaries and
+   betas never match. If the stack is already on that tag and no `tag` input
+   was given, the run stops and stays green.
+2. **Removal checks.** `PATCHES.md` on the stack has a `release-track` block
+   that gives each row's check. An `ancestor` check passes when the tag
+   contains the named upstream commit. A `test` check copies our test files
+   onto a clean checkout of the tag and runs them there with vitest; it
+   passes only when at least one test ran and none failed. A `manual` check
+   is left to the weekly fork check. A row whose check passes is dropped.
+3. **Rebase.** It replays the stack onto the tag in a scratch worktree, then
+   pushes the result to `release-track/candidate`. Merges flatten into one
+   line, each `fixup!` commit folds into its patch, a commit that upstream
+   already has drops out, and commits that change only `PATCHES.md` give way
+   to one ledger commit at the end. On a conflict, it bisects the upstream
+   first-parent range to find the upstream commit that broke the patch.
+4. **Gate.** It calls the patch gate on the candidate, with the tag as base.
+5. **Ship.** If the rebase is clean and the gate passes, it moves the stack to
+   the candidate (`--force-with-lease` on the SHA it started from) and pushes
+   the annotated tag `v<version>-rob.<n>`. A dry run stops before this push.
+
+The run fails when nothing ships, so a red run always needs a look. The
+`release-track-report` artifact (`release-track.report@1`) and the job summary
+name the dropped rows, the conflict and its upstream commit, and the gate
+result. The gate's own report names the patch behind a regression.
+
+The server does not update by itself. After a ship, the Paperclip Maintainer
+deploys the tag with `deploy-paperclip.sh` from `immich-config` and checks
+health. After a failure, it opens a fix task from the report.
+
+GitHub runs `schedule` triggers only on the default branch, which mirrors
+upstream. So the Paperclip Maintainer's daily routine starts the run:
+
+```sh
+gh workflow run release-track.yml --repo rob-mur/paperclip --ref ci/patch-gate
+gh workflow run release-track.yml --repo rob-mur/paperclip --ref ci/patch-gate \
+  -f tag=v2026.1207.0 -f dry_run=true   # a dry run on a given tag
+```
+
+The workflow pushes with the deploy key in the secret
+`RELEASE_TRACK_DEPLOY_KEY`, because the `GITHUB_TOKEN` cannot push commits
+that change `.github/workflows`, and the stack has one.

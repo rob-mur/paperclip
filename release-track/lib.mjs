@@ -1,0 +1,256 @@
+// The release track: moves rob/patches onto a new upstream stable tag.
+// See README.md, "Release track". cli.mjs wires these steps into the workflow.
+
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+export const STABLE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
+export const LEDGER = "PATCHES.md";
+
+export function makeGit(cwd) {
+  const raw = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
+  const git = (...args) => raw(...args).trim();
+  // Output as git wrote it, for file contents where a trailing newline counts.
+  git.raw = raw;
+  // Runs git and returns { ok, out } without throwing.
+  git.try = (...args) => {
+    const result = spawnSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024 });
+    return { ok: result.status === 0, out: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim() };
+  };
+  git.cwd = cwd;
+  return git;
+}
+
+const lines = (text) => text.split("\n").filter(Boolean);
+const versionOf = (tag) => STABLE_TAG.exec(tag)?.slice(1).map(Number);
+
+export function compareTags(a, b) {
+  const [x, y] = [versionOf(a), versionOf(b)];
+  for (let i = 0; i < 3; i += 1) if (x[i] !== y[i]) return x[i] - y[i];
+  return 0;
+}
+
+// Newest stable vX.Y.Z tag. Canaries, betas and package tags never match.
+export function newestStableTag(tags) {
+  return tags.filter((tag) => STABLE_TAG.test(tag)).sort(compareTags).at(-1) ?? null;
+}
+
+// v<version>-rob.<n>, with n one above the highest tag already cut for that version.
+export function nextRobTag(tags, upstreamTag) {
+  const prefix = `${upstreamTag}-rob.`;
+  const used = tags.filter((tag) => tag.startsWith(prefix)).map((tag) => Number(tag.slice(prefix.length))).filter(Number.isInteger);
+  return `${prefix}${used.length ? Math.max(...used) + 1 : 1}`;
+}
+
+// ---- Ledger: the ```release-track block in PATCHES.md ----
+
+const BLOCK = /```release-track\n([\s\S]*?)\n```/;
+const KINDS = new Set(["ancestor", "test", "manual"]);
+
+export function parseLedger(markdown) {
+  const match = BLOCK.exec(markdown);
+  if (!match) throw new Error(`${LEDGER} has no \`\`\`release-track block`);
+  const entries = JSON.parse(match[1]);
+  if (!Array.isArray(entries)) throw new Error("the release-track block must be a JSON array");
+  for (const entry of entries) {
+    const where = `release-track row ${entry.row}`;
+    if (!Number.isInteger(entry.row)) throw new Error(`release-track entry without an integer row: ${JSON.stringify(entry)}`);
+    if (!Array.isArray(entry.subjects) || entry.subjects.length === 0) throw new Error(`${where}: subjects must list its commits`);
+    if (!KINDS.has(entry.check?.kind)) throw new Error(`${where}: check.kind must be one of ${[...KINDS].join(", ")}`);
+    if (entry.check.kind === "ancestor" && !entry.check.commit) throw new Error(`${where}: an ancestor check needs commit`);
+    if (entry.check.kind === "test" && !(Array.isArray(entry.check.files) && entry.check.files.length)) throw new Error(`${where}: a test check needs files`);
+  }
+  return entries;
+}
+
+// Takes the dropped rows out of the table and out of the block. Row numbers
+// are not reused, so links such as "patch 4" elsewhere stay right.
+export function dropFromLedger(markdown, rows) {
+  if (rows.length === 0) return markdown;
+  const drop = new Set(rows);
+  const kept = parseLedger(markdown).filter((entry) => !drop.has(entry.row));
+  const block = `\`\`\`release-track\n${JSON.stringify(kept, null, 2)}\n\`\`\``;
+  return markdown
+    .split("\n")
+    .filter((line) => {
+      const row = /^\|\s*(\d+)\s*\|/.exec(line);
+      return !(row && drop.has(Number(row[1])));
+    })
+    .join("\n")
+    .replace(BLOCK, () => block);
+}
+
+// ---- Removal checks ----
+
+// Runs a row's check against the clean tag. `tree` is a worktree at the tag
+// with dependencies installed; it is needed only for test checks.
+export function runCheck({ git, entry, tag, stack, tree, runTests = runVitest }) {
+  const { check } = entry;
+  if (check.kind === "manual") return { row: entry.row, kind: "manual", result: "manual", note: check.note ?? "no automatic check; check by hand" };
+  if (check.kind === "ancestor") {
+    const contained = git.try("merge-base", "--is-ancestor", check.commit, tag).ok;
+    return { row: entry.row, kind: "ancestor", result: contained ? "drop" : "keep", note: `${check.commit} ${contained ? "is" : "is not"} in ${tag}` };
+  }
+  if (!tree) return { row: entry.row, kind: "test", result: "error", note: "no tree to run the test in" };
+  const treeGit = makeGit(tree);
+  try {
+    // Our test files go onto the clean tag; nothing else of the patch does.
+    treeGit("checkout", stack, "--", ...check.files);
+    const outcome = runTests({ tree, files: check.files, name: check.name });
+    const passed = outcome.passed > 0 && outcome.failed === 0;
+    return {
+      row: entry.row,
+      kind: "test",
+      result: passed ? "drop" : "keep",
+      note: `${outcome.passed} passed, ${outcome.failed} failed${outcome.error ? ` (${outcome.error})` : ""}`,
+    };
+  } catch (error) {
+    return { row: entry.row, kind: "test", result: "error", note: String(error.message ?? error).slice(0, 500) };
+  } finally {
+    treeGit.try("reset", "-q", "--hard", "HEAD");
+    treeGit.try("clean", "-fdq", "--", ...check.files);
+  }
+}
+
+// Reads vitest's JSON report. A run where no test ran is not a pass.
+export function readVitestReport(json) {
+  const report = JSON.parse(json);
+  return { passed: report.numPassedTests ?? 0, failed: (report.numFailedTests ?? 0) + (report.numFailedTestSuites ?? 0) };
+}
+
+export function runVitest({ tree, files, name }) {
+  const dir = mkdtempSync(path.join(tmpdir(), "release-track-"));
+  const out = path.join(dir, "report.json");
+  try {
+    const args = ["exec", "vitest", "run", ...files, ...(name ? ["-t", name] : []), "--reporter=json", "--outputFile", out];
+    const result = spawnSync("pnpm", args, { cwd: tree, encoding: "utf8", timeout: 20 * 60 * 1000, maxBuffer: 256 * 1024 * 1024 });
+    try {
+      return readVitestReport(readFileSync(out, "utf8"));
+    } catch {
+      return { passed: 0, failed: 0, error: `vitest exited ${result.status} without a report` };
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+// ---- Replay: the rebase ----
+
+const FIXUP = /^(?:fixup|squash|amend)! (.*)$/;
+
+// The commits to replay, in order: every non-merge commit between the old
+// base and the stack (merges flatten into one line), with fixup! commits moved
+// right after their target and the dropped rows' commits taken out.
+// Commits that change only PATCHES.md are left out; the replay ends with one
+// commit that writes the ledger as it should be.
+export function replayList({ git, oldBase, stack, dropSubjects = [] }) {
+  // Walk the first-parent line, as the gate does; a merge contributes the
+  // commits it brought in, oldest first.
+  const commits = [];
+  for (const step of lines(git("rev-list", "--first-parent", "--reverse", `${oldBase}..${stack}`))) {
+    const parents = git("log", "-1", "--format=%P", step).split(" ");
+    const shas = parents.length > 1 ? lines(git("rev-list", "--reverse", "--topo-order", "--no-merges", `${parents[0]}..${step}`)) : [step];
+    for (const sha of shas) commits.push({ sha, subject: git("log", "-1", "--format=%s", sha) });
+  }
+  const dropped = new Set(dropSubjects);
+  const docsOnly = (sha) => {
+    const files = lines(git("diff-tree", "--no-commit-id", "--name-only", "-r", sha));
+    return files.length > 0 && files.every((file) => file === LEDGER);
+  };
+  const ordered = [];
+  for (const commit of commits) {
+    const target = FIXUP.exec(commit.subject)?.[1];
+    if (dropped.has(commit.subject) || (target && dropped.has(target))) continue;
+    if (docsOnly(commit.sha)) continue;
+    if (target) {
+      const at = ordered.findLastIndex((c) => c.subject === target || c.fixupOf === target);
+      if (at >= 0) {
+        ordered.splice(at + 1, 0, { ...commit, fixupOf: target });
+        continue;
+      }
+    }
+    ordered.push(commit);
+  }
+  return ordered;
+}
+
+function withWorktree(git, ref, fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), "release-track-wt-"));
+  git("worktree", "add", "-q", "--detach", dir, ref);
+  try {
+    return fn(makeGit(dir));
+  } finally {
+    git.try("worktree", "remove", "--force", dir);
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const conflicted = (wt) => lines(wt("diff", "--name-only", "--diff-filter=U"));
+
+// Cherry-picks `list` onto `onto` in a scratch worktree. A conflict only in
+// PATCHES.md takes the picked side: the ledger commit at the end rewrites it.
+// Returns { ok, sha } or { ok: false, conflict: { index, sha, subject, files } }.
+export function replay({ git, onto, list, ledger }) {
+  return withWorktree(git, onto, (wt) => {
+    const committed = new Set();
+    for (const [index, commit] of list.entries()) {
+      const picked = wt.try("cherry-pick", "--no-commit", "--allow-empty", commit.sha);
+      if (!picked.ok) {
+        const files = conflicted(wt);
+        if (files.length === 0 || files.some((file) => file !== LEDGER)) {
+          wt.try("cherry-pick", "--abort");
+          wt.try("reset", "-q", "--hard");
+          return { ok: false, conflict: { index, sha: commit.sha, subject: commit.subject, files: files.length ? files : ["(no file named) " + picked.out.slice(0, 300)] } };
+        }
+        wt("checkout", "--theirs", "--", LEDGER);
+        wt("add", "--", LEDGER);
+      }
+      if (wt.try("diff", "--cached", "--quiet").ok) {
+        // Upstream already has this change.
+        wt.try("cherry-pick", "--quit");
+        continue;
+      }
+      // A fixup folds into its target, unless upstream already had the target.
+      if (commit.fixupOf && committed.has(commit.fixupOf)) wt("commit", "-q", "--amend", "--no-edit");
+      else wt("commit", "-q", "-C", commit.sha);
+      committed.add(commit.fixupOf ?? commit.subject);
+      wt.try("cherry-pick", "--quit");
+    }
+    if (ledger !== undefined) {
+      const ledgerPath = path.join(wt.cwd, LEDGER);
+      const current = wt.try("cat-file", "-e", `HEAD:${LEDGER}`).ok ? wt.raw("cat-file", "blob", `HEAD:${LEDGER}`) : null;
+      if (current !== ledger) {
+        writeLedger(ledgerPath, ledger);
+        wt("add", "--", LEDGER);
+        wt("commit", "-q", "-m", `docs(patches): ledger for ${onto}\n\nWritten by the release track.`);
+      }
+    }
+    return { ok: true, sha: wt("rev-parse", "HEAD") };
+  });
+}
+
+function writeLedger(file, text) {
+  execFileSync("sh", ["-c", 'cat > "$1"', "sh", file], { input: text });
+}
+
+// Finds the first upstream commit (first-parent, between the old base and
+// the tag) onto which the stack up to and including `list[index]` no longer
+// applies. The old base is known good and the tag known bad, as in
+// `git bisect --first-parent`.
+export function findBreakingUpstream({ git, oldBase, tag, list, index }) {
+  const upstream = lines(git("rev-list", "--first-parent", "--reverse", `${oldBase}..${tag}`));
+  const prefix = list.slice(0, index + 1);
+  let good = -1;
+  let bad = upstream.length - 1;
+  let probes = 0;
+  while (bad - good > 1) {
+    const mid = Math.floor((good + bad) / 2);
+    probes += 1;
+    if (replay({ git, onto: upstream[mid], list: prefix }).ok) good = mid;
+    else bad = mid;
+  }
+  const sha = upstream[bad];
+  return { sha, subject: git("log", "-1", "--format=%s", sha), range: upstream.length, probes };
+}

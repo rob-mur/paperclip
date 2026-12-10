@@ -1,0 +1,251 @@
+# Release track: moves rob/patches onto a new upstream stable tag. It drops the
+# patches whose removal check passes, replays the rest onto the tag, runs the
+# patch gate on the result, and ships it only when the rebase is clean and the
+# gate passes. See README.md, "Release track".
+#
+# GitHub runs `schedule` triggers only on the default branch, which mirrors
+# upstream. So the Paperclip Maintainer's daily routine starts this workflow:
+#   gh workflow run release-track.yml --repo rob-mur/paperclip --ref ci/patch-gate
+name: Release track
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Branch with the patch stack
+        default: rob/patches
+        required: true
+      tag:
+        description: Upstream stable tag to move onto. Empty takes the newest one, and stops if the stack is already on it.
+        default: ""
+        required: false
+      dry_run:
+        description: Do everything except move the stack and push the tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-track-${{ inputs.stack }}
+  cancel-in-progress: false
+
+env:
+  STACK: ${{ inputs.stack }}
+  UPSTREAM: https://github.com/paperclipai/paperclip.git
+  CANDIDATE: release-track/candidate
+
+jobs:
+  prepare:
+    name: Removal checks and rebase
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      proceed: ${{ steps.detect.outputs.proceed }}
+      tag: ${{ steps.detect.outputs.tag }}
+      old_base: ${{ steps.detect.outputs.old_base }}
+      stack_sha: ${{ steps.detect.outputs.stack_sha }}
+      rebase_ok: ${{ steps.prepare.outputs.rebase_ok }}
+      candidate_sha: ${{ steps.prepare.outputs.candidate_sha }}
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Test the release track itself
+        run: node --test gate/release-track/release-track.test.mjs
+
+      # The deploy key can push commits that touch .github/workflows; the
+      # GITHUB_TOKEN cannot, and the stack has such a commit.
+      - name: Check out the stack
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.STACK }}
+          path: stack
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_TRACK_DEPLOY_KEY }}
+
+      - name: Fetch the upstream tags
+        working-directory: stack
+        run: |
+          git fetch --quiet --no-tags "$UPSTREAM" '+refs/tags/v*:refs/tags/v*'
+          git config user.name "paperclip-release-track"
+          git config user.email "paperclip-release-track@users.noreply.github.com"
+
+      - name: Find the tag
+        id: detect
+        working-directory: stack
+        env:
+          TAG: ${{ inputs.tag }}
+        run: node ../gate/release-track/cli.mjs detect --stack HEAD --tag "$TAG"
+
+      - name: Check out the tag for the removal checks
+        if: steps.detect.outputs.proceed == 'true'
+        working-directory: stack
+        run: git worktree add --quiet --detach "$GITHUB_WORKSPACE/tag" "${{ steps.detect.outputs.tag }}"
+
+      - name: Setup Node.js
+        if: steps.detect.outputs.proceed == 'true'
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - name: Setup pnpm
+        if: steps.detect.outputs.proceed == 'true'
+        uses: pnpm/action-setup@0977fd99725f1db4007ccb2928dbb4e90d06cc86 # v6
+        with:
+          version: 9.15.4
+
+      - name: Install the tag's dependencies (upstream's action)
+        if: steps.detect.outputs.proceed == 'true' && hashFiles('tag/.github/actions/setup-ci-dependencies/action.yml') != ''
+        uses: ./tag/.github/actions/setup-ci-dependencies
+        with:
+          working-directory: tag
+
+      - name: Install the tag's dependencies
+        if: steps.detect.outputs.proceed == 'true' && hashFiles('tag/.github/actions/setup-ci-dependencies/action.yml') == ''
+        working-directory: tag
+        run: pnpm install --frozen-lockfile
+
+      - name: Run the removal checks and rebase
+        id: prepare
+        if: steps.detect.outputs.proceed == 'true'
+        working-directory: stack
+        run: >-
+          node ../gate/release-track/cli.mjs prepare
+          --stack "${{ steps.detect.outputs.stack_sha }}" --name "$STACK"
+          --tag "${{ steps.detect.outputs.tag }}"
+          --old-base "${{ steps.detect.outputs.old_base }}"
+          --tree "$GITHUB_WORKSPACE/tag"
+          --out ../release-track-prepare.json
+
+      # The gate checks out the stack by branch name, so the candidate must be
+      # on the fork. It is a scratch branch: each run overwrites it.
+      - name: Push the candidate
+        if: steps.prepare.outputs.rebase_ok == 'true'
+        working-directory: stack
+        run: git push --force origin "${{ steps.prepare.outputs.candidate_sha }}:refs/heads/$CANDIDATE"
+
+      - name: Upload the prepare result
+        if: always() && steps.detect.outputs.proceed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-track-prepare
+          path: release-track-prepare.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  gate:
+    name: Gate
+    needs: prepare
+    if: needs.prepare.outputs.rebase_ok == 'true'
+    uses: ./.github/workflows/patch-gate.yml
+    with:
+      stack: release-track/candidate
+      base: ${{ needs.prepare.outputs.tag }}
+
+  ship:
+    name: Ship
+    needs: [prepare, gate]
+    if: needs.prepare.outputs.rebase_ok == 'true' && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      shipped: ${{ steps.push.outputs.shipped }}
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Check out the stack
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.candidate_sha }}
+          path: stack
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_TRACK_DEPLOY_KEY }}
+
+      - name: Name the tag
+        id: tag
+        working-directory: stack
+        run: |
+          git fetch --quiet --tags origin
+          node ../gate/release-track/cli.mjs next-tag --tag "${{ needs.prepare.outputs.tag }}"
+
+      # The lease makes the push fail if anyone moved the stack during the run.
+      - name: Move the stack and push the tag
+        id: push
+        working-directory: stack
+        env:
+          DRY_RUN: ${{ inputs.dry_run }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.candidate_sha }}
+          STACK_SHA: ${{ needs.prepare.outputs.stack_sha }}
+          UPSTREAM_TAG: ${{ needs.prepare.outputs.tag }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: would move $STACK from $STACK_SHA to $CANDIDATE_SHA and tag it $TAG."
+            exit 0
+          fi
+          git config user.name "paperclip-release-track"
+          git config user.email "paperclip-release-track@users.noreply.github.com"
+          git tag -a "$TAG" "$CANDIDATE_SHA" -m "$TAG: rob/patches on $UPSTREAM_TAG (release track, $RUN_URL)"
+          git push --atomic --force-with-lease="refs/heads/$STACK:$STACK_SHA" origin "$CANDIDATE_SHA:refs/heads/$STACK" "refs/tags/$TAG"
+          echo "shipped=$TAG" >> "$GITHUB_OUTPUT"
+
+  report:
+    name: Report
+    needs: [prepare, gate, ship]
+    if: always() && needs.prepare.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Download the prepare result
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: release-track-prepare
+
+      - name: Download the gate report
+        if: needs.gate.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: patch-gate-report
+
+      - name: Write the report
+        env:
+          GATE: ${{ needs.gate.result }}
+          SHIPPED: ${{ needs.ship.outputs.shipped }}
+          WOULD_SHIP: ${{ inputs.dry_run && needs.ship.outputs.tag || '' }}
+        run: >-
+          node gate/release-track/cli.mjs report
+          --prepare release-track-prepare.json
+          --gate "$GATE" --gate-report patch-gate-report.json
+          --shipped "$SHIPPED" --would-ship "$WOULD_SHIP"
+          --out release-track-report.json
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: release-track-report
+          path: release-track-report.json
+          if-no-files-found: ignore
+          retention-days: 90
