@@ -1,6 +1,6 @@
 ---
 name: slack
-description: Use the assigned Slack bot from Slack conversations, Paperclip tasks, and routines to read shared discussions and collaborate.
+description: Use when work comes from Slack, or you must read or post in Slack through the assigned Slack bot.
 ---
 
 # Slack task tools

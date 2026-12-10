@@ -1,9 +1,6 @@
 ---
 name: paperclip-board
-description: >
-  Manage a Paperclip company as a user via chat. Use when the user wants
-  onboarding, company or agent management, approvals, task monitoring, cost
-  oversight, work product review, or help finding things in the Paperclip web UI.
+description: "Use when a user asks to run the company: onboarding, agents, approvals, tasks, costs, web UI."
 ---
 
 # Paperclip Skill
