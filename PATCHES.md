@@ -19,8 +19,13 @@ upstream stable release tag with our patches on top, one commit per patch.
   `git log --format=%B <tag>..rob/patches | grep -c '^Remove when:'`
   While the count is at 10, a new patch goes in only when an old one comes out.
   The owner can change the cap.
-- The Open-Source Maintainer counts the live patches each week. If the count is
+- The Paperclip Maintainer counts the live patches each week. If the count is
   over 10, no new patch goes in until enough are dropped to bring it back to 10.
+
+**Freeze in force since 2026-12-10.** The count is 11 by the command above,
+plus row 12 below, which has no `Remove when:` line in its commit yet. No new
+patch goes in until the count is 10 or the owner changes the cap. Patch 9 drops
+at the next stable tag (expected v2026.1209.0).
 
 ## Following upstream
 
@@ -29,7 +34,7 @@ upstream stable release tag with our patches on top, one commit per patch.
   to drop: `git log <tag>..rob/patches`.
 - Before the rebase, check each patch's `Remove when:` condition. Drop the
   patches whose condition is met.
-- The Open-Source Maintainer agent does the rebase and resolves conflicts. If a
+- The Paperclip Maintainer agent does the rebase and resolves conflicts. If a
   conflict changes what a patch does, the owner decides.
 - Each rebase that ships is tagged `v<upstream version>-rob.<n>`, for example
   `v2026.1207.0-rob.1`.
@@ -49,3 +54,4 @@ upstream stable release tag with our patches on top, one commit per patch.
 | 9 | Backport of upstream's own fix: the lease of a dead SSH run settles even while other leases name the same remote folder (MAC-373) | [#22548](https://github.com/paperclipai/paperclip/pull/22548), merged 2026-12-05 for [#22622](https://github.com/paperclipai/paperclip/issues/22622) (first reported as [#20861](https://github.com/paperclipai/paperclip/issues/20861) on 2026-11-11) | The new upstream stable tag contains `22bf6e53cd8b` (`git merge-base --is-ancestor 22bf6e53cd8b <tag>`); first expected in v2026.1209.0 |
 | 10 | The pending_cleanup sweep releases the lease of a dead SSH run once the host confirms none of the run's processes remain, so a task blocked by "has not released its environment lease" can continue (MAC-373). Uses the verified stop from patch 4 | [#15676](https://github.com/paperclipai/paperclip/issues/15676), open since 2026-10-09 | The SSH driver upstream cleans up a pending_cleanup SSH lease: `environment-run-lease-ownership.test.ts` "releases a stopped SSH run's lease…" passes on the new tag without this commit. If patch 4 is dropped first, rebuild this one on upstream's verified SSH stop |
 | 11 | SSH runs: the queue bridge helper holds a host lease. The host worker renews it every 10 s, and the helper exits when it is older than 120 s, so a Paperclip server that dies without a clean shutdown no longer leaves one `paperclip-bridge-server.mjs` per run alive on the host (MAC-357) | [#14704](https://github.com/paperclipai/paperclip/issues/14704), open since 2026-11-01 | Upstream stops or expires the queue bridge helper after the host dies without a clean shutdown: a helper whose host is SIGKILLed exits on its own on the new tag without this commit |
+| 12 | Plugin UI slots load minified bundles (the bare-import rewrite accepts `}from"react"`) and show a "failed to load" message instead of an empty slot; the Installed tab with no plugins points to Settings, Instance, Plugins (commit `09ec6d1aab`, no task linked). Added without a ledger row or `Remove when:` line | Not reported yet; filing waits on the owner's word | Upstream `slots.tsx` rewrites bare imports in minified bundles: `slots-rewrite.test.ts` passes on the new tag without this commit |
