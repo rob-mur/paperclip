@@ -476,9 +476,11 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
           id: latest.id, status: latest.status, errorCode: latest.errorCode, finishedAt: latestFinishedAt,
           settlingUntil: latest.runtimeMode === "legacy" && latest.controllerBootId && leaseUntil
             && !NON_TERMINAL_RUN_STATUSES.includes(latest.status) ? leaseUntil : null,
-          operatorStopped: latest.agentId === issue.assigneeAgentId && (
-            [CHAT_CONTROL_RECOVERY_STOP_CODE, CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE, "operator_interrupted"].includes(latest.errorCode ?? "")
-            || (latest.status === "cancelled" && ["user", "board"].includes(String(json(latest.resultJson).cancelledByActorType)))),
+          // A person's cancel stays their stop after the task moves to another
+          // agent; the recovery hold it left still refuses automatic wakes.
+          operatorStopped: (latest.agentId === issue.assigneeAgentId
+            && [CHAT_CONTROL_RECOVERY_STOP_CODE, CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE, "operator_interrupted"].includes(latest.errorCode ?? ""))
+            || (latest.status === "cancelled" && ["user", "board"].includes(String(json(latest.resultJson).cancelledByActorType))),
         } : null,
         pendingWakes: (wakeCounts.get(issue.id) ?? 0) + (chatWakeIds.has(issue.id) ? 1 : 0),
         nativeRecoveryPending: nativeIds.has(issue.id),
@@ -770,8 +772,11 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
   }
 
   function stateKey(facts: AssignedWorkFacts, verdict: Extract<AssignedWorkVerdict, { kind: "violation" }>) {
+    // Row timestamps change without the state changing (the agent row's moves
+    // each time the agent runs any task), so they stay out of the key.
     const { updatedAt: _updatedAt, ...issue } = facts.issue;
-    return createHash("sha256").update(JSON.stringify({ reason: verdict.reason, ...facts, issue })).digest("hex").slice(0, 32);
+    const agent = facts.agent ? { status: facts.agent.status, invokable: facts.agent.invokable } : null;
+    return createHash("sha256").update(JSON.stringify({ reason: verdict.reason, ...facts, issue, agent })).digest("hex").slice(0, 32);
   }
 
   async function refusalsInState(issue: IssueRow, key: string, at: Date) {
