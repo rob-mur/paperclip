@@ -158,6 +158,10 @@ The server does not update by itself. After a ship, the Paperclip Maintainer
 deploys the tag with `deploy-paperclip.sh` from `immich-config` and checks
 health. After a failure, it opens a fix task from the report.
 
+A push to `ci/patch-gate` that changes the release track runs a dry run of
+`rob/patches` onto the tag it already sits on. That run also tests the track
+itself.
+
 GitHub runs `schedule` triggers only on the default branch, which mirrors
 upstream. So the Paperclip Maintainer's daily routine starts the run:
 

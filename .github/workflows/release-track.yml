@@ -23,16 +23,25 @@ on:
         description: Do everything except move the stack and push the tag
         type: boolean
         default: false
+  # A change to the release track itself runs a dry run of rob/patches onto
+  # the tag it already sits on. This also registers the workflow, so the
+  # routine can dispatch it.
+  push:
+    branches: [ci/patch-gate]
+    paths:
+      - release-track/**
+      - .github/workflows/release-track.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-track-${{ inputs.stack }}
+  group: release-track-${{ inputs.stack || 'rob/patches' }}
   cancel-in-progress: false
 
 env:
-  STACK: ${{ inputs.stack }}
+  STACK: ${{ inputs.stack || 'rob/patches' }}
+  DRY_RUN: ${{ github.event_name == 'push' || inputs.dry_run }}
   UPSTREAM: https://github.com/paperclipai/paperclip.git
   CANDIDATE: release-track/candidate
 
@@ -81,7 +90,8 @@ jobs:
         working-directory: stack
         env:
           TAG: ${{ inputs.tag }}
-        run: node ../gate/release-track/cli.mjs detect --stack HEAD --tag "$TAG"
+          ALWAYS: ${{ github.event_name == 'push' }}
+        run: node ../gate/release-track/cli.mjs detect --stack HEAD --tag "$TAG" --always "$ALWAYS"
 
       - name: Check out the tag for the removal checks
         if: steps.detect.outputs.proceed == 'true'
@@ -186,7 +196,6 @@ jobs:
         id: push
         working-directory: stack
         env:
-          DRY_RUN: ${{ inputs.dry_run }}
           TAG: ${{ steps.tag.outputs.tag }}
           CANDIDATE_SHA: ${{ needs.prepare.outputs.candidate_sha }}
           STACK_SHA: ${{ needs.prepare.outputs.stack_sha }}
@@ -233,7 +242,7 @@ jobs:
         env:
           GATE: ${{ needs.gate.result }}
           SHIPPED: ${{ needs.ship.outputs.shipped }}
-          WOULD_SHIP: ${{ inputs.dry_run && needs.ship.outputs.tag || '' }}
+          WOULD_SHIP: ${{ env.DRY_RUN == 'true' && needs.ship.outputs.tag || '' }}
         run: >-
           node gate/release-track/cli.mjs report
           --prepare release-track-prepare.json

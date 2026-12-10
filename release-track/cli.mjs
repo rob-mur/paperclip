@@ -1,10 +1,10 @@
 #!/usr/bin/env node
 // The release track's steps, run from a checkout of the stack.
 //
-//   node cli.mjs detect --stack <ref> [--tag <tag>]
+//   node cli.mjs detect --stack <ref> [--tag <tag>] [--always true]
 //     Writes proceed, tag, old_base and stack_sha to $GITHUB_OUTPUT. proceed
-//     is false when the stack already sits on the newest upstream stable tag
-//     and no tag was asked for. Needs the upstream tags fetched (see the
+//     is false when the stack already sits on the newest upstream stable tag,
+//     no tag was asked for and --always is not true. Needs the upstream tags fetched (see the
 //     workflow).
 //   node cli.mjs prepare --stack <ref> [--name <branch>] --tag <tag> --old-base <tag> [--tree <dir>] --out prepare.json
 //     Runs each row's removal check, then replays the stack onto the tag
@@ -41,6 +41,7 @@ const { values } = parseArgs({
     stack: { type: "string" },
     name: { type: "string" },
     tag: { type: "string", default: "" },
+    always: { type: "string", default: "false" },
     "old-base": { type: "string" },
     tree: { type: "string" },
     out: { type: "string" },
@@ -71,7 +72,7 @@ function detect() {
   const tag = values.tag || newest;
   if (!STABLE_TAG.test(tag)) throw new Error(`${tag} is not a stable vX.Y.Z tag`);
   if (compareTags(tag, oldBase) < 0) throw new Error(`${tag} is older than the stack's base ${oldBase}`);
-  const proceed = Boolean(values.tag) || compareTags(tag, oldBase) > 0;
+  const proceed = Boolean(values.tag) || values.always === "true" || compareTags(tag, oldBase) > 0;
   output("proceed", proceed);
   output("tag", tag);
   output("old_base", oldBase);
