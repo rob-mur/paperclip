@@ -573,6 +573,49 @@ describePostgres("assigned-work invariant sweep", () => {
     for (const id of [approvalTask, questionTask, dependent, declared]) expect(suspects.map(row => row.id)).not.toContain(id);
   }, 60_000);
 
+  it("a run a person stopped still counts as their stop after the task moves to another agent", async () => {
+    // Found on a live task: a board user stopped the run, recovery blocked the
+    // task under a no-replay hold, and the task was later handed to another
+    // agent. The sweep then retried it every 15 minutes and the hold refused each try.
+    const f = await seedCompany();
+    const nextAgentId = randomUUID();
+    await db.insert(agents).values({ id: nextAgentId, companyId: f.companyId, name: "Next owner", adapterType: "codex_local",
+      status: "idle", adapterConfig: {} });
+    const issueId = await f.issue({ status: "blocked", blockedTransitionAt: new Date(Date.now() - 2 * HOUR) });
+    await f.run(issueId, { status: "cancelled", errorCode: "cancelled", livenessState: null,
+      resultJson: { stopReason: "cancelled", cancelledByActorType: "user" } });
+    await db.update(issues).set({ assigneeAgentId: nextAgentId }).where(eq(issues.id, issueId));
+    const queue = wakeQueue();
+    const recovery = recoveryService(db, { enqueueWakeup: queue.enqueueWakeup });
+    expect(await recovery.assignedWork.checkIssue({ companyId: f.companyId, issueId }))
+      .toMatchObject({ outcome: "ok", verdict: { clause: "waiting", reason: "user_stop" } });
+    expect(queue.calls).toHaveLength(0);
+    expect(await db.select().from(activityLog).where(and(eq(activityLog.entityId, issueId),
+      eq(activityLog.action, ASSIGNED_WORK_CONTINUED_ACTION)))).toHaveLength(0);
+  }, 60_000);
+
+  it("refused continuations back off even when the assignee agent runs other work between tries", async () => {
+    const f = await seedCompany();
+    const issueId = await f.issue();
+    await f.run(issueId);
+    const enqueueWakeup = vi.fn(async () => null);
+    let clock = new Date();
+    const sweep = assignedWorkSweep(db, { enqueueWakeup, now: () => clock });
+    const outcomes: string[] = [];
+    // Eight sweep passes, 16 minutes apart, as on the live task. The agent's
+    // row changes between passes because it runs other tasks.
+    for (let pass = 0; pass < 8; pass += 1) {
+      outcomes.push(String((await sweep.checkIssue({ companyId: f.companyId, issueId }))?.outcome));
+      await db.update(agents).set({ updatedAt: new Date(clock.getTime() + 30_000) }).where(eq(agents.id, f.agentId));
+      clock = new Date(clock.getTime() + 16 * 60_000);
+    }
+    // Spacing doubles from 2 minutes (2, 4, 8, 16): tries at 0, 16, 32, 48 and
+    // 64 minutes. The fifth refusal asks for 32 minutes, longer than one pass.
+    expect(outcomes.slice(0, 5)).toEqual(Array(5).fill("enqueue_refused"));
+    expect(outcomes[5]).toBe("waiting_unchanged");
+    expect(enqueueWakeup.mock.calls.length).toBeLessThan(8);
+  }, 60_000);
+
   it("a refused or later-declined continuation stays a violation, says so, and is tried again under the cap", async () => {
     const f = await seedCompany();
     const issueId = await f.issue();
