@@ -476,11 +476,13 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
           id: latest.id, status: latest.status, errorCode: latest.errorCode, finishedAt: latestFinishedAt,
           settlingUntil: latest.runtimeMode === "legacy" && latest.controllerBootId && leaseUntil
             && !NON_TERMINAL_RUN_STATUSES.includes(latest.status) ? leaseUntil : null,
-          // An authorized agent's Stop holds while the stopped agent owns the task.
-          operatorStopped: latest.agentId === issue.assigneeAgentId && (
-            [CHAT_CONTROL_RECOVERY_STOP_CODE, CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE, "operator_interrupted"].includes(latest.errorCode ?? "")
-            || (latest.status === "cancelled" && json(latest.resultJson).cancelledByActorType === "agent")
-            || (latest.status === "cancelled" && ["user", "board"].includes(String(json(latest.resultJson).cancelledByActorType)))),
+          // A person's cancel stays their stop after the task moves to another
+          // agent; the recovery hold it left still refuses automatic wakes. An
+          // authorized agent's Stop holds while the stopped agent owns the task.
+          operatorStopped: (latest.agentId === issue.assigneeAgentId
+            && ([CHAT_CONTROL_RECOVERY_STOP_CODE, CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE, "operator_interrupted"].includes(latest.errorCode ?? "")
+              || (latest.status === "cancelled" && json(latest.resultJson).cancelledByActorType === "agent")))
+            || (latest.status === "cancelled" && ["user", "board"].includes(String(json(latest.resultJson).cancelledByActorType))),
         } : null,
         pendingWakes: (wakeCounts.get(issue.id) ?? 0) + (chatWakeIds.has(issue.id) ? 1 : 0),
         nativeRecoveryPending: nativeIds.has(issue.id),
