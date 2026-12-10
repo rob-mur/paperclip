@@ -76,15 +76,43 @@ decides whether we keep it.
 
 ## Following upstream
 
-- On each new upstream stable tag (not canaries), rebase `rob/patches` onto it.
-  Rebase, not merge, so the patches stay a short list that is easy to read and
-  to drop: `git log <tag>..rob/patches`.
-- Before the rebase, check each patch's `Remove when:` condition. Drop the
-  patches whose condition is met.
-- The Paperclip Maintainer agent does the rebase and resolves conflicts. If a
-  conflict changes what a patch does, the owner decides.
-- Each rebase that ships is tagged `v<upstream version>-rob.<n>`, for example
-  `v2026.1207.0-rob.1`.
+The release track does this. It is the `release-track.yml` workflow on branch
+`ci/patch-gate`, and its README there explains each step. The Paperclip
+Maintainer's daily routine starts it once a day.
+
+1. **Find a new tag.** The track takes the newest upstream stable tag
+   (`vX.Y.Z`, never a canary or a beta). If `rob/patches` is already on that
+   tag, the run stops there.
+2. **Check each `Remove when:`.** The `release-track` block below gives each
+   row's check:
+   - `ancestor`: the row can go when the tag contains that upstream commit.
+   - `test`: the track copies our test files onto the clean tag and runs
+     them. The row can go when they pass there without our commit.
+   - `manual`: no automatic check. The weekly fork check looks at it.
+
+   A row whose check passes is dropped: its commits leave the stack, and its
+   line leaves the table and the block.
+3. **Rebase.** The track replays the stack onto the tag on the branch
+   `release-track/candidate`. Merges flatten into one line, each `fixup!`
+   commit folds into its patch, and commits that change only this file are
+   replaced by one ledger commit at the end. Rebase, not merge, so the
+   patches stay a short list that is easy to read and to drop:
+   `git log <tag>..rob/patches`.
+4. **Gate.** The patch gate runs on the candidate with the tag as its base.
+5. **Ship.** If the rebase is clean and the gate passes, `rob/patches` moves
+   to the candidate and gets the tag `v<upstream version>-rob.<n>`, for
+   example `v2026.1207.0-rob.1`. The Paperclip Maintainer then deploys it with
+   `deploy-paperclip.sh` and checks the server's health. The server does not
+   update by itself.
+6. **Stop on a failure.** On a conflict or a gate failure, `rob/patches`
+   stays where it is. The run report names the patch, the upstream commit
+   that broke it (a bisect over the upstream range) and the gate output. The
+   Paperclip Maintainer opens a fix task from it. If the fix changes what a
+   patch does, the owner decides.
+
+When you add or change a patch, keep its entry in the block in step: the
+commit subjects and the check. A subject that is not in the stack shows up in
+the run report.
 
 ## Current patches
 
@@ -123,3 +151,29 @@ Planned at the next rebase (owner, 2026-12-09, MAC-357):
 
 That rebase rewrites `rob/patches` anyway, so the open patch PRs rebase once,
 not twice.
+
+### Removal checks for the release track
+
+```release-track
+[
+  { "row": 1, "subjects": ["fix(inbox): list open questions on tasks the person is responsible for"], "check": { "kind": "test", "files": ["server/src/__tests__/inbox-mine-candidates.test.ts"], "name": "lists an agent-created task with an open question for the person responsible for it" } },
+  { "row": 2, "subjects": ["Allow agent runs to read and save instruction files through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
+  { "row": 3, "subjects": ["Let authorized agents cancel heartbeat runs through the bridge"], "check": { "kind": "manual", "note": "upstream lets an agent with tasks:manage_active_checkouts cancel a run through the bridge" } },
+  { "row": 4, "subjects": ["Stop the remote process group when an SSH agent run is stopped"], "check": { "kind": "manual", "note": "needs a real SSH host; checked at the weekly fork check" } },
+  { "row": 5, "subjects": ["Let an agent with an explicit grant install plugins"], "check": { "kind": "manual", "note": "upstream lets an agent with an explicit grant install a plugin through the bridge" } },
+  { "row": 6, "subjects": ["Let agent runs create a company skill through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
+  { "row": 7, "subjects": ["Fail only the SSH transfer when ssh drops its stdin, not the server (#5)"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-stdin-epipe.test.ts"] } },
+  { "row": 8, "subjects": ["Skip build output when syncing an SSH workspace to and from the host"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-fixture.test.ts"], "name": "keeps build output and Git-ignored paths out of SSH sync in both directions, at any depth" } },
+  { "row": 9, "subjects": ["fix(recovery): settle SSH leases that share one workspace path (#22548)"], "check": { "kind": "ancestor", "commit": "22bf6e53cd8b" } },
+  { "row": 10, "subjects": ["Release a dead SSH run's lease from the pending_cleanup sweep"], "check": { "kind": "test", "files": ["server/src/__tests__/environment-run-lease-ownership.test.ts"], "name": "releases a stopped SSH run's lease while other runs use the same remote folder" } },
+  { "row": 11, "subjects": ["Stop the SSH bridge helper once its host is gone"], "check": { "kind": "manual", "note": "needs a SIGKILLed host; checked at the weekly fork check" } },
+  { "row": 12, "subjects": ["Load minified plugin UI modules and show load errors in the outlet"], "check": { "kind": "test", "files": ["ui/src/plugins/slots-rewrite.test.ts"], "name": "rewrites the bare imports of a minified bundle" } },
+  { "row": 13, "subjects": ["Let the SSH queue bridge carry uploads over 580 KB"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-fixture.test.ts"], "name": "forwards attachment uploads across the SSH queue size boundary and recovers after rejection" } },
+  { "row": 14, "subjects": ["Move a review task to in progress when a comment or reassignment wakes its agent"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-auto-checkout.test.ts"], "name": "claims a review issue when a" } },
+  { "row": 15, "subjects": ["Let agent runs fall back to other environments when the default one is off"], "check": { "kind": "test", "files": ["server/src/services/heartbeat/environment-overflow.test.ts"] } },
+  { "row": 16, "subjects": ["Refuse an agent's move to done when its closing comment asks the user"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-execution-policy-routes.test.ts"], "name": "agent closes an issue as done with an ask for the user" } },
+  { "row": 17, "subjects": ["Skip monitor wakes when the watched PR or CI has not changed (#20)"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-monitor-scheduler.test.ts"], "name": "skips an unchanged target without a run or an attempt and reschedules the next check" } },
+  { "row": 18, "subjects": ["Slim the Paperclip skill: move less common workflows to references/extended.md"], "check": { "kind": "test", "files": ["server/src/__tests__/paperclip-skill-utils.test.ts"], "name": "keeps SKILL.md small and points to every section moved to references/extended.md" } },
+  { "row": 19, "subjects": ["test(e2e): release onboarding scenario clears a mounted wizard's draft"], "check": { "kind": "manual", "note": "a Playwright e2e test; checked at the weekly fork check" } }
+]
+```
