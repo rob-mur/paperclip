@@ -25,6 +25,20 @@ const mockSecretService = vi.hoisted(() => ({
 }));
 
 const mockDecidePrincipalGrant = vi.hoisted(() => vi.fn());
+const mockListPrincipalGrants = vi.hoisted(() => vi.fn());
+const mockIsInstanceAdmin = vi.hoisted(() => vi.fn());
+
+vi.mock("../services/access.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../services/access.js")>();
+  return {
+    ...actual,
+    accessService: (db: Parameters<typeof actual.accessService>[0]) => ({
+      ...actual.accessService(db),
+      listPrincipalGrants: mockListPrincipalGrants,
+      isInstanceAdmin: mockIsInstanceAdmin,
+    }),
+  };
+});
 
 vi.mock("../services/authorization.js", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../services/authorization.js")>();
@@ -221,8 +235,28 @@ describe("plugin install and upgrade authz", () => {
     expect(loader.installPlugin).not.toHaveBeenCalled();
   }, 20_000);
 
+  it.each([
+    ["a user who is not an instance admin", "user-1"],
+    ["no user", null],
+  ])("rejects plugin installation for an agent whose plugins:install grant was saved by %s", async (_label, grantedByUserId) => {
+    mockDecidePrincipalGrant.mockResolvedValue({ allowed: true, reason: "allow_explicit_grant" });
+    mockListPrincipalGrants.mockResolvedValue([{ permissionKey: "plugins:install", grantedByUserId }]);
+    mockIsInstanceAdmin.mockImplementation(async (userId: string | null) => userId === "admin-1");
+    const { app, loader } = await createApp(agentActor());
+
+    const res = await request(app)
+      .post("/api/plugins/install")
+      .send({ packageName: "paperclip-plugin-example" });
+
+    expect(res.status).toBe(403);
+    expect(mockListPrincipalGrants).toHaveBeenCalledWith(companyA, "agent", agentA);
+    expect(loader.installPlugin).not.toHaveBeenCalled();
+  }, 20_000);
+
   it("allows an agent with an explicit plugins:install grant to install a plugin", async () => {
     mockDecidePrincipalGrant.mockResolvedValue({ allowed: true, reason: "allow_explicit_grant" });
+    mockListPrincipalGrants.mockResolvedValue([{ permissionKey: "plugins:install", grantedByUserId: "admin-1" }]);
+    mockIsInstanceAdmin.mockImplementation(async (userId: string | null) => userId === "admin-1");
     const pluginKey = "paperclip.example";
     mockRegistry.getByKey.mockResolvedValue({
       id: pluginId,
