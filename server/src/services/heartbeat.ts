@@ -186,6 +186,7 @@ import {
   failedPreparationOwnsBoundedRetry,
   failedRunRetryBudgetSpent,
   isWorkspaceBusyDeferral,
+  environmentCapacityDeferral,
   createHeartbeatRetries,
 } from "./heartbeat/retries.js";
 export {
@@ -651,7 +652,7 @@ import {
 import { createRunOutputSecretStore, createRunSecretRedactionRegistry } from "./run-secret-redaction.js";
 
 
-import { environmentService } from "./environments.js";
+import { EnvironmentCapacityExhaustedError, environmentService } from "./environments.js";
 
 import {
   environmentRuntimeService,
@@ -3888,7 +3889,10 @@ export function heartbeatService(
           async (err) => {
             await prewarmedLockForAttempt?.release().catch(() => {});
             await deferredPreWorkspaceWrites.flush(issueId, Boolean(issueContext)).catch(() => {});
-            throw err;
+            if (!(err instanceof EnvironmentCapacityExhaustedError)) throw err;
+            throw environmentCapacityDeferral({
+              run, environmentId: err.environmentId, wasIssueAssignee: issueContext?.assigneeAgentId === agent.id,
+            });
           },
         );
       };

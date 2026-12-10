@@ -2130,7 +2130,7 @@ const support = await getEmbeddedPostgresTestSupport();
             id: agentRow!.id,
             companyId: agentRow!.companyId,
             adapterType: agentRow!.adapterType,
-            adapterConfig: {},
+            adapterConfig: {}, runtimeConfig: {},
             defaultEnvironmentId: agentRow!.defaultEnvironmentId,
           },
           task: {
@@ -2614,7 +2614,7 @@ const support = await getEmbeddedPostgresTestSupport();
           id: agentRow.id,
           companyId: agentRow.companyId,
           adapterType: agentRow.adapterType,
-          adapterConfig: {},
+          adapterConfig: {}, runtimeConfig: {},
           defaultEnvironmentId: agentRow.defaultEnvironmentId,
         },
         task: {
