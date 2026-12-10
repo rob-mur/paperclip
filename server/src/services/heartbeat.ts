@@ -132,6 +132,7 @@ import {
   failedPreparationOwnsBoundedRetry,
   failedRunRetryBudgetSpent,
   isWorkspaceBusyDeferral,
+  environmentCapacityDeferral,
   createHeartbeatRetries,
 } from "./heartbeat/retries.js";
 export {
@@ -569,7 +570,7 @@ import {
 import { createRunSecretRedactionRegistry } from "./run-secret-redaction.js";
 
 
-import { environmentService } from "./environments.js";
+import { EnvironmentCapacityExhaustedError, environmentService } from "./environments.js";
 
 import {
   environmentRuntimeService,
@@ -3069,6 +3070,11 @@ export function heartbeatService(
           resolveReusedGitWorkspaceAnchor,
           appendRunEvent,
         },
+      }).catch((err: unknown) => {
+        if (!(err instanceof EnvironmentCapacityExhaustedError)) throw err;
+        throw environmentCapacityDeferral({
+          run, environmentId: err.environmentId, wasIssueAssignee: issueContext?.assigneeAgentId === agent.id,
+        });
       }));
       let preparedWorkspace;
       try {
