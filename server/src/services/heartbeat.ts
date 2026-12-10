@@ -774,8 +774,12 @@ export function shouldAutoCheckoutIssueForWake(input: {
   // A comment or a reassignment starts new work on a task waiting in review,
   // so the run claims it like a resolved interaction continuation does.
   // Other wakes (monitor checks, children done) leave the review in place.
+  // A wake that reports a lost review path is the bounded review-path
+  // recovery: the task must stay in review so the agent restores a path or
+  // the run escalates it.
   const startsWorkFromReview = issueStatus === "in_review" &&
-    (wakeReason === "issue_commented" || wakeReason === "issue_assigned");
+    (wakeReason === "issue_commented" || wakeReason === "issue_assigned") &&
+    input.contextSnapshot?.reviewPathLost !== true;
   if (
     issueStatus !== "todo" &&
     issueStatus !== "backlog" &&
