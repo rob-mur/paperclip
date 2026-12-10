@@ -129,6 +129,7 @@ function makeBaseInput(overrides?: {
       companyId,
       adapterType: "paperclip_runner",
       adapterConfig: {},
+      runtimeConfig: {},
       defaultEnvironmentId: sandboxEnv.id,
       ...overrides?.agent,
     },
