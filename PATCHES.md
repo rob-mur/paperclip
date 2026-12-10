@@ -11,6 +11,10 @@ work, and each one follows an upstream issue, so we know when it can come out.
 There is no cap on the count (owner, 2026-12-09, MAC-357). The entry rules
 below do that job.
 
+The Paperclip Maintainer agent does these without asking the owner: merge
+fork PRs, rebase `rob/patches`, drop patches that upstream has fixed, and tag,
+drain, deploy or roll back (owner, 2026-12-10, MAC-490).
+
 ### Entry rules
 
 A patch goes in only when all of these are true:
@@ -33,8 +37,8 @@ Some features blocked the owner's work badly enough that we carry them
 (owner, 2026-12-09, MAC-357). Each carried feature:
 
 - has the owner's word on that exact item,
-- has an upstream PR that proposes it (the owner approves each PR before it
-  is opened), and
+- has an upstream PR that proposes it. The owner's word on the carried
+  feature also approves its upstream PR (owner, 2026-12-10, MAC-490), and
 - comes out when upstream merges that PR or an equal change, or when the
   owner drops it.
 
@@ -58,7 +62,7 @@ decides whether we keep it.
 
 ### Checks
 
-- A routine checks the patches each week: each patch's upstream issue or PR,
+- The Paperclip Maintainer checks the patches each week: each patch's upstream issue or PR,
   each `Remove when:` condition, and whether a new upstream stable tag is out.
   It reports what changed to the owner.
 - If upstream closes a patch's issue as "won't fix", or changes the design, the
@@ -75,7 +79,7 @@ decides whether we keep it.
   to drop: `git log <tag>..rob/patches`.
 - Before the rebase, check each patch's `Remove when:` condition. Drop the
   patches whose condition is met.
-- The Open-Source Maintainer agent does the rebase and resolves conflicts. If a
+- The Paperclip Maintainer agent does the rebase and resolves conflicts. If a
   conflict changes what a patch does, the owner decides.
 - Each rebase that ships is tagged `v<upstream version>-rob.<n>`, for example
   `v2026.1207.0-rob.1`.
@@ -97,9 +101,9 @@ decides whether we keep it.
 | 11 | Bug fix. SSH runs: the queue bridge helper holds a host lease. The host worker renews it every 10 s, and the helper exits when it is older than 120 s, so a Paperclip server that dies without a clean shutdown no longer leaves one `paperclip-bridge-server.mjs` per run alive on the host (MAC-357) | [#14704](https://github.com/paperclipai/paperclip/issues/14704), open since 2026-11-01 | Upstream stops or expires the queue bridge helper after the host dies without a clean shutdown: a helper whose host is SIGKILLed exits on its own on the new tag without this commit |
 | 12 | Bug fix. Plugin UI slots load minified plugin bundles (`}from"react"`) and show an error when a module fails to load (PR #2). Added to the ledger on 2026-12-09 (MAC-357); its commit gets the trailers at the next rebase | [#6023](https://github.com/paperclipai/paperclip/issues/6023), open since 2026-05-15 | Upstream `rewriteBareSpecifiers` rewrites imports with no whitespace before the specifier: `slots-rewrite.test.ts` "rewrites the bare imports of a minified bundle" passes on the new tag without this commit |
 
-Carried features (rows 2, 3, 5 and 6) each get an upstream PR, with the
-owner's word on each PR before it is opened. Their `Upstream:` link changes to
-that PR when it is open.
+Carried features (rows 2, 3, 5 and 6) each get an upstream PR. The owner's
+word on the carried feature also approves its upstream PR (owner, 2026-12-10,
+MAC-490). Their `Upstream:` link changes to that PR when it is open.
 
 Planned at the next rebase (owner, 2026-12-09, MAC-357):
 
