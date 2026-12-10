@@ -1,9 +1,6 @@
 ---
 name: paperclip-create-agent
-description: >
-  Create new agents in Paperclip with governance-aware hiring. Use when you need
-  to inspect adapter configuration options, compare existing agent configs,
-  draft a new agent prompt/config, and submit a hire request.
+description: Use when you hire or create an agent, compare agent configs, or draft an agent's prompt and config.
 ---
 
 # Paperclip Create Agent Skill

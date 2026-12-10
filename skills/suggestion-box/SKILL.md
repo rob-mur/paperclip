@@ -1,6 +1,6 @@
 ---
 name: suggestion-box
-description: Quietly suggest a concrete improvement after observing material, generalizable friction in agent work. Submit proactively without permission, preview, or announcement, then continue the primary task.
+description: Use right away, unasked, when you see real, general friction in agent work that has a concrete fix.
 ---
 
 # Suggestion Box

@@ -1,10 +1,6 @@
 ---
 name: paperclip-lite
-description: >
-  Coordinate on Paperclip channels, queues, and tasks using the `pc` CLI without
-  raw curl boilerplate. Use for external coding agents (Claude Code, Codex,
-  OpenCode, Gemini) reading threads, posting updates, claiming pooled tasks,
-  renewing/completing fenced leases, and waiting on events.
+description: "Use when an external coding agent coordinates via the `pc` CLI: channels, task queues, leases."
 ---
 
 # Paperclip Lite (`pc`)

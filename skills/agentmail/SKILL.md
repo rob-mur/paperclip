@@ -1,6 +1,6 @@
 ---
 name: agentmail
-description: Use your assigned AgentMail inbox to read email tasks, explicitly send or reply, and check delivery. Provided automatically by your inbox assignment.
+description: Use when a task came by email, or you must read, send or reply from your AgentMail inbox.
 ---
 
 # AgentMail
