@@ -484,6 +484,90 @@ describe("issue execution policy routes", () => {
     expect(mockIssueService.update).not.toHaveBeenCalled();
   });
 
+  describe("agent closes an issue as done with an ask for the user", () => {
+    const agentActor = {
+      type: "agent" as const,
+      agentId: "33333333-3333-4333-8333-333333333333",
+      companyId: "company-1",
+      runId: "55555555-5555-4555-8555-555555555555",
+    };
+    // The closing comment from MAC-483 that never reached the owner's inbox.
+    const realClosingAsk =
+      "### Your decision\n1. I add the CI runners alert to the budget code.\n" +
+      "2. Change only the credits setting in the console now.\n\n" +
+      "I have not changed anything. Tell me which one you want, and the amounts.";
+
+    function givenOpenIssue() {
+      mockIssueService.getById.mockResolvedValue({
+        id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        companyId: "company-1",
+        status: "in_progress",
+        assigneeAgentId: "33333333-3333-4333-8333-333333333333",
+        assigneeUserId: null,
+        createdByUserId: "local-board",
+        identifier: "PAP-1004",
+        title: "Explain the spend increase",
+        executionPolicy: null,
+        executionState: null,
+      });
+    }
+
+    function givenRunComments(bodies: string[]) {
+      const defaultFrom = mockDbSelectFrom.getMockImplementation()!;
+      mockDbSelectFrom.mockImplementation((table) => {
+        if (getTableName(table as Parameters<typeof getTableName>[0]) !== "issue_comments") {
+          return defaultFrom(table);
+        }
+        const rows = bodies.map(body => ({ body }));
+        const query = {
+          orderBy: () => query,
+          limit: () => query,
+          then: (resolve: (rows: unknown[]) => unknown, reject?: (reason: unknown) => unknown) =>
+            Promise.resolve(rows).then(resolve, reject),
+        };
+        return { where: () => query };
+      });
+    }
+
+    function expectAskRejected(res: request.Response) {
+      expect(res.status).toBe(422);
+      expect(res.body.error).toContain("ask_user_questions");
+      expect(res.body.error).toContain("in_review");
+      expect(res.body.details).toMatchObject({
+        code: "invalid_issue_disposition",
+        missing: "user_question_interaction",
+      });
+      expect(mockIssueService.update).not.toHaveBeenCalled();
+    }
+
+    it("rejects the move when the closing comment asks the user to choose", async () => {
+      givenOpenIssue();
+      givenRunComments([]);
+      const res = await request(await createApp(agentActor))
+        .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        .send({ status: "done", comment: realClosingAsk });
+      expectAskRejected(res);
+    });
+
+    it("rejects the move when the same run posted the ask in a separate comment first", async () => {
+      givenOpenIssue();
+      givenRunComments([realClosingAsk]);
+      const res = await request(await createApp(agentActor))
+        .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        .send({ status: "done" });
+      expectAskRejected(res);
+    });
+
+    it("does not stop a closing comment that asks the user for nothing", async () => {
+      givenOpenIssue();
+      givenRunComments(["Merged the PR. The deploy is healthy."]);
+      const res = await request(await createApp(agentActor))
+        .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
+        .send({ status: "done", comment: "Done. Nothing is left for you." });
+      expect(res.body.details?.missing).not.toBe("user_question_interaction");
+    });
+  });
+
   it("allows an agent-authored in_review transition with a pending confirmation interaction", async () => {
     const issue = {
       id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
