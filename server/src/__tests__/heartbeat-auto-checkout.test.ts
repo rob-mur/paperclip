@@ -54,6 +54,19 @@ describe("shouldAutoCheckoutIssueForWake", () => {
     },
   );
 
+  it.each(["issue_commented", "issue_assigned"])(
+    "leaves a review issue in review for a %s wake that reports a lost review path",
+    wakeReason => {
+      expect(shouldAutoCheckoutIssueForWake({
+        contextSnapshot: { wakeReason, reviewPathLost: true },
+        issueStatus: "in_review",
+        issueAssigneeAgentId: "agent-1",
+        isDependencyReady: true,
+        agentId: "agent-1",
+      })).toBe(false);
+    },
+  );
+
   it("leaves an idle review issue in review without an actionable wake", () => {
     expect(shouldAutoCheckoutIssueForWake({
       contextSnapshot: {},
