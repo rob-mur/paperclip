@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { promises as fs } from "node:fs";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { and, eq } from "drizzle-orm";
+import { and, eq, sql } from "drizzle-orm";
 import {
   agents,
   authUsers,
@@ -971,6 +971,89 @@ describeEmbeddedPostgres("companySkillService.list", () => {
     expect(stored?.metadata?.missingSource).toMatchObject({
       reason: "local_source_missing",
       sourceLocator: bundledSkill.sourceLocator,
+    });
+  });
+
+  describe("bundled skill upgrades", () => {
+    const paperclipKey = "paperclipai/paperclip/paperclip";
+    const shippedMarkdown = () => fs.readFile(new URL("../../../skills/paperclip/SKILL.md", import.meta.url), "utf8");
+    const oldFiles = [{ path: "SKILL.md", kind: "skill" as const, content: "---\nname: paperclip\n---\n\n# Old shipped copy\n" }];
+
+    async function seedWithOldHead() {
+      // Stand in for a company seeded by an older build: its paperclip skill
+      // exists, with one system version holding older files, before this
+      // build first refreshes the company's skills.
+      const templateCompanyId = randomUUID(), companyId = randomUUID();
+      await db.insert(companies).values([
+        { id: templateCompanyId, name: "Bundled template", issuePrefix: `V${templateCompanyId.slice(0, 5)}` },
+        { id: companyId, name: "Bundled upgrades", issuePrefix: `U${companyId.slice(0, 5)}` },
+      ]);
+      const template = (await svc.list(templateCompanyId)).find(item => item.key === paperclipKey)!;
+      const [row] = await db.select().from(companySkills).where(eq(companySkills.id, template.id));
+      const skillId = randomUUID();
+      await db.insert(companySkills).values({ ...row!, id: skillId, companyId, folderId: null, accessSourceId: null,
+        currentVersionId: null, markdown: oldFiles[0]!.content });
+      const [old] = await db.insert(companySkillVersions).values({ companyId, companySkillId: skillId, revisionNumber: 1,
+        fileInventory: oldFiles }).returning();
+      await db.update(companySkills).set({ currentVersionId: old!.id }).where(eq(companySkills.id, skillId));
+      return { companyId, skillId, oldHeadId: old!.id };
+    }
+
+    const headOf = async (skillId: string) =>
+      (await db.select().from(companySkills).where(eq(companySkills.id, skillId)))[0]!.currentVersionId;
+
+    it("publishes shipped files the company never had as the new head, once", async () => {
+      const { companyId, skillId, oldHeadId } = await seedWithOldHead();
+
+      await companySkillService(db).list(companyId);
+      const headId = await headOf(skillId);
+      expect(headId).not.toBe(oldHeadId);
+      const head = (await svc.getVersion(companyId, skillId, headId!))!;
+      expect(head).toMatchObject({ releaseId: null, authorAgentId: null, authorUserId: null });
+      expect(head.fileInventory.find(file => file.path === "SKILL.md")?.content).toBe(await shippedMarkdown());
+      expect(await svc.getVersion(companyId, skillId, oldHeadId)).not.toBeNull();
+
+      const versionCount = (await svc.listVersions(companyId, skillId)).length;
+      await companySkillService(db).list(companyId);
+      expect(await headOf(skillId)).toBe(headId);
+      expect(await svc.listVersions(companyId, skillId)).toHaveLength(versionCount);
+    });
+
+    it("keeps a release snapshot that was made the head", async () => {
+      const { companyId, skillId } = await seedWithOldHead();
+      const [release] = await db.insert(companySkillVersions).values({ companyId, companySkillId: skillId, revisionNumber: 2,
+        releaseId: "older-release", releaseName: "Older release", releasedAt: new Date("2026-01-01T00:00:00.000Z"),
+        fileInventory: oldFiles }).returning();
+      await db.update(companySkills).set({ currentVersionId: release!.id }).where(eq(companySkills.id, skillId));
+
+      await companySkillService(db).list(companyId);
+      expect(await headOf(skillId)).toBe(release!.id);
+    });
+
+    it("keeps a head that a user published", async () => {
+      const { companyId, skillId, oldHeadId } = await seedWithOldHead();
+      await db.update(companySkillVersions).set({ authorUserId: "user-1" }).where(eq(companySkillVersions.id, oldHeadId));
+
+      await companySkillService(db).list(companyId);
+      expect(await headOf(skillId)).toBe(oldHeadId);
+    });
+
+    it("does not publish shipped files again after the company moved past them", async () => {
+      const { companyId, skillId } = await seedWithOldHead();
+      await companySkillService(db).list(companyId);
+      const shippedHeadId = await headOf(skillId);
+      // A newer build published its files next; this older build ships files the company already had.
+      const [{ next }] = await db.select({ next: sql<number>`max(${companySkillVersions.revisionNumber}) + 1` })
+        .from(companySkillVersions).where(eq(companySkillVersions.companySkillId, skillId));
+      const [newer] = await db.insert(companySkillVersions).values({
+        companyId, companySkillId: skillId, revisionNumber: Number(next),
+        fileInventory: [{ path: "SKILL.md", kind: "skill", content: "---\nname: paperclip\n---\n\n# Newer shipped copy\n" }],
+      }).returning();
+      await db.update(companySkills).set({ currentVersionId: newer!.id }).where(eq(companySkills.id, skillId));
+
+      await companySkillService(db).list(companyId);
+      expect(await headOf(skillId)).toBe(newer!.id);
+      expect(newer!.id).not.toBe(shippedHeadId);
     });
   });
 
