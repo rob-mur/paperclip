@@ -1,9 +1,6 @@
 ---
 name: first-task
-description: >
-  Guide the user's first Paperclip task when its description invokes /first-task.
-  Interpret the opening answer, clarify their goal, propose a plan or a single
-  task, and wait for approval before hiring agents or executing approved work.
+description: "Use when a task description invokes /first-task: guide the user's first Paperclip task."
 ---
 
 # First task

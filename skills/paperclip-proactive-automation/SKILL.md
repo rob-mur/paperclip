@@ -1,10 +1,6 @@
 ---
 name: paperclip-proactive-automation
-description: >
-  Introspect a person's Paperclip usage and connected tools to spot recurring
-  manual work agents can automate, qualify interest quietly in chat, interview
-  for guardrails, and create a skill and routine. Use on a primary agent's
-  daily morning check-in or when setting up proactive delegation.
+description: "Use on a primary agent's morning check-in, or to find recurring work to automate with a routine."
 ---
 
 # Proactive Automation

@@ -57,7 +57,7 @@ import {
   projectWorkspaces,
 } from "@paperclipai/db";
 import { readPaperclipSkillSyncPreference, writePaperclipSkillSyncPreference, resolvePaperclipDesiredSkillNames,
-  PAPERCLIP_FEEDBACK_SKILL_KEYS, PAPERCLIP_OPERATIONAL_SKILL_KEY, resolveLegacyPaperclipDesiredSkillNames } from "@paperclipai/adapter-utils/server-utils";
+  PAPERCLIP_ASK_SKILL_KEY, PAPERCLIP_FEEDBACK_SKILL_KEYS, PAPERCLIP_OPERATIONAL_SKILL_KEY, resolveLegacyPaperclipDesiredSkillNames } from "@paperclipai/adapter-utils/server-utils";
 import { REPOSITORY_CONTENT_DIR, repositorySkillProjection } from "./skill-repository-package.js";
 import type { PaperclipDesiredSkillEntry, PaperclipSkillEntry } from "@paperclipai/adapter-utils/server-utils";
 import type {
@@ -6008,7 +6008,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     const config = options.onlyKeys ? undefined : options.selectionConfig;
     const requested = config ? readPaperclipSkillSyncPreference(config).desiredSkills : [];
     const keys = options.onlyKeys ?? (config ? new Set([
-      ...requested, ...(options.includeLegacy ? [PAPERCLIP_OPERATIONAL_SKILL_KEY, ...PAPERCLIP_FEEDBACK_SKILL_KEYS] : []),
+      ...requested, ...(options.includeLegacy ? [PAPERCLIP_OPERATIONAL_SKILL_KEY, PAPERCLIP_ASK_SKILL_KEY, ...PAPERCLIP_FEEDBACK_SKILL_KEYS] : []),
     ]) : undefined);
     const pins = new Map([...options.versionSelections ?? []].filter((entry): entry is [string, string] =>
       Boolean(entry[1]) && (!keys || keys.has(entry[0]))));

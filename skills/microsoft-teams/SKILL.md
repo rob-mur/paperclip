@@ -1,6 +1,6 @@
 ---
 name: microsoft-teams
-description: Use the assigned Microsoft Teams bot from Teams conversations, Paperclip tasks, and routines to read shared discussions and collaborate.
+description: Use when a task or routine needs the assigned Microsoft Teams bot to read or post in Teams chats.
 ---
 
 # Microsoft Teams task tools

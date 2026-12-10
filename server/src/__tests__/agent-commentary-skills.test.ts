@@ -11,7 +11,7 @@ import { stageCodexHomeForSync } from "../../../packages/adapters/codex-local/sr
 
 describe("default feedback skill delivery", () => {
   const cleanup: string[] = [];
-  const keys = ["paperclip", "complain", "suggestion-box"].map(name => `paperclipai/paperclip/${name}`);
+  const keys = ["paperclip", "complain", "suggestion-box", "paperclip-ask"].map(name => `paperclipai/paperclip/${name}`);
   afterEach(async () => {
     vi.unstubAllEnvs();
     await Promise.all(cleanup.splice(0).map(root => rm(root, { recursive: true, force: true })));
@@ -43,6 +43,7 @@ describe("default feedback skill delivery", () => {
         expect(await readFile(join(skills, name, "SKILL.md"), "utf8")).toContain("scripts/submit-agent-commentary.mjs");
       }
       expect(await readFile(join(skills, "paperclip", "scripts", "submit-agent-commentary.mjs"), "utf8")).toContain("process.stdin");
+      expect(await readFile(join(skills, "paperclip-ask", "SKILL.md"), "utf8")).toContain("monitorNextCheckAt");
     }
     // Runtime policy removes entries before default selection; never resurrect them.
     const restricted = entries.filter(e => e.key === keys[0]);

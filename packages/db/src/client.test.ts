@@ -258,4 +258,35 @@ describeEmbeddedPostgres("applyPendingMigrations", () => {
 
     await expect(inspectMigrations(connectionString)).resolves.toMatchObject({ status: "upToDate" });
   }, 20_000);
+
+  it(
+    "really runs the paperclip-ask runtime migration when its functions already exist (MAC-2926)",
+    async () => {
+      const connectionString = await createTempDatabase();
+      const file = "0584_paperclip_ask_runtime_skill.sql";
+      const content = await fs.promises.readFile(new URL(`./migrations/${file}`, import.meta.url), "utf8");
+      const sql = postgres(connectionString, { max: 1, onnotice: () => {} });
+      const askLive = async () => (await sql<{ live: boolean }[]>`
+        SELECT bool_and(position('paperclip-ask' in prosrc) > 0) AS live FROM pg_proc
+        WHERE proname IN ('paperclip_agent_selects_runtime_skill', 'paperclip_skill_runtime_changed')`)[0]?.live;
+      try {
+        // The production state: upstream bodies live and this migration pending.
+        for (const statement of content.split("--> statement-breakpoint")) {
+          if (/CREATE OR REPLACE FUNCTION/.test(statement)) {
+            await sql.unsafe(statement.replaceAll("'paperclipai/paperclip/paperclip-ask', ", ""));
+          }
+        }
+        await sql.unsafe(`DELETE FROM "drizzle"."__drizzle_migrations" WHERE hash = '${await migrationHash(file)}'`);
+        expect(await askLive()).toBe(false);
+
+        await applyPendingMigrations(connectionString);
+
+        expect((await inspectMigrations(connectionString)).status).toBe("upToDate");
+        expect(await askLive()).toBe(true);
+      } finally {
+        await sql.end();
+      }
+    },
+    120_000,
+  );
 });
