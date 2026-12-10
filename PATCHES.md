@@ -23,10 +23,12 @@ A patch goes in only when all of these are true:
    the disk, leaks processes, leaves work stuck, or stops the owner's work
    until someone steps in by hand. Wording and look changes do not go in.
 2. **It follows an upstream issue about this bug.** A mention on another
-   issue is not enough. The issue has been open about a week without a fix.
-   The owner can waive the week for one named patch.
+   issue is not enough. The patch can go in as soon as that issue is filed.
+   There is no wait for upstream first (owner, 2026-12-10, MAC-513).
 3. **Its removal rule is a test.** `Remove when:` names a check that can pass
    on a later upstream tag without our commit.
+
+Adding a new patch still needs the owner's word.
 
 A new permission or feature is not a bug fix. It goes in only as a carried
 feature (see below), with the owner's word on that exact item.
