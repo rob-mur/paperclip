@@ -12,6 +12,7 @@ import type {
   IssueCommentPresentationTone,
   IssueCommentPresentationDensity,
   IssueExecutionMonitorClearReason,
+  IssueExecutionMonitorForge,
   IssueExecutionMonitorKind,
   IssueExecutionMonitorRecoveryPolicy,
   IssueExecutionMonitorStateStatus,
@@ -776,6 +777,20 @@ export interface IssueExecutionStage {
   participants: IssueExecutionStageParticipant[];
 }
 
+export interface IssueExecutionMonitorTarget {
+  forge: IssueExecutionMonitorForge;
+  repo: string;
+  pr: number;
+}
+
+export interface MonitorTargetFingerprint {
+  head: string | null;
+  state: "open" | "merged" | "closed";
+  ci: "none" | "pending" | "success" | "failure";
+  reviews: number;
+  base: string | null;
+}
+
 export interface IssueExecutionMonitorPolicy {
   nextCheckAt: string;
   notes: string | null;
@@ -786,6 +801,7 @@ export interface IssueExecutionMonitorPolicy {
   timeoutAt?: string | null;
   maxAttempts?: number | null;
   recoveryPolicy?: IssueExecutionMonitorRecoveryPolicy | null;
+  targets?: IssueExecutionMonitorTarget[] | null;
 }
 
 export interface RequiredQualityReview {
@@ -831,6 +847,9 @@ export interface IssueExecutionMonitorState {
   recoveryPolicy?: IssueExecutionMonitorRecoveryPolicy | null;
   clearedAt: string | null;
   clearReason: IssueExecutionMonitorClearReason | null;
+  changeSnapshot?: Record<string, MonitorTargetFingerprint> | null;
+  scheduledAt?: string | null;
+  skipCount?: number | null;
 }
 
 export interface IssueReviewRequest {
