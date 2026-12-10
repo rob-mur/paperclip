@@ -94,6 +94,7 @@ import {
   selectPaperclipPromptSections,
   resolveLegacyPaperclipDesiredSkillNames,
   removeMaintainerOnlySkillSymlinks,
+  resolvePaperclipSkillsDir,
   rewriteWorkspaceCwdEnvVarsForExecution,
   shapePaperclipWorkspaceEnvForExecution,
   type PaperclipSkillEntry,
@@ -1470,7 +1471,11 @@ async function prepareGeminiSkillRuntime(input: {
   await fs.mkdir(skillsHome, { recursive: true });
 
   const allowedSkillNames = selectedSkills.map((entry) => entry.runtimeName);
-  const removedSkills = await removeMaintainerOnlySkillSymlinks(skillsHome, allowedSkillNames);
+  const removedSkills = await removeMaintainerOnlySkillSymlinks(
+    skillsHome,
+    allowedSkillNames,
+    await resolvePaperclipSkillsDir(input.moduleDir),
+  );
   for (const skillName of removedSkills) {
     await input.onLog("stdout", `[paperclip] Removed maintainer-only ACPX Gemini skill "${skillName}" from ${skillsHome}\n`);
   }

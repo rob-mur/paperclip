@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionContext, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 
 const processResult = vi.hoisted(() => vi.fn());
@@ -27,6 +27,19 @@ const cases: Array<{ name: string; execute: () => Promise<Execute>; event: unkno
   { name: "kimi", execute: async () => (await import("../../../packages/adapters/kimi-local/src/server/execute.js")).execute,
     event: { type: "assistant", content: "partial work" }, price: null },
 ];
+
+// These tests run each adapter's real execute(), which injects skills into the
+// adapter's home (~/.claude, ~/.gemini, ~/.pi). Keep that out of the real home.
+// CODEX_HOME is already a temp dir, set by setup-supertest.ts.
+let isolatedHome: string;
+beforeEach(async () => {
+  isolatedHome = await mkdtemp(join(tmpdir(), "paperclip-adapter-cost-home-"));
+  vi.stubEnv("HOME", isolatedHome);
+});
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await rm(isolatedHome, { recursive: true, force: true });
+});
 
 describe("CLI adapter accounting on timeout", () => {
   // Keep OpenCode runtime config copies inside each fixture; host config may

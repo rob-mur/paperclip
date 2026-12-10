@@ -1,7 +1,7 @@
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPromptContextFixture } from "@paperclipai/adapter-utils/test-fixtures/prompt-context";
 
 const {
@@ -106,7 +106,15 @@ import { execute } from "./execute.js";
 describe("pi remote execution", () => {
   const cleanupDirs: string[] = [];
 
+  // Keep the run out of the real ~/.pi.
+  beforeEach(async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), "paperclip-test-home-"));
+    cleanupDirs.push(home);
+    vi.stubEnv("HOME", home);
+  });
+
   afterEach(async () => {
+    vi.unstubAllEnvs();
     vi.clearAllMocks();
     while (cleanupDirs.length > 0) {
       const dir = cleanupDirs.pop();

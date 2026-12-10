@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionContext, AdapterInvocationMeta } from "@paperclipai/adapter-utils";
 import { runChildProcess } from "@paperclipai/adapter-utils/server-utils";
 
@@ -92,6 +92,13 @@ function setNodeVersion(version: string): void {
     value: version,
   });
 }
+
+// Keep skill injection out of the real ~/.gemini; afterEach restores HOME.
+beforeEach(async () => {
+  const home = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-gemini-home-"));
+  tempRoots.push(home);
+  process.env.HOME = home;
+});
 
 afterEach(async () => {
   setNodeVersion(originalNodeVersion);
