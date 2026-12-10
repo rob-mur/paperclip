@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
+import { parseFrontmatterFields, splitFrontmatterBlock } from "@paperclipai/shared";
 import {
   listPaperclipSkillEntries,
   removeMaintainerOnlySkillSymlinks,
@@ -295,7 +296,8 @@ describe("paperclip skill utils", () => {
   });
 
   it("tells agents to batch independent human-input questions into one card", async () => {
-    const skillBody = (await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8")).replace(/\s+/g, " ");
+    const skillBody = (await fs.readFile(path.resolve("skills/paperclip/references/heartbeat.md"), "utf8")).replace(/\s+/g, " ");
+    const askBody = (await fs.readFile(path.resolve("skills/paperclip-ask/SKILL.md"), "utf8")).replace(/\s+/g, " ");
     const referenceBody = (await fs.readFile(path.resolve("skills/paperclip/references/api-reference.md"), "utf8"))
       .replace(/\s+/g, " ");
     const humanInput = skillBody.split("**Human input questions.**")[1]?.split("When a saved interaction is answered")[0];
@@ -306,10 +308,12 @@ describe("paperclip skill utils", () => {
     expect(humanInput).toContain("If the user asks for one question at a time, ask only the next unanswered question");
     expect(referenceBody).toContain("ask them together in one card");
     expect(referenceBody).toContain("If the user asks for one question at a time, ask only the next unanswered question");
+    expect(askBody).toContain("Put every independent question in one card");
+    expect(askBody).toContain("Do not post one card per question");
   });
 
   it("honors only the current scoped runtime claim without removing legacy disposition", async () => {
-    const body = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const body = await fs.readFile(path.resolve("skills/paperclip/references/heartbeat.md"), "utf8");
     const checkout = body.split("**Step 5 — Checkout.**")[1]?.split("**Step 6")[0];
     expect(checkout).toContain("runtime's **Paperclip Wake Payload** or **Paperclip Resume Delta**");
     expect(checkout).toContain("only to that issue in that run");
@@ -319,12 +323,15 @@ describe("paperclip skill utils", () => {
     expect(checkout).toContain("409");
     expect(body).not.toContain("You MUST checkout before doing any work");
     expect(body).toContain("**Step 8 — Update status and communicate.**");
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    expect(skillBody).toContain("harness already checked out this issue for the current run, do not check out again");
+    expect(skillBody).toContain("never retry a 409");
   });
 
   it("keeps the external-chat shortcut behind the server-verified harness boundary", async () => {
-    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
-    const shortcut = skillBody.match(
-      /## Server-Verified External Chat Turns(?<body>[\s\S]*?)\n## The Heartbeat Procedure/,
+    const extendedBody = await fs.readFile(path.resolve("skills/paperclip/references/extended.md"), "utf8");
+    const shortcut = extendedBody.match(
+      /## Server-Verified External Chat Turns(?<body>[\s\S]*?)\n#{2,3} /,
     )?.groups?.body;
 
     expect(shortcut).toBeTruthy();
@@ -341,10 +348,83 @@ describe("paperclip skill utils", () => {
       "For non-native adapters, invoke `bash scripts/paperclip-upload-artifact.sh`",
     );
     expect(normalizedShortcut).toContain("fails or has an ambiguous result");
-    expect(normalizedShortcut).toContain("use the full heartbeat procedure below");
+    expect(normalizedShortcut).toContain("use the full heartbeat procedure in `SKILL.md`");
     expect(normalizedShortcut).toContain(
       "recovery, governed-action, issue-thread-interaction, hold",
     );
+  });
+
+  it("keeps SKILL.md small and points to every section moved to references/extended.md", async () => {
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const extendedBody = await fs.readFile(path.resolve("skills/paperclip/references/extended.md"), "utf8");
+    const pointers = skillBody.match(/## Less Common Workflows(?<body>[\s\S]*?)\n## /)?.groups?.body;
+    const movedHeadings = [...extendedBody.replace(/```[\s\S]*?```/g, "").matchAll(/^#{2,3} (.+)$/gm)].map((m) => m[1]);
+
+    expect(skillBody.length).toBeLessThanOrEqual(55_000);
+    expect(movedHeadings.length).toBeGreaterThan(20);
+    for (const heading of movedHeadings) expect(pointers, heading).toContain(`**${heading}**`);
+  });
+
+  it.each([
+    ["Generated Artifacts and Work Products", "references/artifacts.md"],
+    ["Task Documents and Deliverables", "references/issue-documents.md"],
+    ["Planning", "references/planning.md"],
+  ])("moves the %s section to %s and points to it from SKILL.md", async (heading, file) => {
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const referenceBody = await fs.readFile(path.resolve("skills/paperclip", file), "utf8");
+    const pointer = skillBody.split("\n").find((line) => line.includes(`**${heading}**`));
+
+    expect(skillBody).not.toMatch(new RegExp(`^#{2,3} ${heading}`, "m"));
+    expect(pointer, heading).toContain(`(${file})`);
+    expect(referenceBody).toMatch(new RegExp(`^#{1,3} ${heading}`, "m"));
+  });
+
+  it("keeps SKILL.md near 25,000 characters and moves the heartbeat and interaction sections to references", async () => {
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    expect(skillBody.length).toBeLessThanOrEqual(26_000);
+    for (const [heading, file] of [
+      ["The Heartbeat Procedure", "references/heartbeat.md"],
+      ["Issue-Thread Interactions", "references/interactions.md"],
+    ]) {
+      const referenceBody = await fs.readFile(path.resolve("skills/paperclip", file), "utf8");
+      expect(referenceBody).toMatch(new RegExp(`^# ${heading}$`, "m"));
+      expect(skillBody.match(new RegExp(`## ${heading}(?<body>[\\s\\S]*?)\\n## `))?.groups?.body).toContain(`(${file})`);
+    }
+    const interactions = await fs.readFile(path.resolve("skills/paperclip/references/interactions.md"), "utf8");
+    expect(interactions).toContain("**Historical questions.**");
+  });
+
+  it("ships a small paperclip-ask skill with the card, monitor, document and disposition rules", async () => {
+    const body = await fs.readFile(path.resolve("skills/paperclip-ask/SKILL.md"), "utf8");
+    expect(body.length).toBeLessThanOrEqual(7_000);
+    for (const rule of [
+      "ask_user_questions", "request_confirmation", "\"resolverPolicy\": \"human_only\"",
+      "\"continuationPolicy\": \"wake_assignee\"", "monitorNextCheckAt", "executionPolicy",
+      "PUT /api/issues/{issueId}/documents/{key}", "**Historical questions.**",
+      "a pending card, an approval", "not `blocked`",
+    ]) expect(body, rule).toContain(rule);
+  });
+
+  it("gives every shipped skill a trigger-only description of 100 characters or fewer", async () => {
+    const dirs = (await fs.readdir(path.resolve("skills"), { withFileTypes: true })).filter((d) => d.isDirectory());
+    const files = [
+      ...dirs.map((d) => path.resolve("skills", d.name, "SKILL.md")),
+      path.resolve("server/src/onboarding-assets/first-task/skills/first-task/SKILL.md"),
+    ];
+    for (const file of files) {
+      const block = splitFrontmatterBlock(await fs.readFile(file, "utf8"));
+      const description = parseFrontmatterFields(block.frontmatterText ?? "").description;
+      if (typeof description !== "string") throw new Error(`${file}: description is not a string`);
+      expect(description.length, file).toBeLessThanOrEqual(100);
+      expect(description, file).toMatch(/^Use /);
+    }
+  });
+
+  it("keeps the task-document save rule at the top of SKILL.md", async () => {
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const terminology = skillBody.match(/## Terminology(?<body>[\s\S]*?)\n## /)?.groups?.body;
+
+    expect(terminology).toContain("PUT /api/issues/{issueId}/documents/{key}");
   });
 
   it("recovers a committed upload after its response is lost without uploading the file twice", async () => {
@@ -546,7 +626,7 @@ describe("paperclip skill utils", () => {
   });
 
   it("uses the authoritative PATCH response to confirm monitor scheduling", async () => {
-    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/references/heartbeat.md"), "utf8");
 
     expect(skillBody).toContain("Use that request's default full response");
     expect(skillBody).toContain("do not issue a confirming GET");
@@ -556,12 +636,12 @@ describe("paperclip skill utils", () => {
   });
 
   it("requires issue-update writes to be verified, not inferred", async () => {
-    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/references/heartbeat.md"), "utf8");
 
     expect(skillBody).toContain("Verify writes — never infer them");
     expect(skillBody).toContain("An empty response body means the write FAILED");
     expect(skillBody).toContain("Never pipe a disposition write through `head`/`tail`");
-    expect(skillBody).toContain("resolved relative to this installed `SKILL.md`, not the task workspace");
+    expect(skillBody).toContain("resolved relative to the installed `SKILL.md`, not the task workspace");
     expect(skillBody).toContain("do not search the filesystem for it");
     expect(skillBody).toContain('bash "$paperclip_skill_dir/scripts/paperclip-issue-update.sh"');
     expect(skillBody).not.toMatch(/^scripts\/paperclip-issue-update\.sh/m);

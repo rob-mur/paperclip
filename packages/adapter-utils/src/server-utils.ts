@@ -4521,6 +4521,14 @@ export function resolvePaperclipDesiredSkillNames(
 export const PAPERCLIP_OPERATIONAL_SKILL_KEY =
   "paperclipai/paperclip/paperclip";
 
+/**
+ * The small skill with the common steps (question cards, task monitors, task
+ * documents, final disposition). Legacy adapters mount it next to the
+ * operational skill, so a run that only asks, waits or closes does not load
+ * the full operational skill.
+ */
+export const PAPERCLIP_ASK_SKILL_KEY = "paperclipai/paperclip/paperclip-ask";
+
 export const PAPERCLIP_FEEDBACK_SKILL_KEYS = [
   "paperclipai/paperclip/complain",
   "paperclipai/paperclip/suggestion-box",
@@ -4603,11 +4611,11 @@ export function resolveLegacyPaperclipDesiredSkillNames(
   );
   if (!operationalEntry) return desiredSkills;
 
-  const feedbackEntries = PAPERCLIP_FEEDBACK_SKILL_KEYS.flatMap((key) => {
+  const defaultEntries = [PAPERCLIP_ASK_SKILL_KEY, ...PAPERCLIP_FEEDBACK_SKILL_KEYS].flatMap((key) => {
     const entry = availableEntries.find((candidate) => candidate.key.trim().toLowerCase() === key);
     return entry ? [entry.key] : [];
   });
-  return Array.from(new Set([operationalEntry.key, ...feedbackEntries, ...desiredSkills]));
+  return Array.from(new Set([operationalEntry.key, ...defaultEntries, ...desiredSkills]));
 }
 
 export function writePaperclipSkillSyncPreference(
