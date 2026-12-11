@@ -98,7 +98,12 @@ Maintainer's daily routine starts it once a day.
 3. **Rebase.** The track replays the stack onto the tag on the branch
    `release-track/candidate`. Merges flatten into one line, each `fixup!`
    commit folds into its patch, and commits that change only this file are
-   replaced by one ledger commit at the end. Rebase, not merge, so the
+   replaced by one ledger commit at the end. Upstream's SDK public input
+   pins (`tests/runner-e2e/source-sdk-public-inputs.json`) are generated:
+   the track keeps upstream's side of a conflict in them, then reruns
+   `source-sdk-public-inputs.mjs --write` and commits the result before the
+   ledger commit. A patch that changes `packages/shared/src` or the plugin
+   SDK does not need to merge the pins by hand. Rebase, not merge, so the
    patches stay a short list that is easy to read and to drop:
    `git log <tag>..rob/patches`.
 4. **Gate.** The patch gate runs on the candidate with the tag as its base.
@@ -202,7 +207,7 @@ not twice.
   { "row": 2, "subjects": ["Allow agent runs to read and save instruction files through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
   { "row": 3, "subjects": ["Let authorized agents cancel heartbeat runs through the bridge"], "check": { "kind": "manual", "note": "upstream lets an agent with tasks:manage_active_checkouts cancel a run through the bridge" } },
   { "row": 4, "subjects": ["Stop the remote process group when an SSH agent run is stopped"], "check": { "kind": "manual", "note": "needs a real SSH host; checked at the weekly fork check" } },
-  { "row": 5, "subjects": ["Let an agent with an explicit grant install plugins"], "check": { "kind": "manual", "note": "upstream lets an agent with an explicit grant install a plugin through the bridge" } },
+  { "row": 5, "subjects": ["Let an agent with an explicit grant install plugins", "test(runner-e2e): refresh SDK public source pins for fork patches"], "check": { "kind": "manual", "note": "upstream lets an agent with an explicit grant install a plugin through the bridge" } },
   { "row": 6, "subjects": ["Let agent runs create a company skill through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
   { "row": 7, "subjects": ["Fail only the SSH transfer when ssh drops its stdin, not the server (#5)"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-stdin-epipe.test.ts"] } },
   { "row": 8, "subjects": ["Skip build output when syncing an SSH workspace to and from the host"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-fixture.test.ts"], "name": "keeps build output and Git-ignored paths out of SSH sync in both directions, at any depth" } },
@@ -217,7 +222,9 @@ not twice.
   { "row": 17, "subjects": ["Skip monitor wakes when the watched PR or CI has not changed (#20)"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-monitor-scheduler.test.ts"], "name": "skips an unchanged target without a run or an attempt and reschedules the next check" } },
   { "row": 18, "subjects": ["Slim the Paperclip skill: move less common workflows to references/extended.md"], "check": { "kind": "test", "files": ["server/src/__tests__/paperclip-skill-utils.test.ts"], "name": "keeps SKILL.md small and points to every section moved to references/extended.md" } },
   { "row": 19, "subjects": ["test(e2e): release onboarding scenario clears a mounted wizard's draft"], "check": { "kind": "ancestor", "commit": "fb6e5ff065" } },
+  { "row": 20, "subjects": ["fix(skills): bundled skills move to new shipped files"], "check": { "kind": "test", "files": ["server/src/__tests__/company-skills-service.test.ts"], "name": "publishes shipped files the company never had as the new head, once" } },
   { "row": 21, "subjects": ["Keep device skills linked from ~/.agents/skills when adapters sync skills"], "check": { "kind": "test", "files": ["server/src/__tests__/paperclip-skill-utils.test.ts"], "name": "keeps device skills that npx skills links into ~/.agents/skills" } },
+  { "row": 22, "subjects": ["fix(recovery): record a suppressed disposition repair as never started"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-disposition-repair-suppression.test.ts"], "name": "cancels the repair with a never-started receipt, without calling the adapter or holding the task" } },
   { "row": 23, "subjects": ["Count a person's stop after a hand-off; stop the refusal backoff reset"], "check": { "kind": "test", "files": ["server/src/__tests__/assigned-work-invariant.test.ts"] } },
   { "row": 24, "subjects": ["test(headless-e2e): run the pc CLI from a one-time esbuild bundle (MAC-397)"], "check": { "kind": "ancestor", "commit": "8062921c2a" } },
   { "row": 25, "subjects": ["Show each comment and summary body once in the wake prompt"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/prompt-once.test.ts"], "name": "shows each comment, summary and answer once and keeps every ID" } },
