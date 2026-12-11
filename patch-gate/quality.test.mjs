@@ -132,6 +132,46 @@ test("a changed file no test loads counts its code lines as uncovered", () => {
   assert.deepEqual(result, { covered: 0, total: 2, pct: 0, uncovered: { "src/c.ts": [1, 5] }, unloaded: ["src/c.ts"] });
 });
 
+test("a changed continuation line of a multi-line statement takes the statement's hits", () => {
+  const sources = {
+    "src/h.ts": [
+      "export function f(input) {",
+      "  const starts = input.status === \"in_review\" &&",
+      "    (input.reason === \"a\" || input.reason === \"b\") &&",
+      "    input.lost !== true;",
+      "  const rows = sql`",
+      "    select id",
+      "  `;",
+      "  return { starts, rows };",
+      "}",
+      "export function g() {",
+      "  const unused = 1 +",
+      "    2;",
+      "}",
+    ].join("\n"),
+  };
+  const lcov = parseLcov(["SF:src/h.ts", "DA:1,1", "DA:2,3", "DA:5,3", "DA:8,3", "DA:10,1", "DA:11,0", "end_of_record"].join("\n"));
+  const result = changedLineCoverage({ changedLines: { "src/h.ts": [3, 4, 6, 12] }, lcov, sources });
+  assert.deepEqual(result, { covered: 3, total: 4, pct: 75, uncovered: { "src/h.ts": [12] }, unloaded: [] });
+});
+
+test("a line after a finished statement does not take that statement's hits", () => {
+  const sources = {
+    "src/k.ts": [
+      "run();",
+      "interface Shape {",
+      "  a: number;",
+      "}",
+      "class A {",
+      "  private b = 1;",
+      "}",
+    ].join("\n"),
+  };
+  const lcov = parseLcov(["SF:src/k.ts", "DA:1,1", "end_of_record"].join("\n"));
+  const result = changedLineCoverage({ changedLines: { "src/k.ts": [2, 3, 6] }, lcov, sources });
+  assert.equal(result.total, 0);
+});
+
 test("a patch with no executable source lines has no coverage verdict", () => {
   const result = changedLineCoverage({ changedLines: { "doc/a.md": [1] }, lcov: {}, sources: {} });
   assert.equal(coverageStatus(result), "n/a");

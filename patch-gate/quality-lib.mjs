@@ -184,6 +184,28 @@ export function typeOnlyLines(text) {
 // cannot run.
 export const isNodeTestFile = (text) => /from\s+["']node:test["']|require\(\s*["']node:test["']\s*\)/.test(text);
 
+// A line that ends a statement or opens a block. An object or array literal
+// opened inside an expression (after "(", "=", ",", "[", ":" or "return")
+// does not end it.
+const endsStatement = (line) => {
+  const trimmed = line.replace(/\/\/.*$/, "").trimEnd();
+  if (/[;}]$/.test(trimmed)) return true;
+  return /\{$/.test(trimmed) && !/(?:[(=,[:]|\breturn)\s*\{$/.test(trimmed);
+};
+
+// v8 coverage (vitest 5) marks only the first line of a statement. A changed
+// line inside a statement that spans several lines (a condition split over
+// lines, a template string, an argument list) takes the hits of the line where
+// that statement starts: the nearest line above with a hit count, when no line
+// between them ends a statement. Otherwise the line has no hit count of its own.
+function statementHits(hits, text, n) {
+  for (let start = n - 1; start >= 1; start -= 1) {
+    if (start < n - 1 && endsStatement(text[start - 1] ?? "")) return undefined;
+    if (hits.has(start)) return endsStatement(text[start - 1] ?? "") ? undefined : hits.get(start);
+  }
+  return undefined;
+}
+
 // changedLines: { file: [line] } of the patch; sources: { file: text } of the
 // tree, for files missing from lcov. Only source files count.
 export function changedLineCoverage({ changedLines, lcov, sources }) {
@@ -206,10 +228,13 @@ export function changedLineCoverage({ changedLines, lcov, sources }) {
       }
       continue;
     }
+    const text = (sources[file] ?? "").split("\n");
+    const types = /\.[cm]?tsx?$/.test(file) ? typeOnlyLines(sources[file] ?? "") : new Set();
     for (const n of numbers) {
-      if (!hits.has(n)) continue;
+      const count = hits.has(n) ? hits.get(n) : types.has(n) || !isCodeLine(text[n - 1]) ? undefined : statementHits(hits, text, n);
+      if (count === undefined) continue;
       total += 1;
-      if (hits.get(n) > 0) covered += 1;
+      if (count > 0) covered += 1;
       else (uncovered[file] ??= []).push(n);
     }
   }
