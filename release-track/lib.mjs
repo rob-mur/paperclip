@@ -189,24 +189,46 @@ function withWorktree(git, ref, fn) {
 
 const conflicted = (wt) => lines(wt("diff", "--name-only", "--diff-filter=U"));
 
+// One commit with a patch and the fixups that follow it in `list` folded in,
+// on the patch's own parent, so it picks as the patch will look after the
+// rebase. A fixup that moves the patch off lines upstream changed then clears
+// the conflict. Returns null when the fixups do not apply on the patch alone.
+function foldFixups(git, commit, fixups) {
+  return withWorktree(git, commit.sha, (fold) => {
+    for (const fixup of fixups) {
+      if (!fold.try("cherry-pick", "--no-commit", "--allow-empty", fixup.sha).ok) return null;
+    }
+    const tree = fold("write-tree");
+    return git("commit-tree", tree, "-p", `${commit.sha}^`, "-m", `folded ${commit.subject}`);
+  });
+}
+
 // Cherry-picks `list` onto `onto` in a scratch worktree. A conflict only in
 // PATCHES.md takes the picked side: the ledger commit at the end rewrites it.
-// Returns { ok, sha } or { ok: false, conflict: { index, sha, subject, files } }.
+// A patch and the fixups right after it pick as one folded commit.
+// Returns { ok, sha } or { ok: false, conflict: { index, sha, subject, files } };
+// `index` is the patch's last fixup, so a slice up to it keeps the fixups.
 export function replay({ git, onto, list, ledger }) {
   return withWorktree(git, onto, (wt) => {
     const committed = new Set();
-    for (const [index, commit] of list.entries()) {
-      const picked = wt.try("cherry-pick", "--no-commit", "--allow-empty", commit.sha);
+    for (let index = 0; index < list.length; index += 1) {
+      const commit = list[index];
+      let fixups = [];
+      while (!commit.fixupOf && list[index + 1 + fixups.length]?.fixupOf === commit.subject) fixups.push(list[index + 1 + fixups.length]);
+      const folded = fixups.length ? foldFixups(git, commit, fixups) : null;
+      if (!folded) fixups = [];
+      const picked = wt.try("cherry-pick", "--no-commit", "--allow-empty", folded ?? commit.sha);
       if (!picked.ok) {
         const files = conflicted(wt);
         if (files.length === 0 || files.some((file) => file !== LEDGER)) {
           wt.try("cherry-pick", "--abort");
           wt.try("reset", "-q", "--hard");
-          return { ok: false, conflict: { index, sha: commit.sha, subject: commit.subject, files: files.length ? files : ["(no file named) " + picked.out.slice(0, 300)] } };
+          return { ok: false, conflict: { index: index + fixups.length, sha: commit.sha, subject: commit.subject, files: files.length ? files : ["(no file named) " + picked.out.slice(0, 300)] } };
         }
         wt("checkout", "--theirs", "--", LEDGER);
         wt("add", "--", LEDGER);
       }
+      index += fixups.length;
       if (wt.try("diff", "--cached", "--quiet").ok) {
         // Upstream already has this change.
         wt.try("cherry-pick", "--quit");

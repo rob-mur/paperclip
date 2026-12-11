@@ -155,6 +155,35 @@ test("a conflict names the patch, and the bisect names the upstream commit that 
   assert.equal(culprit.subject, "upstream 2 rewrites a");
 });
 
+test("a fixup that moves a patch off upstream's lines clears the conflict, and the bisect sees the fixup", () => {
+  const { git, commit } = repo();
+  commit("base", { "a.txt": "1\n2\n3\n4\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  commit("upstream edits line 1", { "a.txt": "1 upstream\n2\n3\n4\n" });
+  git("tag", "v1.1.0");
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  commit("patch", { "a.txt": "1\nours\n2\n3\n4\n" });
+  commit("clean patch", { "c.txt": "c\n" });
+  commit("fixup! patch", { "a.txt": "1\n2\n3\nours\n4\n" });
+
+  const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
+  const result = replay({ git, onto: "v1.1.0", list });
+  assert.equal(result.ok, true);
+  const subjects = git("log", "--format=%s", `v1.1.0..${result.sha}`).split("\n").reverse();
+  assert.deepEqual(subjects, ["patch", "clean patch"]);
+  assert.equal(git.raw("show", `${result.sha}:a.txt`), "1 upstream\n2\n3\nours\n4\n");
+
+  // A patch whose fixup does not clear the conflict is still named, and its
+  // index covers the fixup so the caller drops both and the bisect sees both.
+  commit("fixup! patch", { "a.txt": "1 ours\n2\n3\nours\n4\n" });
+  const broken = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
+  const failed = replay({ git, onto: "v1.1.0", list: broken });
+  assert.equal(failed.ok, false);
+  assert.equal(failed.conflict.subject, "patch");
+  assert.equal(broken[failed.conflict.index].fixupOf, "patch");
+});
+
 test("a change upstream already has replays to nothing and is skipped", () => {
   const { git, commit } = repo();
   commit("base", { "a.txt": "one\n" });
