@@ -1,7 +1,7 @@
-import type { ExecutionAgentQueue } from "@paperclipai/shared";
+import type { ExecutionAgentQueue, ExecutionWakeHold } from "@paperclipai/shared";
 import { Hourglass } from "lucide-react";
 import { Link } from "@/lib/router";
-import { agentQueueConfigureHref, agentQueueWaitParts } from "@/lib/agent-queue-wait";
+import { agentQueueConfigureHref, agentQueueWaitParts, wakeHoldWaitParts } from "@/lib/agent-queue-wait";
 import { cn } from "@/lib/utils";
 
 /**
@@ -50,9 +50,33 @@ export function AgentQueueWait({
   );
 }
 
+/**
+ * A run held by the wake hold: "Comment hold · until 19:53". Later comments
+ * or background wakes for the task join this run until then.
+ */
+export function WakeHoldWait({ hold, className }: { hold: ExecutionWakeHold; className?: string }) {
+  const [kind, until] = wakeHoldWaitParts(hold);
+  return (
+    <span
+      className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground", className)}
+      data-testid="wake-hold-wait"
+      title="New comments or wakes for this task join this run until the hold ends."
+      aria-live="polite"
+      aria-atomic="true"
+    >
+      <span className="flex size-5 shrink-0 items-center justify-center">
+        <Hourglass className="size-3.5" aria-hidden="true" />
+      </span>
+      <span className="font-medium text-foreground/80">{kind}</span>
+      <span aria-hidden="true">·</span>
+      <span>{until}</span>
+    </span>
+  );
+}
+
 /** List-row form: one muted word, the full sentence on hover. */
-export function AgentQueueWaitChip({ queue }: { queue: ExecutionAgentQueue | null }) {
-  const title = queue ? agentQueueWaitParts(queue).join(" · ") : "Waiting to start";
+export function AgentQueueWaitChip({ queue, hold = null }: { queue: ExecutionAgentQueue | null; hold?: ExecutionWakeHold | null }) {
+  const title = hold ? wakeHoldWaitParts(hold).join(" ") : queue ? agentQueueWaitParts(queue).join(" · ") : "Waiting to start";
   return (
     <span
       className="inline-flex shrink-0 items-center gap-1 text-xs text-muted-foreground"
@@ -61,7 +85,7 @@ export function AgentQueueWaitChip({ queue }: { queue: ExecutionAgentQueue | nul
       data-testid="agent-queue-wait-chip"
     >
       <Hourglass className="size-3" aria-hidden="true" />
-      Waiting
+      {hold ? "Held" : "Waiting"}
     </span>
   );
 }

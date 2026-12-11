@@ -215,7 +215,15 @@ describe("issueWaitingOf", () => {
       waiting({ id: "line", issueId: "a", execution: { cause: "agent_at_capacity", agentQueue: queue } as LiveRunForIssue["execution"] }),
     ]);
     expect(ids.has("a")).toBe(true);
-    expect(issueWaitingOf(ids, "a")).toEqual({ queue });
+    expect(issueWaitingOf(ids, "a")).toEqual({ queue, hold: null });
+  });
+
+  it("marks a task whose run waits for the wake hold with the hold", () => {
+    const hold = { kind: "comment" as const, until: "2026-12-12T18:53:39.000Z" };
+    const ids = collectLiveIssueIds([
+      waiting({ id: "held", issueId: "a", execution: { cause: "wake_hold", wakeHold: hold } as LiveRunForIssue["execution"] }),
+    ]);
+    expect(issueWaitingOf(ids, "a")).toEqual({ queue: null, hold });
   });
 
   it("keeps a task with a started run live", () => {

@@ -52,6 +52,8 @@ export const executionRunColumns = {
   contextSnapshot: sql<Record<string, unknown>>`jsonb_build_object(
     'issueId', ${heartbeatRuns.contextSnapshot}->'issueId',
     'wakeReason', ${heartbeatRuns.contextSnapshot}->'wakeReason',
+    'wakeHoldUntil', ${heartbeatRuns.contextSnapshot}->'wakeHoldUntil',
+    'wakeHoldKind', ${heartbeatRuns.contextSnapshot}->'wakeHoldKind',
     'failureRetriesBeforeAiConnectionWait', ${heartbeatRuns.contextSnapshot}->'failureRetriesBeforeAiConnectionWait',
     'failureRetriesBeforeWorkspaceWait', ${heartbeatRuns.contextSnapshot}->'failureRetriesBeforeWorkspaceWait',
     'executionRetryAccounting', ${heartbeatRuns.contextSnapshot}->'executionRetryAccounting')`,
@@ -170,6 +172,8 @@ export function singlePassLiveRunContextSnapshotSql(options: {
       'wakeCommentId', c."wakeCommentId",
       'issueId', c."issueId",
       'wakeReason', c."wakeReason",
+      'wakeHoldUntil', c."wakeHoldUntil",
+      'wakeHoldKind', c."wakeHoldKind",
       'failureRetriesBeforeAiConnectionWait', c."failureRetriesBeforeAiConnectionWait",
       'failureRetriesBeforeWorkspaceWait', c."failureRetriesBeforeWorkspaceWait",
       'executionRetryAccounting', c."executionRetryAccounting"
@@ -183,6 +187,8 @@ export function singlePassLiveRunContextSnapshotSql(options: {
       "wakeCommentId" text,
       "issueId" jsonb,
       "wakeReason" jsonb,
+      "wakeHoldUntil" jsonb,
+      "wakeHoldKind" jsonb,
       "failureRetriesBeforeAiConnectionWait" jsonb,
       "failureRetriesBeforeWorkspaceWait" jsonb,
       "executionRetryAccounting" jsonb
@@ -234,6 +240,8 @@ export function buildPreloadedExecutionProjectionRun(
     contextSnapshot: {
       issueId: ctx.issueId ?? null,
       wakeReason: ctx.wakeReason ?? null,
+      wakeHoldUntil: ctx.wakeHoldUntil ?? null,
+      wakeHoldKind: ctx.wakeHoldKind ?? null,
       failureRetriesBeforeAiConnectionWait: ctx.failureRetriesBeforeAiConnectionWait ?? null,
       failureRetriesBeforeWorkspaceWait: ctx.failureRetriesBeforeWorkspaceWait ?? null,
       executionRetryAccounting: ctx.executionRetryAccounting ?? null,

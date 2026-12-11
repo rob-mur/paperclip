@@ -2316,6 +2316,10 @@ export function recoveryService(
           });
           return null;
         }
+        // A person stopped this run on purpose: never retry it automatically.
+        // An in_review sweep may name it without the caller's operator check
+        // (MAC-1074); a new wake such as a comment still starts a fresh run.
+        if (isOperatorCancelledRun(predecessor, input.agentId)) return null;
         if (deps.scheduleRecoveryRetry) {
           const scheduling: StrandedRecoveryOutcome = {};
           const retry = await deps.scheduleRecoveryRetry(predecessor.id, scheduling);
