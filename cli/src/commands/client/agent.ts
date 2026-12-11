@@ -147,6 +147,7 @@ async function installSkillsForTarget(
   summary.removed = await removeMaintainerOnlySkillSymlinks(
     targetSkillsDir,
     entries.filter((entry) => entry.isDirectory()).map((entry) => entry.name),
+    sourceSkillsDir,
   );
   for (const entry of entries) {
     if (!entry.isDirectory()) continue;
