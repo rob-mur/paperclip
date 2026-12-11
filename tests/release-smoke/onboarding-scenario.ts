@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { expect, type Page } from "@playwright/test";
 
 const AGENT_ROLE = "general";
@@ -10,16 +11,13 @@ async function getJson<T>(page: Page, url: string): Promise<T> {
 }
 const ONBOARDING_DRAFT_STORAGE_KEY = "paperclip-onboarding-state";
 
-async function openOnboarding(page: Page) {
-  // A wizard that is still mounted (for example the Dashboard's auto-open for
-  // an agentless company) writes its draft back on its next state change, and
-  // /onboarding then resumes that draft. Clear the draft on /onboarding when
-  // the page unloads, so no wizard can run after it, and reload.
+export async function openOnboarding(page: Page) {
+  await page.addInitScript(({ draftKey, resetKey }) => {
+    if (window.sessionStorage.getItem(resetKey)) return;
+    window.localStorage.removeItem(draftKey);
+    window.sessionStorage.setItem(resetKey, "done");
+  }, { draftKey: ONBOARDING_DRAFT_STORAGE_KEY, resetKey: `paperclip-release-smoke-onboarding-reset:${randomUUID()}` });
   await page.goto("/onboarding");
-  await page.evaluate((key) => {
-    window.addEventListener("pagehide", () => window.localStorage.removeItem(key));
-  }, ONBOARDING_DRAFT_STORAGE_KEY);
-  await page.reload();
 
   const orgNameField = page.locator("#onboarding-company-name");
   await expect(orgNameField).toBeVisible({ timeout: 20_000 });
