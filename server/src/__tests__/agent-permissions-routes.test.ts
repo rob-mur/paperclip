@@ -2882,7 +2882,8 @@ describe("agent permission routes", () => {
       const app = await createApp({ type: "board", userId: "board-user", source: "session", isInstanceAdmin: false, companyIds: [companyId] });
       const res = await requestApp(app, (baseUrl) => request(baseUrl).post(`/api/heartbeat-runs/${targetRunId}/cancel`).send({}));
       expect(res.status).toBe(200);
-      expect(mockHeartbeatService.cancelRun).toHaveBeenCalledWith(targetRunId, "Cancelled by a board operator", expect.objectContaining({
+      // Upstream's board message: "board operator" up to v2026.1207.0, "user" after f4eda80565.
+      expect(mockHeartbeatService.cancelRun).toHaveBeenCalledWith(targetRunId, expect.stringMatching(/^Cancelled by a (board operator|user)$/), expect.objectContaining({
         resultJson: { cancelledByActorType: "user", cancelledByUserId: "board-user" },
       }));
       expect(mockAccessService.decide).not.toHaveBeenCalledWith(expect.objectContaining({ action: "tasks:manage_active_checkouts" }));
