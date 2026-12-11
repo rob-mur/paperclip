@@ -142,7 +142,10 @@ of each run.
    pushes the result to `release-track/candidate`. Merges flatten into one
    line, each `fixup!` commit folds into its patch, a commit that upstream
    already has drops out, and commits that change only `PATCHES.md` give way
-   to one ledger commit at the end. On a conflict, it bisects the upstream
+   to one ledger commit at the end. The fold happens on the old base first,
+   so a patch meets the tag only as its final change. That is how a `fixup!`
+   fixes a patch that upstream broke: for example, it moves the patch's
+   lines away from an upstream edit. On a conflict, it bisects the upstream
    first-parent range to find the upstream commit that broke the patch.
 4. **Gate.** It calls the patch gate on the candidate, with the tag as base.
 5. **Ship.** If the rebase is clean and the gate passes, it moves the stack to

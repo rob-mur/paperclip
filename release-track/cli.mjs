@@ -25,6 +25,7 @@ import {
   compareTags,
   dropFromLedger,
   findBreakingUpstream,
+  foldFixups,
   makeGit,
   newestStableTag,
   nextRobTag,
@@ -97,9 +98,10 @@ function prepare() {
     .filter((entry) => !dropRows.includes(entry.row))
     .flatMap((entry) => entry.subjects.filter((subject) => !subjects.has(subject)).map((subject) => ({ row: entry.row, subject })));
 
-  const result = replay({ git, onto: tag, list, ledger: dropFromLedger(ledgerText, dropRows) });
+  const folded = foldFixups({ git, oldBase, list });
+  const result = replay({ git, onto: tag, list: folded, ledger: dropFromLedger(ledgerText, dropRows) });
   let culprit = null;
-  if (!result.ok) culprit = findBreakingUpstream({ git, oldBase, tag, list, index: result.conflict.index });
+  if (!result.ok) culprit = findBreakingUpstream({ git, oldBase, tag, list: folded, index: result.conflict.index });
 
   const prepared = {
     schema: "release-track.prepare@1",

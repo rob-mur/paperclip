@@ -202,7 +202,7 @@ export function replay({ git, onto, list, ledger }) {
         if (files.length === 0 || files.some((file) => file !== LEDGER)) {
           wt.try("cherry-pick", "--abort");
           wt.try("reset", "-q", "--hard");
-          return { ok: false, conflict: { index, sha: commit.sha, subject: commit.subject, files: files.length ? files : ["(no file named) " + picked.out.slice(0, 300)] } };
+          return { ok: false, conflict: { index, sha: commit.source ?? commit.sha, subject: commit.subject, files: files.length ? files : ["(no file named) " + picked.out.slice(0, 300)] } };
         }
         wt("checkout", "--theirs", "--", LEDGER);
         wt("add", "--", LEDGER);
@@ -228,6 +228,24 @@ export function replay({ git, onto, list, ledger }) {
       }
     }
     return { ok: true, sha: wt("rev-parse", "HEAD") };
+  });
+}
+
+// Folds each fixup! commit into its patch before the patch meets the new base.
+// The replay picks one commit at a time, so without this a fixup that moves a
+// patch away from an upstream edit never gets the chance: the patch is picked
+// first and conflicts. Replaying the list onto the old base always applies,
+// and leaves one commit per patch. Each folded commit keeps the stack commit
+// of its patch as `source`, which a conflict report names. If the list does
+// not replay on the old base, it comes back as it was.
+export function foldFixups({ git, oldBase, list }) {
+  if (!list.some((commit) => commit.fixupOf)) return list;
+  const folded = replay({ git, onto: oldBase, list });
+  if (!folded.ok) return list;
+  const sources = new Map(list.filter((commit) => !commit.fixupOf).map((commit) => [commit.subject, commit.sha]));
+  return lines(git("rev-list", "--reverse", `${oldBase}..${folded.sha}`)).map((sha) => {
+    const subject = git("log", "-1", "--format=%s", sha);
+    return { sha, subject, source: sources.get(subject) ?? sha };
   });
 }
 

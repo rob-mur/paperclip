@@ -6,6 +6,7 @@ import { test } from "node:test";
 import {
   dropFromLedger,
   findBreakingUpstream,
+  foldFixups,
   makeGit,
   newestStableTag,
   nextRobTag,
@@ -153,6 +154,48 @@ test("a conflict names the patch, and the bisect names the upstream commit that 
   const culprit = findBreakingUpstream({ git, oldBase: "v1.0.0", tag: "v1.1.0", list, index: result.conflict.index });
   assert.equal(culprit.sha, breaking);
   assert.equal(culprit.subject, "upstream 2 rewrites a");
+});
+
+test("a fixup that moves a patch away from an upstream edit lets the patch replay", () => {
+  const { git, commit } = repo();
+  commit("base", { "list.txt": "a\nb\nc\nd\ne\nf\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  commit("upstream adds after b", { "list.txt": "a\nb\nupstream\nc\nd\ne\nf\n" });
+  git("tag", "v1.1.0");
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  const patch = commit("patch adds after b", { "list.txt": "a\nb\nours\nc\nd\ne\nf\n" });
+  commit("other patch", { "other.txt": "x\n" });
+  commit("fixup! patch adds after b", { "list.txt": "a\nb\nc\nd\ne\nours\nf\n" });
+
+  const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
+  assert.equal(replay({ git, onto: "v1.1.0", list }).ok, false);
+
+  const folded = foldFixups({ git, oldBase: "v1.0.0", list });
+  assert.deepEqual(folded.map((c) => c.subject), ["patch adds after b", "other patch"]);
+  assert.equal(folded[0].source, patch);
+  const result = replay({ git, onto: "v1.1.0", list: folded });
+  assert.equal(result.ok, true);
+  assert.equal(git("show", `${result.sha}:list.txt`), "a\nb\nupstream\nc\nd\ne\nours\nf");
+  assert.deepEqual(git("log", "--format=%s", `v1.1.0..${result.sha}`).split("\n").reverse(), ["patch adds after b", "other patch"]);
+});
+
+test("a folded patch that still conflicts is reported by its own commit", () => {
+  const { git, commit } = repo();
+  commit("base", { "a.txt": "one\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  commit("upstream rewrites a", { "a.txt": "upstream\n" });
+  git("tag", "v1.1.0");
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  const patch = commit("patch on a", { "a.txt": "ours\n" });
+  commit("fixup! patch on a", { "a.txt": "ours, fixed\n" });
+
+  const folded = foldFixups({ git, oldBase: "v1.0.0", list: replayList({ git, oldBase: "v1.0.0", stack: "stack" }) });
+  const result = replay({ git, onto: "v1.1.0", list: folded });
+  assert.equal(result.ok, false);
+  assert.equal(result.conflict.sha, patch);
+  assert.equal(result.conflict.subject, "patch on a");
 });
 
 test("a change upstream already has replays to nothing and is skipped", () => {

@@ -20,7 +20,7 @@
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { LEDGER, makeGit, newestStableTag, parseLedger, replayList } from "./lib.mjs";
+import { foldFixups, LEDGER, makeGit, newestStableTag, parseLedger, replayList } from "./lib.mjs";
 import { mainTagMessage, mainVersion, mainWarnings, nextMainTag, readMainTagMessage, replayEach } from "./main.mjs";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -86,7 +86,7 @@ function prepare() {
   const subjects = new Set(list.map((commit) => commit.subject));
   const unmatched = entries.flatMap((entry) => entry.subjects.filter((subject) => !subjects.has(subject)).map((subject) => ({ row: entry.row, subject })));
 
-  const result = replayEach({ git, oldBase, onto: upstream, list, entries, ledger: ledgerText });
+  const result = replayEach({ git, oldBase, onto: upstream, list: foldFixups({ git, oldBase, list }), entries, ledger: ledgerText });
   const prepared = {
     schema: "main-track.prepare@1",
     stack: values.name || stack,
