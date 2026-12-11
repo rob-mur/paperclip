@@ -247,7 +247,9 @@ async function isCancelledUnclaimedWorkspaceWaitRetry(db: Db, run: Run): Promise
     ...[heartbeatRuns.processPid, heartbeatRuns.processGroupId, heartbeatRuns.processStartedAt,
       heartbeatRuns.nativeIssueId, heartbeatRuns.nativeSessionId, heartbeatRuns.sessionIdAfter].map(column => isNull(column)),
     noProviderOutputPredicate(),
-    sql`${heartbeatRuns.runnerProfileJson} #>> '{adapterDispatch,adapterType}' = 'paperclip_runner'`,
+    // A workspace wait ends before any adapter is invoked, so the parent may have
+    // been dispatched to any adapter. The checks around this one prove no work began.
+    sql`coalesce(${heartbeatRuns.runnerProfileJson} #>> '{adapterDispatch,adapterType}', '') <> ''`,
     sql`(${heartbeatRuns.runnerProfileJson} - 'adapterDispatch' - 'chatControlRecoveryAdmission' - 'aiConnectionNonAssigneeCommentWake') = '{}'::jsonb`,
     sql`${heartbeatRuns.resultJson}->'executionRecovery'->>'kind' = 'workspace_wait'`,
     sql`${heartbeatRuns.resultJson}->'executionRecovery'->'providerWorkStarted' = 'false'::jsonb`,
