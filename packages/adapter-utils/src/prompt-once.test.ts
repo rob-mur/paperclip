@@ -121,6 +121,17 @@ describe("wake prompt shows each body once", () => {
     expect(wakePrompt).not.toContain("completedWorkInHandoff");
   });
 
+  it("renders a continuation that has no messages array", () => {
+    // Native-runtime wakes can carry only resumeDelta.messages.
+    const ctx = context();
+    const { messages: _messages, ...continuation } = ctx.paperclipWake.executionContinuation;
+    const wake = { ...ctx.paperclipWake, comments: [], commentIds: [], latestCommentId: null,
+      executionContinuation: { ...continuation, resumeDelta: { baseRunId: "run-1", messages: [] } } };
+    const prompt = freshPrompt({ ...ctx, paperclipWake: wake });
+    expect(prompt).toContain('"completedWorkInHandoff":"doc-1"');
+    expect(prompt).not.toContain('"messages"');
+  });
+
   it("keeps a body in the wake JSON when the handoff shows it truncated", () => {
     const ctx = context();
     ctx.paperclipFreshSessionHandoffMarkdown = ctx.paperclipFreshSessionHandoffMarkdown

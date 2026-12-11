@@ -125,21 +125,22 @@ function canonical(value: unknown): string {
  * already shows with `resultInHumanResponses: true`.
  */
 export function referToShownBodies<
-  Context extends { messages: Array<Record<string, unknown>>; humanResponses?: unknown },
+  Context extends { messages?: Array<Record<string, unknown>>; humanResponses?: unknown },
   Evidence extends { completedWork?: unknown; interactionOutcomes?: unknown },
 >(
   requestContext: Context,
   evidence: Evidence,
   handoffBodies: ReadonlyMap<string, { body: string; truncated: boolean }>,
 ): { requestContext: Context; evidence: Record<string, unknown> } {
-  const messages = requestContext.messages.map((message) => {
+  // Native-runtime wakes can carry a continuation without a messages array.
+  const messages = Array.isArray(requestContext.messages) ? requestContext.messages.map((message) => {
     const id = typeof message.id === "string" ? message.id : null;
     const body = typeof message.body === "string" ? message.body.trim() : "";
     const shown = id ? handoffBodies.get(id) : undefined;
     if (!shown || shown.truncated || !body || shown.body !== body) return message;
     const { body: _body, ...rest } = message;
     return { ...rest, bodyInHandoff: true };
-  });
+  }) : undefined;
 
   const { completedWork, interactionOutcomes, ...restEvidence } = evidence;
   const nextEvidence: Record<string, unknown> = { interactionOutcomes, ...restEvidence };
@@ -165,5 +166,5 @@ export function referToShownBodies<
       return { ...rest, resultInHumanResponses: true };
     });
   }
-  return { requestContext: { ...requestContext, messages }, evidence: nextEvidence };
+  return { requestContext: messages ? { ...requestContext, messages } : requestContext, evidence: nextEvidence };
 }
