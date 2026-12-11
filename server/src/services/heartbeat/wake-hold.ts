@@ -1,0 +1,78 @@
+import { DEFAULT_WAKE_HOLD_MINUTES, type InstanceGeneralSettings } from "@paperclipai/shared";
+import { PERSON_WAKE_REASONS } from "./queued-run-dispatch-order.js";
+
+/**
+ * Wake hold: a comment or background wake for a task with no queued or running
+ * run waits a few minutes before its run starts, so later wakes for the same
+ * agent and task join that one run instead of starting their own.
+ *
+ * The hold end is saved on the queued run's context as `wakeHoldUntil`
+ * (ISO time). Dispatch skips the run until then; queued-run liveness counts
+ * from the hold end, not from when the run was queued.
+ */
+export const WAKE_HOLD_CONTEXT_KEY = "wakeHoldUntil";
+
+export type WakeHoldKind = "comment" | "background";
+
+export type WakeHoldSettings = Pick<InstanceGeneralSettings, "holdBackgroundWakes" | "holdCommentWakes" | "wakeHoldMinutes">;
+
+const COMMENT_WAKE_REASONS: ReadonlySet<string> = new Set([
+  "issue_commented",
+  "issue_reopened_via_comment",
+  "issue_comment_mentioned",
+]);
+
+// A person chose these, so they start at once.
+const NEVER_HELD_WAKE_REASONS: ReadonlySet<string> = new Set([
+  "issue_assigned",
+  "approval_approved",
+  "approval_rejected",
+  "approval_cancelled",
+  "approval_pending",
+  "execution_approval_requested",
+  ...PERSON_WAKE_REASONS,
+]);
+
+export type WakeHoldFacts = {
+  source: string;
+  triggerDetail: string | null;
+  reason: string | null;
+  issueId: string | null;
+  manualUserWake?: boolean;
+  /** Saved receipts and promoted waits already waited, or carry a person's direct request. */
+  hasExactReceipt?: boolean;
+};
+
+/** `PAPERCLIP_WAKE_HOLD=off` starts every wake at once, whatever the instance settings say. */
+export function wakeHoldOffByEnv(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PAPERCLIP_WAKE_HOLD?.trim().toLowerCase() === "off";
+}
+
+/** Which hold a wake is subject to, or null when it must start at once. */
+export function classifyWakeHold(wake: WakeHoldFacts): WakeHoldKind | null {
+  if (!wake.issueId || wake.manualUserWake || wake.hasExactReceipt) return null;
+  if (wake.source !== "automation" || wake.triggerDetail === "manual") return null;
+  if (!wake.reason || NEVER_HELD_WAKE_REASONS.has(wake.reason)) return null;
+  return COMMENT_WAKE_REASONS.has(wake.reason) ? "comment" : "background";
+}
+
+/** When a new run for this wake may start, or null when it is not held. */
+export function wakeHoldUntil(kind: WakeHoldKind | null, settings: WakeHoldSettings, now = Date.now()): Date | null {
+  if (!kind) return null;
+  if (kind === "comment" ? !settings.holdCommentWakes : !settings.holdBackgroundWakes) return null;
+  const minutes = settings.wakeHoldMinutes ?? DEFAULT_WAKE_HOLD_MINUTES;
+  return minutes > 0 ? new Date(now + minutes * 60_000) : null;
+}
+
+export function readWakeHoldUntil(context: unknown): number | null {
+  if (!context || typeof context !== "object") return null;
+  const raw = (context as Record<string, unknown>)[WAKE_HOLD_CONTEXT_KEY];
+  if (typeof raw !== "string") return null;
+  const at = Date.parse(raw);
+  return Number.isNaN(at) ? null : at;
+}
+
+export function isWakeHeld(context: unknown, now = Date.now()): boolean {
+  const until = readWakeHoldUntil(context);
+  return until !== null && until > now;
+}
