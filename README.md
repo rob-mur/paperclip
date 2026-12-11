@@ -106,6 +106,50 @@ the verdict is `incomplete`. The gate does not pass.
 - The report also has `phase`, `confirmed`, the `toConfirm` and `toBisect`
   lanes, and for the whole stack the `flaky` list with each rerun's result.
 
+## Quality gates
+
+The quality gates judge each patch on its own: the lines it changes, against
+the tree before it (base + patches 1..k-1 for patch k). They are reported in
+their own job, `Quality report`, and artifact `patch-quality-report`. A
+quality finding does not change the regression verdict above.
+
+| Gate | Pass when | Where |
+| --- | --- | --- |
+| Tests | The patch adds or changes a test file, or a commit has `No-test-reason:` | `plan` job |
+| Coverage | At least 80% of the changed executable lines run in the patch's tests (see below). A changed file that no test loads counts as uncovered | `quality` job |
+| Mutation | Stryker, on the changed lines only: at least 80% of the mutants that a test runs are killed. Survivors and uncovered mutants are listed | `quality` job |
+| Semgrep | `semgrep scan --config p/default --baseline-commit <tree before>` finds nothing new | `quality` job |
+| Size | At most 300 changed lines and 10 upstream files (`PATCHES.md` and new files do not count). Above that, a `Size-reason:` trailer turns the fail into a warning | `plan` job |
+| Trailers | The patch has `Upstream:` (or `Backport-of:`) and `Remove when:`. A `fixup!` commit uses the trailers of the patch it fixes | `plan` job |
+| Upstream rules | No internal ticket ids (`MAC-123`) in commit messages, no added code comments, and no code file that goes from under 1,000 lines to over 1,000. These are upstream's PR rules (`CONTRIBUTING.md`). Upstream has no DCO and no commit message format | `plan` job |
+
+A step that changes only `PATCHES.md` is not a patch: its trailer, test and
+rule gates are `n/a`.
+
+The patch's tests are the test files it adds or changes, and the tests named
+after a changed source file (`foo.ts` -> `foo.test.ts`, `foo.ssh.test.ts`), in
+the vitest project that holds each file. For each project the `quality` job
+writes `vitest.patch-gate.config.mts`, which keeps that project's own config
+but runs only those tests. Coverage and Stryker both use it, one run per
+project, and the results are merged. `vitest related` is not used: from the
+root workspace it runs every suite that imports a changed file, which for a
+shared module is most of the repo and does not finish in time.
+
+Test files written for `node:test` cannot run under vitest. They form one
+more group, run with `node --test --experimental-test-coverage` for coverage
+and with Stryker's command runner for mutation. The command runner runs the
+whole group for each mutant and cannot mark a mutant as not covered.
+
+A changed source file that no test loads has no lcov record. Its changed lines
+count as uncovered, except blank lines, comments, closing brackets and
+TypeScript type declarations (interfaces, type aliases, `import type`), which
+emit no code.
+
+Stryker stops when one of these tests already fails before mutation. The
+`quality` job deletes, in its throwaway checkout, the test files that failed in
+the coverage run, then runs Stryker. The result lists them as
+`excludedFailingTests`.
+
 ## Base cache
 
 Base results are cached once for each tag. The cache key is

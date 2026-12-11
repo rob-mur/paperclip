@@ -32,8 +32,10 @@ on:
 permissions:
   contents: read
 
+# One run per stack and gate branch: a push to ci/patch-gate must not cancel a
+# run started from a pull request branch, and the other way round.
 concurrency:
-  group: patch-gate-${{ inputs.stack || 'rob/patches' }}
+  group: patch-gate-${{ inputs.stack || 'rob/patches' }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -49,6 +51,7 @@ jobs:
       cache_key: ${{ steps.plan.outputs.cache_key }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
       base_cached: ${{ steps.base_cache.outputs.cache-hit == 'true' }}
+      quality_matrix: ${{ steps.quality.outputs.quality_matrix }}
     steps:
       - name: Check out the stack
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -66,7 +69,7 @@ jobs:
           persist-credentials: false
 
       - name: Test the gate itself
-        run: node --test gate/patch-gate/patch-gate.test.mjs
+        run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs
 
       - name: Plan the trees
         id: plan
@@ -87,11 +90,18 @@ jobs:
         id: matrix
         run: node gate/patch-gate/plan.mjs matrix --plan plan.json --base-cached "${{ steps.base_cache.outputs.cache-hit == 'true' }}"
 
+      - name: Quality gates without a build (size, trailers, tests, upstream rules)
+        id: quality
+        working-directory: stack
+        run: node ../gate/patch-gate/quality.mjs static --plan ../plan.json --out ../quality-static.json
+
       - name: Upload the plan
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: patch-gate-plan
-          path: plan.json
+          path: |
+            plan.json
+            quality-static.json
           retention-days: 14
 
   lanes:
@@ -102,6 +112,52 @@ jobs:
       matrix: ${{ needs.plan.outputs.matrix }}
       base_sha: ${{ needs.plan.outputs.base_sha }}
       gate_sha: ${{ github.sha }}
+
+  quality:
+    name: Quality
+    needs: plan
+    uses: ./.github/workflows/patch-gate-quality.yml
+    with:
+      matrix: ${{ needs.plan.outputs.quality_matrix }}
+      gate_sha: ${{ github.sha }}
+
+  # One row per patch with each quality gate's result. Reported apart from
+  # the regression verdict, so a quality finding never hides a regression.
+  quality_report:
+    name: Quality report
+    needs: [plan, quality]
+    if: ${{ always() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the plan
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: patch-gate-plan
+
+      - name: Download quality results
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          pattern: quality-*
+          path: quality
+
+      - name: Report
+        run: node patch-gate/quality.mjs report --static quality-static.json --results quality --out patch-quality-report.json
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: patch-quality-report
+          path: patch-quality-report.json
+          if-no-files-found: ignore
+          retention-days: 90
 
   # Compares the whole stack with base and picks the lanes to rerun. It also
   # caches the base results.
