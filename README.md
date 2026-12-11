@@ -174,3 +174,55 @@ gh workflow run release-track.yml --repo rob-mur/paperclip --ref ci/patch-gate \
 The workflow pushes with the deploy key in the secret
 `RELEASE_TRACK_DEPLOY_KEY`, because the `GITHUB_TOKEN` cannot push commits
 that change `.github/workflows`, and the stack has one.
+
+## Main track
+
+`.github/workflows/main-track.yml` does what the release track does, onto the
+tip of upstream's default branch (`master`) instead of a stable tag. It gives
+the owner a build of upstream's newest work with our patches, and it warns
+early when upstream work is about to break a patch, before that work reaches
+a stable tag. The code is in `release-track/main.mjs` and
+`release-track/main-cli.mjs`.
+
+1. **Find what changed.** It fetches upstream `master`. If the newest main tag
+   was built from the same upstream commit and the same `rob/patches`, the
+   run stops and stays green.
+2. **Rebase.** It replays `rob/patches` (from its stable base tag) onto the
+   upstream commit, the same way as the release track. It runs no removal
+   checks: patches come out only on the release track. A patch that conflicts
+   comes out of the replay and the replay goes on, so one run names every
+   broken patch. Each gets the upstream commit that broke it, from a bisect
+   over the upstream first-parent range. A patch that does not apply even on
+   its old base once an earlier broken patch is out is marked
+   `depends-on-broken-patch`, not blamed on upstream.
+3. **Gate.** If no patch conflicts, it pushes the candidate to
+   `main-track/candidate` and calls the patch gate with the upstream commit as
+   base.
+4. **Publish.** If the gate passes, it force-pushes the candidate to
+   `rob/patches-main` and pushes the annotated tag
+   `v<version>-main.<short upstream sha>-rob.<n>`, for example
+   `v2026.1211.0-main.1943c69-rob.1`. The version is that of the newest
+   upstream canary tag in the commit's history (the stable version upstream is
+   heading for), or the date when there is none. The tag's annotation records
+   the upstream commit and the stack it was built from.
+
+The server never takes this build by itself. To switch, point the
+`paperclip-src` input in `immich-config`'s `flake.nix` at the tag, run
+`nix flake update paperclip-src`, fix the pnpm hash if the build asks, and run
+`deploy-paperclip.sh`. Only the owner decides that.
+
+The run fails when nothing is published. The `main-track-report` artifact
+(`main-track.report@1`) has one entry in `warnings` for each broken patch:
+its ledger row, `cause` (`conflict`, `depends-on-broken-patch` or `gate`), the
+commit, and either `upstreamCommit` or, for a gate regression,
+`upstreamRange` (from the last published main build to this one). The
+Paperclip Maintainer's daily routine opens one early-warning task for each
+`conflict` or `gate` warning, unless a task for that patch is still open. A
+`depends-on-broken-patch` warning gets no task of its own: it goes away, or
+turns into a real conflict, once the patch it builds on is fixed.
+
+```sh
+gh workflow run main-track.yml --repo rob-mur/paperclip --ref ci/patch-gate
+gh workflow run main-track.yml --repo rob-mur/paperclip --ref ci/patch-gate \
+  -f always=true -f dry_run=true   # a dry run even if nothing changed
+```

@@ -1,0 +1,241 @@
+# Main track: replays rob/patches onto the tip of upstream's default branch
+# (master), runs the patch gate on the result and, when both pass, publishes
+# it as branch rob/patches-main and tag v<version>-main.<sha>-rob.<n>. The
+# server does not use this build. A patch that conflicts or regresses is an
+# early warning: the release track is not affected yet. See README.md,
+# "Main track".
+#
+# GitHub runs `schedule` triggers only on the default branch, which mirrors
+# upstream. So the Paperclip Maintainer's daily routine starts this workflow:
+#   gh workflow run main-track.yml --repo rob-mur/paperclip --ref ci/patch-gate
+name: Main track
+
+on:
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: Branch with the patch stack
+        default: rob/patches
+        required: true
+      upstream_ref:
+        description: Upstream branch to follow
+        default: master
+        required: true
+      always:
+        description: Run even when the newest main tag already has this upstream commit and stack
+        type: boolean
+        default: false
+      dry_run:
+        description: Do everything except push rob/patches-main and the tag
+        type: boolean
+        default: false
+  # A change to the main track itself runs a dry run. This also registers the
+  # workflow, so the routine can dispatch it.
+  push:
+    branches: [ci/patch-gate]
+    paths:
+      - release-track/main*.mjs
+      - .github/workflows/main-track.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: main-track
+  cancel-in-progress: false
+
+env:
+  STACK: ${{ inputs.stack || 'rob/patches' }}
+  UPSTREAM_REF: ${{ inputs.upstream_ref || 'master' }}
+  DRY_RUN: ${{ github.event_name == 'push' || inputs.dry_run }}
+  UPSTREAM: https://github.com/paperclipai/paperclip.git
+  CANDIDATE: main-track/candidate
+  PUBLISH_BRANCH: rob/patches-main
+
+jobs:
+  prepare:
+    name: Rebase onto upstream main
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    outputs:
+      proceed: ${{ steps.detect.outputs.proceed }}
+      upstream_sha: ${{ steps.detect.outputs.upstream_sha }}
+      version: ${{ steps.detect.outputs.version }}
+      stack_sha: ${{ steps.detect.outputs.stack_sha }}
+      last_good: ${{ steps.detect.outputs.last_good }}
+      rebase_ok: ${{ steps.prepare.outputs.rebase_ok }}
+      candidate_sha: ${{ steps.prepare.outputs.candidate_sha }}
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Test the tracks themselves
+        run: node --test gate/release-track/*.test.mjs
+
+      - name: Check out the stack
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ env.STACK }}
+          path: stack
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_TRACK_DEPLOY_KEY }}
+
+      - name: Fetch upstream
+        working-directory: stack
+        run: |
+          git fetch --quiet --no-tags "$UPSTREAM" \
+            "+refs/heads/$UPSTREAM_REF:refs/remotes/upstream/$UPSTREAM_REF" \
+            '+refs/tags/v*:refs/tags/v*' '+refs/tags/canary/*:refs/tags/canary/*'
+          git config user.name "paperclip-release-track"
+          git config user.email "paperclip-release-track@users.noreply.github.com"
+
+      - name: Find what changed
+        id: detect
+        working-directory: stack
+        env:
+          ALWAYS: ${{ github.event_name == 'push' || inputs.always }}
+        run: node ../gate/release-track/main-cli.mjs detect --stack HEAD --upstream "upstream/$UPSTREAM_REF" --always "$ALWAYS"
+
+      - name: Rebase
+        id: prepare
+        if: steps.detect.outputs.proceed == 'true'
+        working-directory: stack
+        run: >-
+          node ../gate/release-track/main-cli.mjs prepare
+          --stack "${{ steps.detect.outputs.stack_sha }}" --name "$STACK"
+          --upstream "${{ steps.detect.outputs.upstream_sha }}"
+          --old-base "${{ steps.detect.outputs.old_base }}"
+          --out ../main-track-prepare.json
+
+      # The gate checks out the stack by branch name. A scratch branch: each
+      # run overwrites it.
+      - name: Push the candidate
+        if: steps.prepare.outputs.rebase_ok == 'true'
+        working-directory: stack
+        run: git push --force origin "${{ steps.prepare.outputs.candidate_sha }}:refs/heads/$CANDIDATE"
+
+      - name: Upload the prepare result
+        if: always() && steps.detect.outputs.proceed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: main-track-prepare
+          path: main-track-prepare.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  gate:
+    name: Gate
+    needs: prepare
+    if: needs.prepare.outputs.rebase_ok == 'true'
+    uses: ./.github/workflows/patch-gate.yml
+    with:
+      stack: main-track/candidate
+      base: ${{ needs.prepare.outputs.upstream_sha }}
+
+  publish:
+    name: Publish
+    needs: [prepare, gate]
+    if: needs.prepare.outputs.rebase_ok == 'true' && needs.gate.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      published: ${{ steps.push.outputs.published }}
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Check out the candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.candidate_sha }}
+          path: stack
+          fetch-depth: 0
+          ssh-key: ${{ secrets.RELEASE_TRACK_DEPLOY_KEY }}
+
+      - name: Name the tag
+        id: tag
+        working-directory: stack
+        run: |
+          git fetch --quiet --tags origin
+          node ../gate/release-track/main-cli.mjs next-tag --version "${{ needs.prepare.outputs.version }}" --upstream "${{ needs.prepare.outputs.upstream_sha }}"
+
+      # rob/patches-main is rebuilt from scratch each time, so a force push.
+      # The tag keeps each published build reachable.
+      - name: Push rob/patches-main and the tag
+        id: push
+        working-directory: stack
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          CANDIDATE_SHA: ${{ needs.prepare.outputs.candidate_sha }}
+          UPSTREAM_SHA: ${{ needs.prepare.outputs.upstream_sha }}
+          STACK_SHA: ${{ needs.prepare.outputs.stack_sha }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            echo "Dry run: would move $PUBLISH_BRANCH to $CANDIDATE_SHA and tag it $TAG."
+            exit 0
+          fi
+          git config user.name "paperclip-release-track"
+          git config user.email "paperclip-release-track@users.noreply.github.com"
+          node ../gate/release-track/main-cli.mjs tag-message --tag "$TAG" \
+            --upstream "$UPSTREAM_SHA" --stack "$STACK_SHA" --run-url "$RUN_URL" > ../tag-message.txt
+          git tag -a "$TAG" "$CANDIDATE_SHA" -F ../tag-message.txt
+          git push --atomic --force origin "$CANDIDATE_SHA:refs/heads/$PUBLISH_BRANCH" "refs/tags/$TAG"
+          echo "published=$TAG" >> "$GITHUB_OUTPUT"
+
+  report:
+    name: Report
+    needs: [prepare, gate, publish]
+    if: always() && needs.prepare.outputs.proceed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the gate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: gate
+          persist-credentials: false
+
+      - name: Download the prepare result
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: main-track-prepare
+
+      - name: Download the gate report
+        if: needs.gate.result != 'skipped'
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: patch-gate-report
+
+      - name: Write the report
+        env:
+          GATE: ${{ needs.gate.result }}
+          PUBLISHED: ${{ needs.publish.outputs.published }}
+          WOULD_PUBLISH: ${{ env.DRY_RUN == 'true' && needs.publish.outputs.tag || '' }}
+        run: >-
+          node gate/release-track/main-cli.mjs report
+          --prepare main-track-prepare.json
+          --gate "$GATE" --gate-report patch-gate-report.json
+          --published "$PUBLISHED" --would-publish "$WOULD_PUBLISH"
+          --last-good "${{ needs.prepare.outputs.last_good }}"
+          --out main-track-report.json
+
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: main-track-report
+          path: main-track-report.json
+          if-no-files-found: ignore
+          retention-days: 90

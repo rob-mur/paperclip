@@ -30,6 +30,7 @@ on:
     branches: [ci/patch-gate]
     paths:
       - release-track/**
+      - "!release-track/main*.mjs"
       - .github/workflows/release-track.yml
 
 permissions:
