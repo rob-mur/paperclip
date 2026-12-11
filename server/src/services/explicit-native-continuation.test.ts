@@ -1513,7 +1513,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     return f;
   }
 
-  async function seedCancelledWorkspaceWaitRetry() {
+  async function seedCancelledWorkspaceWaitRetry(adapterType = "paperclip_runner") {
     const f = await seed(), parentRunId = randomUUID();
     await db.delete(nativeRunFinalizations).where(eq(nativeRunFinalizations.runId, f.sourceRunId));
     await db.insert(heartbeatRuns).values({ id: parentRunId, companyId: f.companyId, agentId: f.agentId,
@@ -1521,7 +1521,7 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       runtimeMode: "legacy", status: "cancelled", executionStage: "settled", errorCode: "workspace_busy",
       createdAt: new Date("2026-09-11T09:57:00Z"), startedAt: new Date("2026-09-11T09:57:00Z"),
       finishedAt: new Date("2026-09-11T09:58:00Z"), contextSnapshot: { issueId: f.issueId },
-      runnerProfileJson: { adapterDispatch: { adapterType: "paperclip_runner" }, chatControlRecoveryAdmission: {} },
+      runnerProfileJson: { adapterDispatch: { adapterType }, chatControlRecoveryAdmission: {} },
       usageJson: { ledgerScope: { issueId: f.issueId, projectId: null, billingCode: null } },
       resultJson: { executionRecovery: { kind: "workspace_wait", providerWorkStarted: false } } });
     await db.update(heartbeatRuns).set({ runtimeMode: "legacy", nativeIssueId: null, nativeSessionId: null,
@@ -1548,6 +1548,19 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
     expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
     expect(await db.select().from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, f.companyId),
       eq(heartbeatRuns.status, "queued")))).toHaveLength(1);
+  });
+
+  it("admits a fresh direction after a cancelled workspace retry of a claude_local run", async () => {
+    const f = await seedCancelledWorkspaceWaitRetry("claude_local");
+    await db.update(heartbeatRuns).set({ resultJson: {
+      cancellation: { reason: "Waiting for a free environment run slot", source: "control_plane", expected: true,
+        initiator: { type: "system" }, recordedAt: "2026-09-11T09:58:00Z" },
+      workspaceBusy: { holderRunId: null, holderIssueId: null, deferralAttempt: 0, projectWorkspaceId: null,
+        executionWorkspaceId: null },
+      executionRecovery: { kind: "workspace_wait", providerWorkStarted: false } } })
+      .where(eq(heartbeatRuns.id, f.parentRunId));
+    expect(await admit(f)).toMatchObject({ previousRunId: f.sourceRunId, commentId: f.commentId });
+    expect(await getExecutionBlocker(db, f.companyId, f.issueId)).toBeNull();
   });
 
   async function seedHistoricalPausedWorkspaceRetry(parentHold = false, retryNow = false) {
@@ -1686,7 +1699,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
   });
 
   it.each(["started", "lease", "launch", "foreign_parent", "parent_executed", "parent_reason", "parent_receipt", "profile", "owner", "operator_stop", "output",
-    "parent_lease", "parent_launch", "parent_native", "retry_binding", "parent_output", "parent_profile", "parent_later", "restore"])(
+    "parent_lease", "parent_launch", "parent_native", "retry_binding", "parent_output", "parent_profile", "parent_later", "restore",
+    "parent_dispatch"])(
     "keeps cancelled workspace retries held with contradictory %s evidence", async kind => {
       const f = await seedCancelledWorkspaceWaitRetry();
       if (kind === "started") await db.update(heartbeatRuns).set({ startedAt: new Date("2026-09-11T09:59:30Z") }).where(eq(heartbeatRuns.id, f.sourceRunId));
@@ -1719,6 +1733,8 @@ const support = externalUrl ? { supported: true } : await getEmbeddedPostgresTes
       if (kind === "parent_output") await db.update(heartbeatRuns).set({ lastOutputSeq: 1 }).where(eq(heartbeatRuns.id, f.parentRunId));
       if (kind === "parent_profile") await db.update(heartbeatRuns).set({ runnerProfileJson: {
         adapterDispatch: { adapterType: "paperclip_runner" }, remoteWorkspace: {} } }).where(eq(heartbeatRuns.id, f.parentRunId));
+      if (kind === "parent_dispatch") await db.update(heartbeatRuns).set({ runnerProfileJson: { chatControlRecoveryAdmission: {} } })
+        .where(eq(heartbeatRuns.id, f.parentRunId));
       if (kind === "parent_later") await db.update(heartbeatRuns).set({ finishedAt: new Date("2026-09-11T10:01:00Z") }).where(eq(heartbeatRuns.id, f.parentRunId));
       if (kind === "restore") await db.update(heartbeatRuns).set({ resultJson: { stopReason: "cancelled",
         workspaceRestoreFailure: "restore_unsafe_archive" } }).where(eq(heartbeatRuns.id, f.sourceRunId));
