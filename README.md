@@ -142,7 +142,13 @@ of each run.
    pushes the result to `release-track/candidate`. Merges flatten into one
    line, each `fixup!` commit folds into its patch, a commit that upstream
    already has drops out, and commits that change only `PATCHES.md` give way
-   to one ledger commit at the end. On a conflict, it bisects the upstream
+   to one ledger commit at the end. Upstream's SDK public input pins
+   (`tests/runner-e2e/source-sdk-public-inputs.json`) are generated, so a
+   conflict only in them keeps the side already replayed. Before the ledger
+   commit, the replay reruns
+   `node tests/runner-e2e/source-sdk-public-inputs.mjs <HEAD> --write` and
+   commits the pins if they changed. A conflict in the pins and in another
+   file still stops the patch. On a conflict, it bisects the upstream
    first-parent range to find the upstream commit that broke the patch.
 4. **Gate.** It calls the patch gate on the candidate, with the tag as base.
 5. **Ship.** If the rebase is clean and the gate passes, it moves the stack to
