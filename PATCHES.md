@@ -3,6 +3,9 @@
 This fork runs Paperclip on our own server. Branch `master` mirrors upstream
 `paperclipai/paperclip` and carries nothing of ours. Branch `rob/patches` is an
 upstream stable release tag with our patches on top, one commit per patch.
+The server runs `rob/patches`. Branch `rob/patches-main` is the same patches on
+upstream's newest `master`; the server does not run it (see "Following
+upstream main").
 
 ## Rules
 
@@ -113,6 +116,36 @@ Maintainer's daily routine starts it once a day.
 When you add or change a patch, keep its entry in the block in step: the
 commit subjects and the check. A subject that is not in the stack shows up in
 the run report.
+
+## Following upstream main
+
+The main track gives the owner a build of upstream's newest work with our
+patches, and it warns us when upstream work is about to break a patch, before
+that work reaches a stable tag. It is the `main-track.yml` workflow on branch
+`ci/patch-gate` (README there, "Main track"). The Paperclip Maintainer's
+daily routine starts it once a day, after the release track.
+
+1. **Rebase.** The track replays `rob/patches` onto the tip of upstream
+   `master`, the same way as the release track, but it drops no patch: patches
+   come out only on the release track. If upstream and `rob/patches` have not
+   changed since the last main build, the run stops there.
+2. **Gate.** The patch gate runs on the result, with the upstream commit as
+   its base.
+3. **Publish.** If no patch conflicts and the gate passes, the result goes to
+   `rob/patches-main` and gets the tag
+   `v<version>-main.<short upstream sha>-rob.<n>`, for example
+   `v2026.1211.0-main.1943c69-rob.1`. `<version>` is the stable version
+   upstream is heading for (from its newest canary tag), or the date.
+   **The server does not take this build.** It stays on `rob/patches` until
+   the owner says otherwise.
+4. **Warn.** For each patch that conflicts or regresses, the Paperclip
+   Maintainer opens one early-warning task with the upstream commit that broke
+   it (for a gate regression, the upstream range since the last main build).
+   It opens no second task for a patch while one is still open. A patch that
+   fails only because a broken patch it builds on was taken out gets no task
+   of its own; the run report lists it. These tasks
+   do not block the release track: it hits the same break only when a stable
+   tag contains the upstream commit.
 
 ## Current patches
 
