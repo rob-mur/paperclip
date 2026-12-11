@@ -9,6 +9,8 @@ import {
   coverageStatus,
   fixupSubject,
   gateVitestConfig,
+  isNodeTestFile,
+  typeOnlyLines,
   mergeLcov,
   mergeMutationReports,
   owningProject,
@@ -244,4 +246,39 @@ test("a mutant killed in any project run counts as killed", () => {
   assert.equal(summary.killed, 1);
   assert.equal(summary.survived, 1);
   assert.equal(summary.noCoverage, 0);
+});
+
+test("type declarations in a file no test loaded are not counted as code", () => {
+  const sources = {
+    "src/types.ts": [
+      "import type { A } from \"./a\";",
+      "export interface Target {",
+      "  forge: A;",
+      "  pr: number;",
+      "}",
+      "export type State =",
+      "  | \"open\"",
+      "  | \"closed\";",
+      "export const LIMIT = 3;",
+      "type Inline = { a: number };",
+    ].join("\n"),
+  };
+  const result = changedLineCoverage({ changedLines: { "src/types.ts": [1, 2, 3, 4, 6, 7, 8, 9, 10] }, lcov: {}, sources });
+  assert.deepEqual(result.uncovered, { "src/types.ts": [9] });
+  assert.equal(result.total, 1);
+});
+
+test("type-only lines include nested object types and stop at the declaration's end", () => {
+  const imports = ["import type {", "  A,", "  B,", "} from \"./a\";", "run();"].join("\n");
+  assert.deepEqual([...typeOnlyLines(imports)].sort(), [1, 2, 3, 4]);
+  const union = ["export type E =", "  | {", "    kind: \"a\";", "  }", "  | {", "    kind: \"b\";", "  };", "run();"].join("\n");
+  assert.deepEqual([...typeOnlyLines(union)].sort(), [1, 2, 3, 4, 5, 6, 7]);
+  const text = ["export interface P {", "  snap?: Record<string, { head: string }> | null;", "}", "const x = 1;"].join("\n");
+  assert.deepEqual([...typeOnlyLines(text)].sort(), [1, 2, 3]);
+});
+
+test("node:test files are told apart from vitest files", () => {
+  assert.equal(isNodeTestFile('import { test } from "node:test";'), true);
+  assert.equal(isNodeTestFile("const { test } = require('node:test');"), true);
+  assert.equal(isNodeTestFile('import { test } from "vitest";'), false);
 });

@@ -32,8 +32,10 @@ on:
 permissions:
   contents: read
 
+# One run per stack and gate branch: a push to ci/patch-gate must not cancel a
+# run started from a pull request branch, and the other way round.
 concurrency:
-  group: patch-gate-${{ inputs.stack || 'rob/patches' }}
+  group: patch-gate-${{ inputs.stack || 'rob/patches' }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:

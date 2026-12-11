@@ -31,6 +31,7 @@ import {
   coverageStatus,
   fixupSubject,
   gateVitestConfig,
+  isNodeTestFile,
   isSourceFile,
   isTestFile,
   LEDGER,
@@ -174,12 +175,36 @@ function testGroups({ sources, changedFiles }) {
   const testFiles = tracked.filter((file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file));
   const changedTests = changedFiles.filter((file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) && existsSync(file));
   const groups = selectTestGroups({ sources, changedTests, projectOf, testFilesIn: (dir) => testFiles.filter((file) => file.startsWith(`${dir}/`)) });
-  return Object.entries(groups).map(([dir, tests]) => {
+  // node:test files run under node, not vitest, in one group of their own.
+  const nodeTests = new Set();
+  for (const tests of Object.values(groups)) for (const test of tests) if (isNodeTestFile(readFileSync(test, "utf8"))) nodeTests.add(test);
+  const vitestGroups = Object.entries(groups)
+    .map(([dir, tests]) => [dir, tests.filter((test) => !nodeTests.has(test))])
+    .filter(([, tests]) => tests.length > 0);
+  const nodeGroup = nodeTests.size ? [{ dir: ".", tests: [...nodeTests].sort(), runner: "node" }] : [];
+  return [...nodeGroup, ...vitestGroups.map(([dir, tests]) => {
     const base = CONFIG_NAMES.find((name) => existsSync(path.join(dir, name)));
     const configFile = path.join(dir, GATE_CONFIG);
     writeFileSync(configFile, gateVitestConfig({ hasBaseConfig: Boolean(base), baseConfigFile: `./${base}`, tests, dir, root: path.resolve(dir) }));
-    return { dir, tests, configFile };
-  });
+    return { dir, tests, configFile, runner: "vitest" };
+  })];
+}
+
+// node:test files that fail on their own, for a node group that exited non-zero.
+function failingNodeTests(tests) {
+  return tests.filter((test) => spawnSync(process.execPath, ["--test", test], { stdio: "ignore", timeout: 10 * 60_000 }).status !== 0);
+}
+
+function nodeCoverage({ group, name, dir, out }) {
+  mkdirSync(dir, { recursive: true });
+  const lcovFile = path.join(dir, "lcov.info");
+  const ran = run(
+    `${name} (node:test, ${group.tests.length} test files)`,
+    process.execPath,
+    ["--test", "--experimental-test-coverage", "--test-reporter=spec", "--test-reporter-destination=stdout", "--test-reporter=lcov", `--test-reporter-destination=${lcovFile}`, ...group.tests],
+    { out, timeoutMinutes: 30, logName: name },
+  );
+  return { ran, lcovFile, failing: ran.status === 0 ? [] : failingNodeTests(group.tests) };
 }
 
 function coverage({ changedLines, groups, out }) {
@@ -192,6 +217,14 @@ function coverage({ changedLines, groups, out }) {
     const name = `coverage-${index + 1}`;
     const dir = path.join(out, name);
     const jsonFile = path.join(out, `${name}.json`);
+    if (group.runner === "node") {
+      const node = nodeCoverage({ group, name, dir, out });
+      seconds += node.ran.seconds;
+      failing.push(...node.failing);
+      if (existsSync(node.lcovFile)) runs.push(rebaseLcov(parseLcov(readFileSync(node.lcovFile, "utf8")), "."));
+      else notes.push(`node:test: ${node.ran.timedOut ? "timed out" : `node --test exited ${node.ran.status}, no lcov`}`);
+      continue;
+    }
     const ran = run(
       `${name} (${group.dir}, ${group.tests.length} test files)`,
       path.resolve("node_modules/.bin/vitest"),
@@ -217,10 +250,10 @@ function coverage({ changedLines, groups, out }) {
     if (existsSync(lcovFile)) runs.push(rebaseLcov(parseLcov(readFileSync(lcovFile, "utf8")), group.dir));
     else notes.push(`${group.dir}: ${ran.timedOut ? "timed out" : `vitest exited ${ran.status}, no lcov`}`);
   }
-  if (notes.length) return { result: { status: "error", error: notes.join("; "), groups: groups.map(({ dir, tests }) => ({ dir, tests })) }, failing };
+  if (notes.length) return { result: { status: "error", error: notes.join("; "), groups: groups.map(({ dir, tests, runner }) => ({ dir, tests, runner })) }, failing };
   const text = Object.fromEntries(sources.map((file) => [file, existsSync(file) ? readFileSync(file, "utf8") : ""]));
   const measured = changedLineCoverage({ changedLines, lcov: mergeLcov(...runs), sources: text });
-  return { result: { status: coverageStatus(measured), ...measured, failingTestFiles: failing, groups: groups.map(({ dir, tests }) => ({ dir, tests })), seconds }, failing };
+  return { result: { status: coverageStatus(measured), ...measured, failingTestFiles: failing, groups: groups.map(({ dir, tests, runner }) => ({ dir, tests, runner })), seconds }, failing };
 }
 
 function mutation({ changedLines, groups, failing, out }) {
@@ -236,18 +269,21 @@ function mutation({ changedLines, groups, failing, out }) {
   for (const [index, group] of groups.entries()) {
     const tests = group.tests.filter((test) => !failing.includes(test));
     if (tests.length === 0) continue;
-    if (tests.length !== group.tests.length) {
+    if (group.runner === "vitest" && tests.length !== group.tests.length) {
       const base = CONFIG_NAMES.find((name) => existsSync(path.join(group.dir, name)));
       writeFileSync(group.configFile, gateVitestConfig({ hasBaseConfig: Boolean(base), baseConfigFile: `./${base}`, tests, dir: group.dir, root: path.resolve(group.dir) }));
     }
     const name = `mutation-${index + 1}`;
     const reportFile = path.join(out, `${name}.json`);
+    // node:test files use Stryker's command runner: every mutant runs the
+    // whole group, and Stryker cannot tell uncovered mutants from survivors.
+    const runner =
+      group.runner === "node"
+        ? { testRunner: "command", commandRunner: { command: [process.execPath, "--test", ...tests].map((arg) => JSON.stringify(arg)).join(" ") }, coverageAnalysis: "off" }
+        : { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], vitest: { related: false, configFile: path.resolve(group.configFile) }, coverageAnalysis: "perTest" };
     const config = {
-      testRunner: "vitest",
-      plugins: ["@stryker-mutator/vitest-runner"],
-      vitest: { related: false, configFile: path.resolve(group.configFile) },
+      ...runner,
       inPlace: true,
-      coverageAnalysis: "perTest",
       reporters: ["json", "clear-text"],
       jsonReporter: { fileName: reportFile },
       tempDirName: path.join(os.tmpdir(), "stryker-tmp"),
@@ -258,7 +294,7 @@ function mutation({ changedLines, groups, failing, out }) {
     };
     const configFile = path.join(os.tmpdir(), `stryker-${index + 1}.config.json`);
     writeFileSync(configFile, JSON.stringify(config, null, 2));
-    const ran = run(`${name} (${group.dir}, ${tests.length} test files)`, "node_modules/.bin/stryker", ["run", configFile, "--mutate", ranges.join(",")], {
+    const ran = run(`${name} (${group.runner === "node" ? "node:test" : group.dir}, ${tests.length} test files)`, "node_modules/.bin/stryker", ["run", configFile, "--mutate", ranges.join(",")], {
       out,
       timeoutMinutes: 90,
       logName: name,

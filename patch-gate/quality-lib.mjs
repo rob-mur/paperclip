@@ -153,6 +153,37 @@ export function parseLcov(text) {
 // closing brackets. Used for files no test loaded, so lcov has no record.
 const isCodeLine = (text) => text !== undefined && text.trim() !== "" && !isComment(text) && !/^[\s)}\];,]*$/.test(text);
 
+const TYPE_START = /^\s*(export\s+)?(declare\s+)?(interface|type)\s+[A-Za-z_$][\w$]*/;
+const TYPE_IMPORT = /^\s*(import|export)\s+type\s/;
+
+// Lines of TypeScript declarations that emit no code: interfaces, type
+// aliases and type-only imports or exports. A file that holds only these is
+// never loaded at run time, so it has no lcov record.
+export function typeOnlyLines(text) {
+  const out = new Set();
+  const all = text.split("\n");
+  for (let i = 0; i < all.length; i += 1) {
+    if (!TYPE_START.test(all[i]) && !TYPE_IMPORT.test(all[i])) continue;
+    let depth = 0;
+    let j = i;
+    for (; j < all.length; j += 1) {
+      for (const ch of all[j]) {
+        if (ch === "{" || ch === "(" || ch === "[") depth += 1;
+        else if (ch === "}" || ch === ")" || ch === "]") depth -= 1;
+      }
+      out.add(j + 1);
+      const trimmed = all[j].trim();
+      if (depth <= 0 && (trimmed.endsWith(";") || (trimmed.endsWith("}") && !/^\s*[|&]/.test(all[j + 1] ?? "")) || /\bfrom\s+["'][^"']+["']$/.test(trimmed))) break;
+    }
+    i = j;
+  }
+  return out;
+}
+
+// A test file written for node:test, which vitest and its Stryker runner
+// cannot run.
+export const isNodeTestFile = (text) => /from\s+["']node:test["']|require\(\s*["']node:test["']\s*\)/.test(text);
+
 // changedLines: { file: [line] } of the patch; sources: { file: text } of the
 // tree, for files missing from lcov. Only source files count.
 export function changedLineCoverage({ changedLines, lcov, sources }) {
@@ -164,8 +195,10 @@ export function changedLineCoverage({ changedLines, lcov, sources }) {
     if (!isSourceFile(file) || numbers.length === 0) continue;
     const hits = lcov[file];
     if (!hits) {
-      const text = (sources[file] ?? "").split("\n");
-      const code = numbers.filter((n) => isCodeLine(text[n - 1]));
+      const raw = sources[file] ?? "";
+      const text = raw.split("\n");
+      const types = /\.[cm]?tsx?$/.test(file) ? typeOnlyLines(raw) : new Set();
+      const code = numbers.filter((n) => isCodeLine(text[n - 1]) && !types.has(n));
       if (code.length) {
         unloaded.push(file);
         total += code.length;

@@ -135,6 +135,16 @@ project, and the results are merged. `vitest related` is not used: from the
 root workspace it runs every suite that imports a changed file, which for a
 shared module is most of the repo and does not finish in time.
 
+Test files written for `node:test` cannot run under vitest. They form one
+more group, run with `node --test --experimental-test-coverage` for coverage
+and with Stryker's command runner for mutation. The command runner runs the
+whole group for each mutant and cannot mark a mutant as not covered.
+
+A changed source file that no test loads has no lcov record. Its changed lines
+count as uncovered, except blank lines, comments, closing brackets and
+TypeScript type declarations (interfaces, type aliases, `import type`), which
+emit no code.
+
 Stryker stops when one of these tests already fails before mutation. The
 `quality` job deletes, in its throwaway checkout, the test files that failed in
 the coverage run, then runs Stryker. The result lists them as
