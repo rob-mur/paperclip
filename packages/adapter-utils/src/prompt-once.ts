@@ -1,0 +1,170 @@
+// Each comment, document and summary body appears in full once per prompt
+// (MAC-854). The "Fresh session handoff" block keeps the bodies it carries,
+// except the wake comments that the wake prompt quotes as labelled requests.
+// The wake prompt's JSON then refers to handoff bodies by ID, and empty JSON
+// fields are left out.
+
+const FRESH_SESSION_HANDOFF_SCHEMA = "paperclip.native-session-handoff.v1";
+
+const HANDOFF_WAKE_REQUEST_NOTE =
+  "Entries with bodyInWakeRequest: true are quoted in full, under the same message ID, in the wake's current request section.";
+
+export const CONTINUATION_HANDOFF_NOTE =
+  "Messages with bodyInHandoff: true have the same ID and body as an entry in the Fresh session handoff. completedWorkInHandoff names the handoff entry that holds the completed-work summary. resultInHumanResponses: true means the result is the one shown for that ID in humanResponses.";
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (value === null || typeof value !== "object") return false;
+  const prototype = Object.getPrototypeOf(value);
+  return prototype === Object.prototype || prototype === null;
+}
+
+/**
+ * Leaves out fields that carry no information: null, false, empty strings,
+ * empty arrays and objects, and `updatedAt` when it equals `createdAt`.
+ * Array items keep their positions.
+ */
+export function compactPromptData(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map((item) => compactPromptData(item));
+  if (!isPlainObject(value)) return value;
+  const compacted: Record<string, unknown> = {};
+  for (const [key, raw] of Object.entries(value)) {
+    if (key === "updatedAt" && raw === value.createdAt) continue;
+    const item = compactPromptData(raw);
+    if (item === null || item === undefined || item === false || item === "") continue;
+    if (Array.isArray(item) && item.length === 0) continue;
+    if (isPlainObject(item) && Object.keys(item).length === 0) continue;
+    compacted[key] = item;
+  }
+  return compacted;
+}
+
+type HandoffEntry = Record<string, unknown>;
+type ParsedHandoff = { lines: string[]; index: number; data: Record<string, unknown>; entries: HandoffEntry[] };
+
+function parseHandoff(markdown: string): ParsedHandoff | null {
+  const lines = markdown.split("\n");
+  for (const [index, line] of lines.entries()) {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("{") || !trimmed.includes(FRESH_SESSION_HANDOFF_SCHEMA)) continue;
+    try {
+      const data = JSON.parse(trimmed) as unknown;
+      if (!isPlainObject(data) || data.schema !== FRESH_SESSION_HANDOFF_SCHEMA) continue;
+      const entries = Array.isArray(data.entries) ? data.entries.filter(isPlainObject) : [];
+      return { lines, index, data, entries };
+    } catch {
+      continue;
+    }
+  }
+  return null;
+}
+
+function bodyOf(entry: HandoffEntry): string {
+  return typeof entry.body === "string" ? entry.body.trim() : "";
+}
+
+/**
+ * Rewrites the handoff block: an entry whose body the wake prompt quotes in
+ * full as a labelled request keeps its ID and gets `bodyInWakeRequest: true`
+ * instead of the body, and empty fields are left out.
+ */
+export function renderFreshSessionHandoffOnce(
+  markdown: string,
+  wakeRequestBodies: ReadonlyMap<string, string>,
+): string {
+  const parsed = parseHandoff(markdown);
+  if (!parsed) return markdown;
+  let stubbed = false;
+  const entries = parsed.entries.map((entry) => {
+    const id = typeof entry.id === "string" ? entry.id : null;
+    const body = bodyOf(entry);
+    if (id && body && entry.truncated !== true && wakeRequestBodies.get(id) === body) {
+      stubbed = true;
+      const { body: _body, ...rest } = entry;
+      return { ...rest, bodyInWakeRequest: true };
+    }
+    return entry;
+  });
+  const lines = [...parsed.lines];
+  lines[parsed.index] = JSON.stringify(compactPromptData({ ...parsed.data, entries }));
+  if (stubbed) lines.splice(parsed.index, 0, HANDOFF_WAKE_REQUEST_NOTE);
+  return lines.join("\n");
+}
+
+/**
+ * Bodies the handoff block shows in full, keyed by entry ID. Entries the
+ * wake prompt quotes as labelled requests are left out, because the handoff
+ * shows only a stub for them.
+ */
+export function freshSessionHandoffBodies(
+  markdown: string,
+  wakeRequestBodies: ReadonlyMap<string, string>,
+): Map<string, { body: string; truncated: boolean }> {
+  const bodies = new Map<string, { body: string; truncated: boolean }>();
+  for (const entry of parseHandoff(markdown)?.entries ?? []) {
+    const id = typeof entry.id === "string" ? entry.id : null;
+    const body = bodyOf(entry);
+    if (!id || !body) continue;
+    if (entry.truncated !== true && wakeRequestBodies.get(id) === body) continue;
+    bodies.set(id, { body, truncated: entry.truncated === true });
+  }
+  return bodies;
+}
+
+function canonical(value: unknown): string {
+  return JSON.stringify(value, (_key, item) =>
+    isPlainObject(item)
+      ? Object.fromEntries(Object.keys(item).sort().map((key) => [key, item[key]]))
+      : item,
+  );
+}
+
+/**
+ * Replaces each continuation message body that the handoff shows in full with
+ * `bodyInHandoff: true`, the completed-work summary with the ID of the handoff
+ * entry that holds it, and each interaction outcome result that humanResponses
+ * already shows with `resultInHumanResponses: true`.
+ */
+export function referToShownBodies<
+  Context extends { messages?: Array<Record<string, unknown>>; humanResponses?: unknown },
+  Evidence extends { completedWork?: unknown; interactionOutcomes?: unknown },
+>(
+  requestContext: Context,
+  evidence: Evidence,
+  handoffBodies: ReadonlyMap<string, { body: string; truncated: boolean }>,
+): { requestContext: Context; evidence: Record<string, unknown> } {
+  // Native-runtime wakes can carry a continuation without a messages array.
+  const messages = Array.isArray(requestContext.messages) ? requestContext.messages.map((message) => {
+    const id = typeof message.id === "string" ? message.id : null;
+    const body = typeof message.body === "string" ? message.body.trim() : "";
+    const shown = id ? handoffBodies.get(id) : undefined;
+    if (!shown || shown.truncated || !body || shown.body !== body) return message;
+    const { body: _body, ...rest } = message;
+    return { ...rest, bodyInHandoff: true };
+  }) : undefined;
+
+  const { completedWork, interactionOutcomes, ...restEvidence } = evidence;
+  const nextEvidence: Record<string, unknown> = { interactionOutcomes, ...restEvidence };
+  const work = typeof completedWork === "string" ? completedWork.trim() : "";
+  const workEntry = work
+    ? [...handoffBodies.entries()].find(([, shown]) => !shown.truncated && shown.body === work)
+    : undefined;
+  if (workEntry) nextEvidence.completedWorkInHandoff = workEntry[0];
+  else nextEvidence.completedWork = completedWork;
+
+  const humanResults = new Map<string, string>();
+  for (const response of Array.isArray(requestContext.humanResponses) ? requestContext.humanResponses : []) {
+    if (isPlainObject(response) && typeof response.id === "string" && response.result !== undefined) {
+      humanResults.set(response.id, canonical(compactPromptData(response.result)));
+    }
+  }
+  if (Array.isArray(interactionOutcomes)) {
+    nextEvidence.interactionOutcomes = interactionOutcomes.map((outcome) => {
+      if (!isPlainObject(outcome) || typeof outcome.id !== "string" || !isPlainObject(outcome.result)) return outcome;
+      const { version: _version, ...result } = outcome.result;
+      if (humanResults.get(outcome.id) !== canonical(compactPromptData(result))) return outcome;
+      const { result: _result, ...rest } = outcome;
+      return { ...rest, resultInHumanResponses: true };
+    });
+  }
+  return { requestContext: messages ? { ...requestContext, messages } : requestContext, evidence: nextEvidence };
+}
