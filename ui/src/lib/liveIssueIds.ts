@@ -1,5 +1,5 @@
-import type { ExecutionAgentQueue, IssueStatus } from "@paperclipai/shared";
-import { agentQueueWaitOf, isWaitingToStart } from "./agent-queue-wait";
+import type { ExecutionAgentQueue, ExecutionWakeHold, IssueStatus } from "@paperclipai/shared";
+import { agentQueueWaitOf, isWaitingToStart, wakeHoldWaitOf } from "./agent-queue-wait";
 import type { LiveRunForIssue } from "../api/heartbeats";
 
 export function isLiveRunStatus(status: string | undefined): boolean {
@@ -62,6 +62,8 @@ function shouldReplaceIssueStatusSnapshot(
 /** A task whose live runs have all not started yet; `queue` names the agent's line when the server reports it. */
 export interface IssueWaiting {
   queue: ExecutionAgentQueue | null;
+  /** Set when a live run waits for its wake hold to end. */
+  hold?: ExecutionWakeHold | null;
 }
 
 const waitingByIssueIds = new WeakMap<ReadonlySet<string>, ReadonlyMap<string, IssueWaiting>>();
@@ -78,7 +80,13 @@ export function collectLiveIssueIds(
     if (!run.issueId || !isLiveIssueRun(run, statusByIssueId.get(run.issueId))) continue;
     ids.add(run.issueId);
     if (!isWaitingToStart(run)) started.add(run.issueId);
-    else if (!waiting.get(run.issueId)?.queue) waiting.set(run.issueId, { queue: agentQueueWaitOf(run.execution) });
+    else {
+      const known = waiting.get(run.issueId);
+      waiting.set(run.issueId, {
+        queue: known?.queue ?? agentQueueWaitOf(run.execution),
+        hold: known?.hold ?? wakeHoldWaitOf(run.execution),
+      });
+    }
   }
   for (const issueId of started) waiting.delete(issueId);
   waitingByIssueIds.set(ids, waiting);

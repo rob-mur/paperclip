@@ -1403,6 +1403,7 @@ export function heartbeatService(
     isRunAdmissionClosed: () => shutdownInProgress || isProcessRunAdmissionClosed()
       || (options.runStartHandover ? options.runStartHandover.isYielding() : isYieldingRunStarts()),
     refreshRunAdmission: () => options.runStartHandover ? options.runStartHandover.refreshIfStale() : refreshRunStartYieldIfStale(),
+    wakeHoldSettings: instanceSettings,
     resumeExecutionWaitComments,
     getWorktreeExecutionCutoff,
     resumeQueuedCommentInterrupt,
