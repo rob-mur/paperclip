@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { AgentQueueWait } from "./AgentQueueWait";
-import { agentQueueWaitOf, isWaitingToStart } from "../lib/agent-queue-wait";
+import { AgentQueueWait, WakeHoldWait } from "./AgentQueueWait";
+import { agentQueueWaitOf, isWaitingToStart, wakeHoldWaitOf } from "../lib/agent-queue-wait";
 import type { ActivityEvent, Issue, Agent, ProviderTraceMetadata } from "@paperclipai/shared";
 import {
   isResponsibleUserDenialCode,
@@ -855,6 +855,7 @@ export function IssueRunLedgerContent({
             const liveness = livenessCopyForRun(run);
             const stopReason = stopReasonLabel(run);
             const duration = formatDuration(run.startedAt, run.finishedAt);
+            const wakeHold = isWaitingToStart(run) ? wakeHoldWaitOf(run.execution) : null;
             const exhausted = hasExhaustedContinuation(run);
             const continuation = continuationLabel(run);
             const retryState = describeRunRetryState(run);
@@ -1011,7 +1012,9 @@ export function IssueRunLedgerContent({
                   />
                 ) : null}
 
-                {agentQueue ? (
+                {wakeHold ? (
+                  <WakeHoldWait hold={wakeHold} className="text-xs" />
+                ) : agentQueue ? (
                   <AgentQueueWait queue={agentQueue} className="text-xs" />
                 ) : nextAction ? (
                   <div className="min-w-0 rounded-md bg-accent/40 px-2 py-1.5 text-xs leading-5">

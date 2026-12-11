@@ -215,6 +215,7 @@ import type { HeartbeatServiceOptions } from "../heartbeat.js";
 import type { createHeartbeatRunState } from "./run-state.js";
 import type { createHeartbeatRunPreparation } from "./run-preparation.js";
 import type { HeartbeatRetryDependencies } from "./retries.js";
+import { WAKE_HOLD_CONTEXT_KEY, WAKE_HOLD_KIND_CONTEXT_KEY, classifyWakeHold, isWakeHeld, readWakeHoldUntil, wakeHoldOffByEnv, wakeHoldUntil } from "./wake-hold.js";
 import type { HeartbeatRecoveryDependencies, createHeartbeatRecovery } from "./recovery.js";
 import { HEARTBEAT_RUN_TERMINAL_STATUSES } from "./recovery.js";
 import { executeIssuePostCommitActions, type IssuePostCommitAction, type issueService } from "../issues.js";
@@ -264,6 +265,8 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   getSchedulingSuppression: () => Promise<{ suppressed: boolean; reason: "worktree_instance" | "database_restore_in_progress" | "task_drain" | null }>;
   isRunAdmissionClosed?: () => boolean;
   isReattachPhaseActive?: () => boolean;
+  /** Reads the wake hold settings; without it, no wake is held. */
+  wakeHoldSettings?: Pick<ReturnType<typeof instanceSettingsService>, "getGeneral">;
   /** Before a dispatch pass, refresh admission inputs that have gone stale; null when current. */
   refreshRunAdmission?: () => Promise<void> | null;
   canStartNewExternalBotWork: (agent: typeof agents.$inferSelect) => Promise<boolean>;
@@ -2667,6 +2670,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         if (claimedRuns.length >= availableSlots || slots.full || isRunAdmissionClosed() || signal.aborted) break;
         const taskStamp = queuedRunTaskStamp(candidate, issueById);
         if (triedRunIds.has(candidate.id) || (!retryRefused && claimBackedOff(candidate.id, new Date(), taskStamp))) continue;
+        // A held wake starts at its hold end; queued-run liveness re-drives it then.
+        if (isWakeHeld(candidate.contextSnapshot)) continue;
         if (claimAttempts >= QUEUED_RUN_CLAIM_ATTEMPTS_PER_PASS) {
           void requestQueuedDispatch(agentId, { attachSetupRequest: false, retryRefused,
             continuesChain: true, triedRunIds: new Set([...triedRunIds, ...triedThisPass]) });
@@ -2737,6 +2742,37 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         activeRunExecutionPromises.delete(execution);
       });
     }
+  }
+
+  /** Merge a held-kind wake into this agent's still-held queued run for the
+   * issue. Runs under the issue admission lock, so the run cannot be claimed
+   * between the read and the merge. The run keeps its first hold end. */
+  async function joinHeldIssueRun(tx: Db, input: {
+    companyId: string; agentId: string; issueId: string; contextSnapshot: Record<string, unknown>;
+    wake: Pick<typeof agentWakeupRequests.$inferInsert, "source" | "triggerDetail" | "reason" | "payload"
+      | "requestedByActorType" | "requestedByActorId" | "idempotencyKey">;
+  }): Promise<typeof heartbeatRuns.$inferSelect | null> {
+    const queued = await tx.select().from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId),
+      eq(heartbeatRuns.status, "queued"),
+      sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}`,
+      sql`${heartbeatRuns.contextSnapshot} ? ${WAKE_HOLD_CONTEXT_KEY}`,
+    )).orderBy(asc(heartbeatRuns.createdAt)).for("update");
+    const held = queued.find((run) => isWakeHeld(run.contextSnapshot));
+    if (!held) return null;
+    const merged = mergeCoalescedContextSnapshot(held.contextSnapshot, input.contextSnapshot,
+      { preserveExistingInteractionContinuation: true });
+    merged[WAKE_HOLD_CONTEXT_KEY] = new Date(readWakeHoldUntil(held.contextSnapshot)!).toISOString();
+    const heldKind = (held.contextSnapshot as Record<string, unknown> | null)?.[WAKE_HOLD_KIND_CONTEXT_KEY];
+    if (heldKind) merged[WAKE_HOLD_KIND_CONTEXT_KEY] = heldKind;
+    const [run] = await tx.update(heartbeatRuns).set({ contextSnapshot: merged, updatedAt: new Date() })
+      .where(and(eq(heartbeatRuns.id, held.id), eq(heartbeatRuns.status, "queued"))).returning();
+    if (!run) return null;
+    await tx.insert(agentWakeupRequests).values({
+      ...input.wake, companyId: input.companyId, agentId: input.agentId,
+      status: "coalesced", coalescedCount: 1, runId: run.id, finishedAt: new Date(),
+    });
+    return run;
   }
 
   async function listQueuedRunCandidates(agentId: string, cutoff: Date | null): Promise<QueuedRunCandidate[]> {
@@ -4900,6 +4936,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             }
           }
 
+          const wakeHoldKind = isConversation(issue) || wakeHoldOffByEnv() ? null : classifyWakeHold({
+            source, triggerDetail, reason, issueId: issue.id, manualUserWake: opts.manualUserWake,
+            hasExactReceipt: Boolean(executionWaitRequestId || receiptRequest || opts.taskRetryRequestId
+              || opts.queuedCommentInterruptId || opts.queuedCommentRequestId),
+          });
+          const holdUntil = wakeHoldKind && dependencies.wakeHoldSettings
+            ? wakeHoldUntil(wakeHoldKind, await dependencies.wakeHoldSettings.getGeneral()) : null;
+
           if (activeExecutionRun) {
             // The case ledger owns retry. Do not place its exact receipt in a
             // generic deferred queue that cannot retain handoff authority.
@@ -5010,7 +5054,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               wakeCommentId,
               forceFreshSession:
                 enrichedContextSnapshot.forceFreshSession === true,
-              contextSnapshot: enrichedContextSnapshot,
+              contextSnapshot: holdUntil ? enrichedContextSnapshot
+                : { ...enrichedContextSnapshot, [WAKE_HOLD_CONTEXT_KEY]: null, [WAKE_HOLD_KIND_CONTEXT_KEY]: null },
               source,
               triggerDetail,
               payload,
@@ -5218,6 +5263,21 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 .where(eq(agents.id, agentId));
             }
             return { kind: "skipped" as const };
+          }
+
+          // Wake hold: a comment or background wake joins this agent's held
+          // run for the task, or holds the new run before it may start.
+          if (wakeHoldKind) {
+            const joined = opts.allowRunCoalescing === false ? null : await joinHeldIssueRun(tx as unknown as Db, {
+              companyId: agent.companyId, agentId, issueId: issue.id, contextSnapshot: enrichedContextSnapshot,
+              wake: { source, triggerDetail, reason, payload, requestedByActorType: opts.requestedByActorType ?? null,
+                requestedByActorId: opts.requestedByActorId ?? null, idempotencyKey: opts.idempotencyKey ?? null },
+            });
+            if (joined) return { kind: "coalesced" as const, run: joined };
+            if (holdUntil) {
+              enrichedContextSnapshot[WAKE_HOLD_CONTEXT_KEY] = holdUntil.toISOString();
+              enrichedContextSnapshot[WAKE_HOLD_KIND_CONTEXT_KEY] = wakeHoldKind;
+            }
           }
 
           const freshRecovery = await busyRecovery.checkFreshAdmission();
