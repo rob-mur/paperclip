@@ -186,9 +186,10 @@ export const isNodeTestFile = (text) => /from\s+["']node:test["']|require\(\s*["
 
 // A line that ends a statement or opens a block. An object or array literal
 // opened inside an expression (after "(", "=", ",", "[", ":" or "return")
-// does not end it.
+// does not end it. The "}" that closes a template interpolation "${...}" is
+// not a block end, so interpolations are removed first.
 const endsStatement = (line) => {
-  const trimmed = line.replace(/\/\/.*$/, "").trimEnd();
+  const trimmed = line.replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/g, "").replace(/\/\/.*$/, "").trimEnd();
   if (/[;}]$/.test(trimmed)) return true;
   return /\{$/.test(trimmed) && !/(?:[(=,[:]|\breturn)\s*\{$/.test(trimmed);
 };

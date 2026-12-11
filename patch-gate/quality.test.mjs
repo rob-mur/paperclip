@@ -155,6 +155,24 @@ test("a changed continuation line of a multi-line statement takes the statement'
   assert.deepEqual(result, { covered: 3, total: 4, pct: 75, uncovered: { "src/h.ts": [12] }, unloaded: [] });
 });
 
+test("a line that ends with a template interpolation does not end the statement", () => {
+  const sources = {
+    "src/q.ts": [
+      "export function cond(id, userId) {",
+      "  return sql`(${t.companyId} = ${id}",
+      "      AND ${activeCondition()}",
+      "      AND (",
+      "        ${t.userId} = ${userId}",
+      "        OR ${t.userId} IS NULL",
+      "      ))`;",
+      "}",
+    ].join("\n"),
+  };
+  const lcov = parseLcov(["SF:src/q.ts", "DA:1,1", "DA:2,4", "end_of_record"].join("\n"));
+  const result = changedLineCoverage({ changedLines: { "src/q.ts": [4, 5, 6] }, lcov, sources });
+  assert.deepEqual(result, { covered: 3, total: 3, pct: 100, uncovered: {}, unloaded: [] });
+});
+
 test("a line after a finished statement does not take that statement's hits", () => {
   const sources = {
     "src/k.ts": [
