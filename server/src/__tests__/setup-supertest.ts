@@ -53,6 +53,13 @@ if (!process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS) {
   process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS = "off";
 }
 
+// The wake hold (MAC-855) delays comment and background wakes by minutes, so
+// suites that expect such a wake to start a run at once would wait. Tests of
+// the hold itself opt in explicitly.
+if (!process.env.PAPERCLIP_WAKE_HOLD) {
+  process.env.PAPERCLIP_WAKE_HOLD = "off";
+}
+
 if (!SupertestTest.prototype.__paperclipLoopbackPatched) {
   SupertestTest.prototype.serverAddress = function serverAddress(app, path) {
     const addr = app.address();
