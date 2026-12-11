@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -10,6 +10,8 @@ import {
   newestStableTag,
   nextRobTag,
   parseLedger,
+  PINS,
+  PINS_SCRIPT,
   readVitestReport,
   replay,
   replayList,
@@ -208,4 +210,44 @@ test("the replay adds no ledger commit when the ledger is already right, trailin
   const same = replay({ git, onto: "v1.0.0", list, ledger: git.raw("cat-file", "blob", "stack:PATCHES.md") });
   assert.equal(git("rev-parse", `${same.sha}^{tree}`), git("rev-parse", "stack^{tree}"));
   assert.equal(git("log", "-1", "--format=%s", same.sha), "patch");
+});
+
+test("a conflict only in the SDK pins resolves, and the replay regenerates them before the ledger", () => {
+  const { dir, git, commit } = repo();
+  mkdirSync(path.join(dir, "tests/runner-e2e"), { recursive: true });
+  // Stands in for upstream's pins script: pins src.txt's blob hash.
+  const script = `import { execFileSync } from "node:child_process"; import { writeFileSync } from "node:fs";
+const hash = execFileSync("git", ["rev-parse", process.argv[2] + ":src.txt"], { encoding: "utf8" }).trim();
+if (process.argv[3] === "--write") writeFileSync("${PINS}", JSON.stringify({ "src.txt": hash, other: "upstream" }) + "\\n");\n`;
+  commit("base", { "src.txt": "base\n", [PINS]: "{}\n", [PINS_SCRIPT]: script, "PATCHES.md": "ledger\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  commit("upstream repins", { "u.txt": "u\n", [PINS]: "{ \"upstream\": 1 }\n" });
+  git("tag", "v1.1.0");
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  commit("patch on src", { "src.txt": "ours\n" });
+  commit("pins for the patch", { [PINS]: "{ \"hand\": 1 }\n" });
+
+  const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
+  const result = replay({ git, onto: "v1.1.0", list, ledger: "ledger final\n" });
+  assert.equal(result.ok, true);
+  const subjects = git("log", "--format=%s", `v1.1.0..${result.sha}`).split("\n").reverse();
+  assert.deepEqual(subjects, ["patch on src", "test(runner-e2e): SDK public input pins for v1.1.0", "docs(patches): ledger for v1.1.0"]);
+  const pins = JSON.parse(git("show", `${result.sha}:${PINS}`));
+  assert.equal(pins["src.txt"], git("rev-parse", `${result.sha}:src.txt`));
+});
+
+test("a conflict in the SDK pins and another file still stops the replay", () => {
+  const { dir, git, commit } = repo();
+  mkdirSync(path.join(dir, "tests/runner-e2e"), { recursive: true });
+  commit("base", { "a.txt": "one\n", [PINS]: "{}\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  commit("upstream", { "a.txt": "upstream\n", [PINS]: "{ \"u\": 1 }\n" });
+  git("tag", "v1.1.0");
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  commit("patch", { "a.txt": "ours\n", [PINS]: "{ \"o\": 1 }\n" });
+  const result = replay({ git, onto: "v1.1.0", list: replayList({ git, oldBase: "v1.0.0", stack: "stack" }) });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.conflict.files.sort(), ["a.txt", PINS].sort());
 });

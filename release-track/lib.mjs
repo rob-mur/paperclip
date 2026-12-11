@@ -2,12 +2,18 @@
 // See README.md, "Release track". cli.mjs wires these steps into the workflow.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
 export const STABLE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
 export const LEDGER = "PATCHES.md";
+// Upstream's SDK public input pins: git blob hashes that PINS_SCRIPT writes.
+// The replay regenerates them, so a patch never has to carry a hand merge.
+export const PINS = "tests/runner-e2e/source-sdk-public-inputs.json";
+export const PINS_SCRIPT = "tests/runner-e2e/source-sdk-public-inputs.mjs";
+// Files the replay writes itself, and the side of a conflict it keeps until then.
+const GENERATED = { [LEDGER]: "--theirs", [PINS]: "--ours" };
 
 export function makeGit(cwd) {
   const raw = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
@@ -177,7 +183,8 @@ export function replayList({ git, oldBase, stack, dropSubjects = [] }) {
 }
 
 function withWorktree(git, ref, fn) {
-  const dir = mkdtempSync(path.join(tmpdir(), "release-track-wt-"));
+  // The pins script refuses a root that is not its own real path.
+  const dir = realpathSync(mkdtempSync(path.join(tmpdir(), "release-track-wt-")));
   git("worktree", "add", "-q", "--detach", dir, ref);
   try {
     return fn(makeGit(dir));
@@ -204,7 +211,9 @@ function foldFixups(git, commit, fixups) {
 }
 
 // Cherry-picks `list` onto `onto` in a scratch worktree. A conflict only in
-// PATCHES.md takes the picked side: the ledger commit at the end rewrites it.
+// files the replay writes itself resolves: PATCHES.md takes the picked side
+// (the ledger commit at the end rewrites it), and the SDK pins take the side
+// already replayed (the pins commit at the end regenerates them).
 // A patch and the fixups right after it pick as one folded commit.
 // Returns { ok, sha } or { ok: false, conflict: { index, sha, subject, files } };
 // `index` is the patch's last fixup, so a slice up to it keeps the fixups.
@@ -220,13 +229,15 @@ export function replay({ git, onto, list, ledger }) {
       const picked = wt.try("cherry-pick", "--no-commit", "--allow-empty", folded ?? commit.sha);
       if (!picked.ok) {
         const files = conflicted(wt);
-        if (files.length === 0 || files.some((file) => file !== LEDGER)) {
+        if (files.length === 0 || files.some((file) => !GENERATED[file])) {
           wt.try("cherry-pick", "--abort");
           wt.try("reset", "-q", "--hard");
           return { ok: false, conflict: { index: index + fixups.length, sha: commit.sha, subject: commit.subject, files: files.length ? files : ["(no file named) " + picked.out.slice(0, 300)] } };
         }
-        wt("checkout", "--theirs", "--", LEDGER);
-        wt("add", "--", LEDGER);
+        for (const file of files) {
+          wt("checkout", GENERATED[file], "--", file);
+          wt("add", "--", file);
+        }
       }
       index += fixups.length;
       if (wt.try("diff", "--cached", "--quiet").ok) {
@@ -240,6 +251,7 @@ export function replay({ git, onto, list, ledger }) {
       committed.add(commit.fixupOf ?? commit.subject);
       wt.try("cherry-pick", "--quit");
     }
+    refreshPins(wt, onto);
     if (ledger !== undefined) {
       const ledgerPath = path.join(wt.cwd, LEDGER);
       const current = wt.try("cat-file", "-e", `HEAD:${LEDGER}`).ok ? wt.raw("cat-file", "blob", `HEAD:${LEDGER}`) : null;
@@ -251,6 +263,17 @@ export function replay({ git, onto, list, ledger }) {
     }
     return { ok: true, sha: wt("rev-parse", "HEAD") };
   });
+}
+
+// Rewrites the SDK pins for the replayed tree, as upstream's DEVELOPING.md
+// says to after a change to packages/shared or the plugin SDK, and commits
+// them when they changed. A tree without the pins script has nothing to do.
+function refreshPins(wt, onto) {
+  if (!existsSync(path.join(wt.cwd, PINS_SCRIPT))) return;
+  execFileSync("node", [PINS_SCRIPT, wt("rev-parse", "HEAD"), "--write"], { cwd: wt.cwd, stdio: ["ignore", "pipe", "pipe"] });
+  if (wt.try("diff", "--quiet", "--", PINS).ok) return;
+  wt("add", "--", PINS);
+  wt("commit", "-q", "-m", `test(runner-e2e): SDK public input pins for ${onto}\n\nWritten by the release track.`);
 }
 
 function writeLedger(file, text) {
