@@ -1,4 +1,4 @@
-import type { ExecutionAgentQueue, ExecutionProjection } from "@paperclipai/shared";
+import type { ExecutionAgentQueue, ExecutionProjection, ExecutionWakeHold } from "@paperclipai/shared";
 import { agentDetailHref } from "../pages/agent-detail-navigation";
 import { agentRouteRef } from "./utils";
 
@@ -26,4 +26,17 @@ export function agentQueueWaitParts(queue: ExecutionAgentQueue): [string, string
 /** Where the agent's concurrency limit is edited (its run policy, in the Advanced view). */
 export function agentQueueConfigureHref(queue: Pick<ExecutionAgentQueue, "agentId" | "agentName">): string {
   return agentDetailHref(agentRouteRef({ id: queue.agentId, name: queue.agentName }), "advanced");
+}
+
+/** The server's explanation that a run waits for its wake hold to end. */
+export function wakeHoldWaitOf(
+  execution: Pick<ExecutionProjection, "cause" | "wakeHold"> | null | undefined,
+): ExecutionWakeHold | null {
+  return execution?.cause === "wake_hold" && execution.wakeHold ? execution.wakeHold : null;
+}
+
+/** "Comment hold", "until 19:53": the end time in the viewer's local time. */
+export function wakeHoldWaitParts(hold: ExecutionWakeHold, timeZone?: string): [string, string] {
+  const until = new Date(hold.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone });
+  return [hold.kind === "comment" ? "Comment hold" : "Background hold", `until ${until}`];
 }

@@ -43,6 +43,16 @@ export interface ExecutionAgentQueue {
   queuedCount: number;
 }
 
+/**
+ * A queued run held by the wake hold: later comment or background wakes for
+ * the same agent and task join it until `until`, then it starts.
+ */
+export interface ExecutionWakeHold {
+  kind: "comment" | "background";
+  /** ISO time the hold ends and the run may start. */
+  until: string;
+}
+
 /** Presentation of existing execution records, not a second task status machine. */
 export interface ExecutionProjection {
   /** The board can Stop this run now: any queued or running run, or a failed native run whose retry is still pending. */
@@ -72,6 +82,8 @@ export interface ExecutionProjection {
   successorRunId: string | null;
   /** Set when phase is "queued" because the agent's concurrency limit is full (cause "agent_at_capacity"). */
   agentQueue?: ExecutionAgentQueue | null;
+  /** Set when phase is "queued" because the wake hold delays the run (cause "wake_hold"). */
+  wakeHold?: ExecutionWakeHold | null;
 }
 
 /** These incidents require an explicit reconciliation, never a generic Retry. */

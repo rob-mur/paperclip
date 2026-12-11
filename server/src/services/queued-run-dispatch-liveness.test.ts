@@ -7,8 +7,9 @@ import {
   type UndispatchedQueuedRun,
 } from "./queued-run-dispatch-liveness.js";
 
-const run = (runId: string, companyId: string, createdAt: number): UndispatchedQueuedRun =>
-  ({ runId, companyId, agentId: `${runId}-agent`, issueId: null, createdAt: new Date(createdAt) });
+const run = (runId: string, companyId: string, createdAt: number, holdUntil: number | null = null): UndispatchedQueuedRun =>
+  ({ runId, companyId, agentId: `${runId}-agent`, issueId: null, createdAt: new Date(createdAt),
+    holdUntil: holdUntil === null ? null : new Date(holdUntil) });
 
 describe("queued run re-drive schedule", () => {
   it("waits out the bound, then re-drives with a doubling interval up to the cap", () => {
@@ -48,5 +49,14 @@ describe("queued run re-drive schedule", () => {
     expect(schedule.refresh("all", [held, stranded]).nextAt).toBe(now + 30_000);
     expect(schedule.refresh(new Set(["company-held"]), [])).toEqual({ companyIds: [], nextAt: now + 30_000 });
     expect(schedule.refresh(new Set(["company-stranded"]), [])).toEqual({ companyIds: [], nextAt: null });
+  });
+
+  it("re-drives a held wake at its hold end", () => {
+    let now = 2_000_000;
+    const schedule = createQueuedRunRedriveSchedule(() => now);
+    const holdEnd = now + 5 * 60_000;
+    expect(schedule.refresh("all", [run("held", "company-a", now, holdEnd)])).toEqual({ companyIds: [], nextAt: holdEnd });
+    now = holdEnd;
+    expect(schedule.refresh("all", [run("held", "company-a", now - 5 * 60_000, holdEnd)]).companyIds).toEqual(["company-a"]);
   });
 });
