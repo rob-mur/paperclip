@@ -186,6 +186,24 @@ test("a fixup that moves a patch off upstream's lines clears the conflict, and t
   assert.equal(broken[failed.conflict.index].fixupOf, "patch");
 });
 
+test("a fixup folds into its patch when only PATCHES.md conflicts between them", () => {
+  const { git, commit } = repo();
+  commit("base", { "a.txt": "1\n2\n3\n4\n", "PATCHES.md": "rows\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  commit("upstream edits line 1", { "a.txt": "1 upstream\n2\n3\n4\n" });
+  git("tag", "v1.1.0");
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  commit("patch", { "a.txt": "1\nours\n2\n3\n4\n", "PATCHES.md": "rows\npatch row\n" });
+  commit("docs: another row", { "PATCHES.md": "rows\npatch row\nanother row\n" });
+  commit("fixup! patch", { "a.txt": "1\n2\n3\nours\n4\n", "PATCHES.md": "rows\npatch row fixed\nanother row\n" });
+
+  const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
+  const result = replay({ git, onto: "v1.1.0", list });
+  assert.equal(result.ok, true);
+  assert.equal(git.raw("show", `${result.sha}:a.txt`), "1 upstream\n2\n3\nours\n4\n");
+});
+
 test("a change upstream already has replays to nothing and is skipped", () => {
   const { git, commit } = repo();
   commit("base", { "a.txt": "one\n" });

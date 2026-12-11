@@ -140,7 +140,10 @@ of each run.
    is left to the weekly fork check. A row whose check passes is dropped.
 3. **Rebase.** It replays the stack onto the tag in a scratch worktree, then
    pushes the result to `release-track/candidate`. Merges flatten into one
-   line, each `fixup!` commit folds into its patch, a commit that upstream
+   line, each `fixup!` commit folds into its patch (a conflict only in
+   `PATCHES.md` or the pins between a patch and its fixup resolves as below,
+   so the fold does not fall back to the patch without its fixup), a commit
+   that upstream
    already has drops out, and commits that change only `PATCHES.md` give way
    to one ledger commit at the end. Upstream's SDK public input pins
    (`tests/runner-e2e/source-sdk-public-inputs.json`) are generated, so a

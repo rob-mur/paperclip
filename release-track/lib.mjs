@@ -196,14 +196,31 @@ function withWorktree(git, ref, fn) {
 
 const conflicted = (wt) => lines(wt("diff", "--name-only", "--diff-filter=U"));
 
+// After a failed cherry-pick: when every conflicted file is one the replay
+// writes itself, takes the GENERATED side of each and returns []. Otherwise
+// returns the conflicted files (["(no file named) …"] when git named none).
+function resolveGenerated(wt, picked) {
+  const files = conflicted(wt);
+  if (files.length === 0) return ["(no file named) " + picked.out.slice(0, 300)];
+  if (files.some((file) => !GENERATED[file])) return files;
+  for (const file of files) {
+    wt("checkout", GENERATED[file], "--", file);
+    wt("add", "--", file);
+  }
+  return [];
+}
+
 // One commit with a patch and the fixups that follow it in `list` folded in,
 // on the patch's own parent, so it picks as the patch will look after the
 // rebase. A fixup that moves the patch off lines upstream changed then clears
-// the conflict. Returns null when the fixups do not apply on the patch alone.
+// the conflict. A conflict only in files the replay writes itself resolves as
+// in replay(). Returns null when the fixups do not apply on the patch alone.
 function foldFixups(git, commit, fixups) {
   return withWorktree(git, commit.sha, (fold) => {
     for (const fixup of fixups) {
-      if (!fold.try("cherry-pick", "--no-commit", "--allow-empty", fixup.sha).ok) return null;
+      const picked = fold.try("cherry-pick", "--no-commit", "--allow-empty", fixup.sha);
+      if (!picked.ok && resolveGenerated(fold, picked).length) return null;
+      fold.try("cherry-pick", "--quit");
     }
     const tree = fold("write-tree");
     return git("commit-tree", tree, "-p", `${commit.sha}^`, "-m", `folded ${commit.subject}`);
@@ -227,17 +244,11 @@ export function replay({ git, onto, list, ledger }) {
       const folded = fixups.length ? foldFixups(git, commit, fixups) : null;
       if (!folded) fixups = [];
       const picked = wt.try("cherry-pick", "--no-commit", "--allow-empty", folded ?? commit.sha);
-      if (!picked.ok) {
-        const files = conflicted(wt);
-        if (files.length === 0 || files.some((file) => !GENERATED[file])) {
-          wt.try("cherry-pick", "--abort");
-          wt.try("reset", "-q", "--hard");
-          return { ok: false, conflict: { index: index + fixups.length, sha: commit.sha, subject: commit.subject, files: files.length ? files : ["(no file named) " + picked.out.slice(0, 300)] } };
-        }
-        for (const file of files) {
-          wt("checkout", GENERATED[file], "--", file);
-          wt("add", "--", file);
-        }
+      const files = picked.ok ? [] : resolveGenerated(wt, picked);
+      if (files.length) {
+        wt.try("cherry-pick", "--abort");
+        wt.try("reset", "-q", "--hard");
+        return { ok: false, conflict: { index: index + fixups.length, sha: commit.sha, subject: commit.subject, files } };
       }
       index += fixups.length;
       if (wt.try("diff", "--cached", "--quiet").ok) {
