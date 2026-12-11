@@ -17,6 +17,15 @@ on:
         description: Base tag or SHA. Empty finds the newest stable vX.Y.Z tag in the stack's history.
         default: ""
         required: false
+  # The release track calls the gate on its rebased candidate.
+  workflow_call:
+    inputs:
+      stack:
+        type: string
+        required: true
+      base:
+        type: string
+        default: ""
   push:
     branches: [ci/patch-gate]
 
