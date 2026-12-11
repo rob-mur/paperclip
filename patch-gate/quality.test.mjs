@@ -8,6 +8,13 @@ import {
   checkUpstreamRules,
   coverageStatus,
   fixupSubject,
+  gateVitestConfig,
+  mergeLcov,
+  mergeMutationReports,
+  owningProject,
+  rebaseLcov,
+  selectTestGroups,
+  vitestProjects,
   mutateRanges,
   parseAddedLines,
   parseLcov,
@@ -174,4 +181,67 @@ test("the table has one row per patch and escapes pipes", () => {
   assert.match(table, /\| 1 \| `012345678` Fix \\\| thing \|/);
   assert.match(table, /❌ missing Upstream/);
   assert.equal(table.split("\n").filter((line) => /^\| \d/.test(line)).length, 2);
+});
+
+test("the root config's projects list is read", () => {
+  const text = `export default defineConfig({ test: { reporters: ["default"], projects: [\n "packages/shared",\n 'server',\n "ui/",\n ], }, });`;
+  assert.deepEqual(vitestProjects(text), ["packages/shared", "server", "ui"]);
+  assert.deepEqual(vitestProjects("export default {}"), []);
+});
+
+test("a file belongs to the nearest project or config directory", () => {
+  const projects = ["server", "packages/adapter-utils"];
+  const configs = new Set(["packages/paperclip-runner"]);
+  assert.equal(owningProject("server/src/services/heartbeat.ts", projects, configs), "server");
+  assert.equal(owningProject("packages/adapter-utils/src/a/b.ts", projects, configs), "packages/adapter-utils");
+  assert.equal(owningProject("packages/paperclip-runner/src/index.ts", projects, configs), "packages/paperclip-runner");
+  assert.equal(owningProject("scripts/release.mjs", projects, configs), null);
+});
+
+test("a patch runs its own tests and the tests named after its sources, not every importer", () => {
+  const projectOf = (file) => (file.startsWith("server/") ? "server" : file.startsWith("packages/adapter-utils/") ? "packages/adapter-utils" : null);
+  const tests = {
+    "packages/adapter-utils": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts", "packages/adapter-utils/src/other.test.ts"],
+    server: ["server/src/__tests__/heartbeat.ssh.test.ts", "server/src/__tests__/heartbeat-run-completion.test.ts", "server/src/__tests__/issues.test.ts"],
+  };
+  const groups = selectTestGroups({
+    sources: ["packages/adapter-utils/src/sandbox-callback-bridge.ts", "server/src/services/heartbeat.ts", "scripts/x.mjs"],
+    changedTests: ["server/src/__tests__/issues.test.ts"],
+    projectOf,
+    testFilesIn: (dir) => tests[dir] ?? [],
+  });
+  assert.deepEqual(groups, {
+    server: ["server/src/__tests__/heartbeat.ssh.test.ts", "server/src/__tests__/issues.test.ts"],
+    "packages/adapter-utils": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"],
+  });
+});
+
+test("the gate config keeps the project's config and narrows the tests", () => {
+  const text = gateVitestConfig({ hasBaseConfig: true, tests: ["server/src/__tests__/a.test.ts"], dir: "server", root: "/w/server" });
+  assert.match(text, /^import base from "\.\/vitest\.config\.ts";/);
+  assert.match(text, /root: "\/w\/server"/);
+  assert.match(text, /include: \["src\/__tests__\/a\.test\.ts"\]/);
+  assert.match(text, /allowExternal: true/);
+  assert.match(gateVitestConfig({ hasBaseConfig: false, tests: [], dir: "x", root: "/w/x" }), /^const base = \{\};/);
+});
+
+test("lcov from project runs is rebased to the repo and merged", () => {
+  const server = rebaseLcov(parseLcov("SF:src/a.ts\nDA:1,0\nDA:2,1\nend_of_record\nSF:../packages/shared/src/b.ts\nDA:3,0\nend_of_record\n"), "server");
+  assert.deepEqual(Object.keys(server).sort(), ["packages/shared/src/b.ts", "server/src/a.ts"]);
+  const shared = rebaseLcov(parseLcov("SF:src/b.ts\nDA:3,2\nend_of_record\n"), "packages/shared");
+  const merged = mergeLcov(server, shared);
+  assert.equal(merged["packages/shared/src/b.ts"].get(3), 2);
+  assert.equal(merged["server/src/a.ts"].get(1), 0);
+});
+
+test("a mutant killed in any project run counts as killed", () => {
+  const mutant = (status) => ({ status, mutatorName: "BooleanLiteral", replacement: "false", location: { start: { line: 4, column: 2 } } });
+  const merged = mergeMutationReports([
+    { files: { "a.ts": { mutants: [mutant("NoCoverage"), { ...mutant("Survived"), location: { start: { line: 9, column: 1 } } }] } } },
+    { files: { "a.ts": { mutants: [mutant("Killed")] } } },
+  ]);
+  const summary = summarizeMutation(merged);
+  assert.equal(summary.killed, 1);
+  assert.equal(summary.survived, 1);
+  assert.equal(summary.noCoverage, 0);
 });

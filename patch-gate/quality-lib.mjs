@@ -2,6 +2,8 @@
 // patch: the lines it changes against the tree before it (base + the patches
 // before it). See README.md, "Quality gates".
 
+import path from "node:path";
+
 export const THRESHOLDS = {
   // Share of the patch's changed, executable source lines that its tests run.
   coverage: 80,
@@ -290,4 +292,108 @@ export function renderQualityTable(rows, thresholds = THRESHOLDS) {
     out.push(`| ${row.patchIndex} | \`${row.sha.slice(0, 9)}\` ${subject} | ${gateCells(row).join(" | ")} | ${cell(rowVerdict(row) === "incomplete" ? "missing" : rowVerdict(row), rowVerdict(row))} |`);
   }
   return `${out.join("\n")}\n`;
+}
+
+// The `projects` list of the root vitest config: the directories that hold
+// their own test suite.
+export function vitestProjects(rootConfigText) {
+  const block = /projects\s*:\s*\[([\s\S]*?)\]/.exec(rootConfigText);
+  if (!block) return [];
+  return [...block[1].matchAll(/["']([^"']+)["']/g)].map((match) => match[1].replace(/\/+$/, ""));
+}
+
+// The nearest directory above <file> that is a vitest project or has its own
+// vitest config. Null when the file is in no project.
+export function owningProject(file, projects, configDirs = new Set()) {
+  const known = new Set([...projects, ...configDirs]);
+  let dir = path.posix.dirname(file);
+  while (dir !== "." && dir !== "/" && dir !== "") {
+    if (known.has(dir)) return dir;
+    dir = path.posix.dirname(dir);
+  }
+  return null;
+}
+
+const testBase = (file) => path.posix.basename(file).replace(/(\.[^.]+)*\.(test|spec)\.[cm]?[jt]sx?$/, "");
+const sourceBase = (file) => path.posix.basename(file).replace(/\.[cm]?[jt]sx?$/, "");
+
+// The tests to run for a patch, by project: the test files the patch changed,
+// and the tests named after a changed source file (foo.ts -> foo.test.ts,
+// foo.ssh.test.ts). Running only these keeps a patch to its own tests instead
+// of every suite that imports the file.
+export function selectTestGroups({ sources, changedTests, projectOf, testFilesIn }) {
+  const groups = {};
+  const add = (dir, file) => {
+    if (dir === null) return;
+    (groups[dir] ??= new Set()).add(file);
+  };
+  for (const test of changedTests) add(projectOf(test), test);
+  const bySource = {};
+  for (const source of sources) {
+    const dir = projectOf(source);
+    if (dir !== null) (bySource[dir] ??= new Set()).add(sourceBase(source));
+  }
+  for (const [dir, names] of Object.entries(bySource)) {
+    for (const test of testFilesIn(dir)) if (names.has(testBase(test))) add(dir, test);
+  }
+  return Object.fromEntries(Object.entries(groups).map(([dir, files]) => [dir, [...files].sort()]));
+}
+
+// A vitest config, written into <dir>, that keeps the project's own config
+// (aliases, setup files, pool) but runs only <tests> and measures coverage of
+// files outside the project too.
+export function gateVitestConfig({ hasBaseConfig, baseConfigFile = "./vitest.config.ts", tests, dir, root }) {
+  const include = tests.map((test) => path.posix.relative(dir, test));
+  return [
+    hasBaseConfig ? `import base from ${JSON.stringify(baseConfigFile)};` : "const base = {};",
+    "const test = base.test ?? {};",
+    "export default {",
+    "  ...base,",
+    `  root: ${JSON.stringify(root)},`,
+    `  test: { ...test, include: ${JSON.stringify(include)}, coverage: { ...(test.coverage ?? {}), include: undefined, allowExternal: true } },`,
+    "};",
+    "",
+  ].join("\n");
+}
+
+// Lcov parsed with parseLcov in <root>, with paths made relative to the repo.
+export function rebaseLcov(lcov, root) {
+  const out = {};
+  for (const [file, hits] of Object.entries(lcov)) {
+    const absolute = path.posix.isAbsolute(file) ? file : path.posix.join(root, file);
+    out[path.posix.relative(".", absolute)] = hits;
+  }
+  return out;
+}
+
+// Lcov from several runs: a line is covered if any run covered it.
+export function mergeLcov(...runs) {
+  const out = {};
+  for (const run of runs) {
+    for (const [file, hits] of Object.entries(run)) {
+      const merged = (out[file] ??= new Map());
+      for (const [line, count] of hits) merged.set(line, (merged.get(line) ?? 0) + count);
+    }
+  }
+  return out;
+}
+
+const MUTANT_RANK = { Killed: 6, Timeout: 5, Survived: 4, RuntimeError: 3, CompileError: 2, NoCoverage: 1, Ignored: 0 };
+
+// Stryker reports from one run per project, as one report. A mutant that any
+// run killed counts as killed; one that no run's tests reached stays NoCoverage.
+export function mergeMutationReports(reports) {
+  const files = {};
+  for (const report of reports) {
+    for (const [file, result] of Object.entries(report.files ?? {})) {
+      const mutants = (files[file] ??= new Map());
+      for (const mutant of result.mutants ?? []) {
+        const loc = mutant.location?.start ?? {};
+        const key = `${loc.line}:${loc.column}:${mutant.mutatorName}:${mutant.replacement}`;
+        const prior = mutants.get(key);
+        if (!prior || (MUTANT_RANK[mutant.status] ?? 0) > (MUTANT_RANK[prior.status] ?? 0)) mutants.set(key, mutant);
+      }
+    }
+  }
+  return { files: Object.fromEntries(Object.entries(files).map(([file, mutants]) => [file, { mutants: [...mutants.values()] }])) };
 }

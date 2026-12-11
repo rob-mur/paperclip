@@ -30,17 +30,24 @@ import {
   checkUpstreamRules,
   coverageStatus,
   fixupSubject,
+  gateVitestConfig,
   isSourceFile,
   isTestFile,
   LEDGER,
+  mergeLcov,
+  mergeMutationReports,
   mutateRanges,
+  owningProject,
   parseAddedLines,
   parseLcov,
   parseTrailers,
+  rebaseLcov,
   renderQualityTable,
+  selectTestGroups,
   rowVerdict,
   summarizeMutation,
   summarizeSemgrep,
+  vitestProjects,
   THRESHOLDS,
 } from "./quality-lib.mjs";
 
@@ -117,7 +124,7 @@ function staticGates({ planFile, out }) {
 }
 
 // Runs a command with a time limit and keeps its output in <out>/<name>.log.
-function run(name, command, args, { out, timeoutMinutes, env = {} }) {
+function run(name, command, args, { out, timeoutMinutes, env = {}, logName = name }) {
   console.log(`::group::${name}: ${command} ${args.join(" ").slice(0, 500)}`);
   const started = Date.now();
   const result = spawnSync(command, args, {
@@ -127,7 +134,7 @@ function run(name, command, args, { out, timeoutMinutes, env = {} }) {
     env: { ...process.env, ...env },
   });
   const log = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-  writeFileSync(path.join(out, `${name}.log`), log);
+  writeFileSync(path.join(out, `${logName}.log`), log);
   console.log(log.slice(-20_000));
   console.log("::endgroup::");
   const timedOut = result.error?.code === "ETIMEDOUT" || result.signal === "SIGTERM";
@@ -154,66 +161,117 @@ function failedTestFiles(reportFile) {
   return (report.testResults ?? []).filter((result) => result.status === "failed").map((result) => path.relative(process.cwd(), result.name));
 }
 
-function coverage({ changedLines, changedFiles, out }) {
-  const sources = Object.keys(changedLines).filter(isSourceFile);
-  const tests = changedFiles.filter((file) => isTestFile(file) && /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) && existsSync(file));
-  const dir = path.join(out, "coverage");
-  const jsonFile = path.join(out, "vitest.json");
-  const ran = run(
-    "coverage",
-    "node_modules/.bin/vitest",
-    [
-      "related",
-      ...sources,
-      ...tests,
-      "--run",
-      "--passWithNoTests",
-      "--reporter=default",
-      "--reporter=json",
-      `--outputFile.json=${jsonFile}`,
-      "--coverage.enabled",
-      "--coverage.provider=v8",
-      "--coverage.reporter=lcovonly",
-      "--coverage.reportOnFailure",
-      `--coverage.reportsDirectory=${dir}`,
-    ],
-    { out, timeoutMinutes: 40, env: { PAPERCLIP_CI_PROFILE: "false" } },
-  );
-  const failing = failedTestFiles(jsonFile);
-  const lcovFile = path.join(dir, "lcov.info");
-  if (!existsSync(lcovFile)) return { result: { status: "error", error: ran.timedOut ? "timed out" : `vitest exited ${ran.status}, no lcov` }, failing };
-  const lcov = parseLcov(readFileSync(lcovFile, "utf8"));
-  const text = Object.fromEntries(sources.map((file) => [file, existsSync(file) ? readFileSync(file, "utf8") : ""]));
-  const measured = changedLineCoverage({ changedLines, lcov, sources: text });
-  return { result: { status: coverageStatus(measured), ...measured, failingTestFiles: failing, seconds: ran.seconds }, failing };
+const CONFIG_NAMES = ["vitest.config.ts", "vitest.config.mts", "vitest.config.js", "vitest.config.mjs"];
+const GATE_CONFIG = "vitest.patch-gate.config.mts";
+
+// The tests for this patch, by vitest project, each with a gate config that
+// runs only those tests. See selectTestGroups.
+function testGroups({ sources, changedFiles }) {
+  const projects = existsSync("vitest.config.ts") ? vitestProjects(readFileSync("vitest.config.ts", "utf8")) : [];
+  const tracked = lines(git("ls-files"));
+  const configDirs = new Set(tracked.filter((file) => CONFIG_NAMES.includes(path.posix.basename(file))).map((file) => path.posix.dirname(file)).filter((dir) => dir !== "."));
+  const projectOf = (file) => owningProject(file, projects, configDirs);
+  const testFiles = tracked.filter((file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file));
+  const changedTests = changedFiles.filter((file) => /\.(test|spec)\.[cm]?[jt]sx?$/.test(file) && existsSync(file));
+  const groups = selectTestGroups({ sources, changedTests, projectOf, testFilesIn: (dir) => testFiles.filter((file) => file.startsWith(`${dir}/`)) });
+  return Object.entries(groups).map(([dir, tests]) => {
+    const base = CONFIG_NAMES.find((name) => existsSync(path.join(dir, name)));
+    const configFile = path.join(dir, GATE_CONFIG);
+    writeFileSync(configFile, gateVitestConfig({ hasBaseConfig: Boolean(base), baseConfigFile: `./${base}`, tests, dir, root: path.resolve(dir) }));
+    return { dir, tests, configFile };
+  });
 }
 
-function mutation({ changedLines, failing, out }) {
+function coverage({ changedLines, groups, out }) {
+  const sources = Object.keys(changedLines).filter(isSourceFile);
+  const runs = [];
+  const failing = [];
+  const notes = [];
+  let seconds = 0;
+  for (const [index, group] of groups.entries()) {
+    const name = `coverage-${index + 1}`;
+    const dir = path.join(out, name);
+    const jsonFile = path.join(out, `${name}.json`);
+    const ran = run(
+      `${name} (${group.dir}, ${group.tests.length} test files)`,
+      path.resolve("node_modules/.bin/vitest"),
+      [
+        "run",
+        "--config",
+        path.resolve(group.configFile),
+        "--passWithNoTests",
+        "--reporter=default",
+        "--reporter=json",
+        `--outputFile.json=${jsonFile}`,
+        "--coverage.enabled",
+        "--coverage.provider=v8",
+        "--coverage.reporter=lcovonly",
+        "--coverage.reportOnFailure",
+        `--coverage.reportsDirectory=${dir}`,
+      ],
+      { out, timeoutMinutes: 30, env: { PAPERCLIP_CI_PROFILE: "false" }, logName: name },
+    );
+    seconds += ran.seconds;
+    failing.push(...failedTestFiles(jsonFile));
+    const lcovFile = path.join(dir, "lcov.info");
+    if (existsSync(lcovFile)) runs.push(rebaseLcov(parseLcov(readFileSync(lcovFile, "utf8")), group.dir));
+    else notes.push(`${group.dir}: ${ran.timedOut ? "timed out" : `vitest exited ${ran.status}, no lcov`}`);
+  }
+  if (notes.length) return { result: { status: "error", error: notes.join("; "), groups: groups.map(({ dir, tests }) => ({ dir, tests })) }, failing };
+  const text = Object.fromEntries(sources.map((file) => [file, existsSync(file) ? readFileSync(file, "utf8") : ""]));
+  const measured = changedLineCoverage({ changedLines, lcov: mergeLcov(...runs), sources: text });
+  return { result: { status: coverageStatus(measured), ...measured, failingTestFiles: failing, groups: groups.map(({ dir, tests }) => ({ dir, tests })), seconds }, failing };
+}
+
+function mutation({ changedLines, groups, failing, out }) {
   const ranges = mutateRanges(changedLines);
   if (ranges.length === 0) return { status: "n/a", score: null, survived: 0, noCoverage: 0, survivors: [] };
-  // Stryker stops when any related test fails before mutation. Tests that
-  // already failed in the coverage run are taken out of this throwaway
-  // checkout, and the report lists them.
+  // Stryker stops when any test fails before mutation. Tests that already
+  // failed in the coverage run are taken out of this throwaway checkout and
+  // out of the gate configs, and the report lists them.
   for (const file of failing) rmSync(file, { force: true });
-  const reportFile = path.join(out, "mutation.json");
-  const config = {
-    testRunner: "vitest",
-    plugins: ["@stryker-mutator/vitest-runner"],
-    vitest: { related: true, configFile: "vitest.config.ts" },
-    inPlace: true,
-    coverageAnalysis: "perTest",
-    reporters: ["json", "clear-text"],
-    jsonReporter: { fileName: reportFile },
-    tempDirName: path.join(os.tmpdir(), "stryker-tmp"),
-    concurrency: Math.max(1, os.availableParallelism() - 1),
-    timeoutMS: 60_000,
-    cleanTempDir: "always",
-  };
-  const configFile = path.join(os.tmpdir(), "stryker.config.json");
-  writeFileSync(configFile, JSON.stringify(config, null, 2));
-  const ran = run("mutation", "node_modules/.bin/stryker", ["run", configFile, "--mutate", ranges.join(",")], { out, timeoutMinutes: 150 });
-  if (!existsSync(reportFile)) return { status: "error", error: ran.timedOut ? "timed out" : `stryker exited ${ran.status}`, excludedFailingTests: failing };
-  return { ...summarizeMutation(JSON.parse(readFileSync(reportFile, "utf8"))), excludedFailingTests: failing, ranges: ranges.length, seconds: ran.seconds };
+  const reports = [];
+  const notes = [];
+  let seconds = 0;
+  for (const [index, group] of groups.entries()) {
+    const tests = group.tests.filter((test) => !failing.includes(test));
+    if (tests.length === 0) continue;
+    if (tests.length !== group.tests.length) {
+      const base = CONFIG_NAMES.find((name) => existsSync(path.join(group.dir, name)));
+      writeFileSync(group.configFile, gateVitestConfig({ hasBaseConfig: Boolean(base), baseConfigFile: `./${base}`, tests, dir: group.dir, root: path.resolve(group.dir) }));
+    }
+    const name = `mutation-${index + 1}`;
+    const reportFile = path.join(out, `${name}.json`);
+    const config = {
+      testRunner: "vitest",
+      plugins: ["@stryker-mutator/vitest-runner"],
+      vitest: { related: false, configFile: path.resolve(group.configFile) },
+      inPlace: true,
+      coverageAnalysis: "perTest",
+      reporters: ["json", "clear-text"],
+      jsonReporter: { fileName: reportFile },
+      tempDirName: path.join(os.tmpdir(), "stryker-tmp"),
+      concurrency: Math.max(1, os.availableParallelism() - 1),
+      timeoutMS: 60_000,
+      dryRunTimeoutMinutes: 30,
+      cleanTempDir: "always",
+    };
+    const configFile = path.join(os.tmpdir(), `stryker-${index + 1}.config.json`);
+    writeFileSync(configFile, JSON.stringify(config, null, 2));
+    const ran = run(`${name} (${group.dir}, ${tests.length} test files)`, "node_modules/.bin/stryker", ["run", configFile, "--mutate", ranges.join(",")], {
+      out,
+      timeoutMinutes: 90,
+      logName: name,
+    });
+    seconds += ran.seconds;
+    if (existsSync(reportFile)) reports.push(JSON.parse(readFileSync(reportFile, "utf8")));
+    else notes.push(`${group.dir}: ${ran.timedOut ? "timed out" : `stryker exited ${ran.status}`}`);
+  }
+  if (notes.length) return { status: "error", error: notes.join("; "), excludedFailingTests: failing };
+  if (reports.length === 0) return { status: "n/a", score: null, survived: 0, noCoverage: 0, survivors: [], note: "no passing test runs these lines", excludedFailingTests: failing };
+  const merged = mergeMutationReports(reports);
+  writeFileSync(path.join(out, "mutation.json"), JSON.stringify(merged));
+  return { ...summarizeMutation(merged), excludedFailingTests: failing, ranges: ranges.length, seconds };
 }
 
 function dynamicGates({ tree, sha, prev, out }) {
@@ -229,10 +287,11 @@ function dynamicGates({ tree, sha, prev, out }) {
     result.coverage = { status: "n/a", covered: 0, total: 0, pct: null };
     result.mutation = { status: "n/a", score: null, survived: 0, noCoverage: 0, survivors: [] };
   } else {
-    const measured = coverage({ changedLines, changedFiles, out });
+    const groups = testGroups({ sources: Object.keys(changedLines).filter(isSourceFile), changedFiles });
+    const measured = coverage({ changedLines, groups, out });
     result.coverage = measured.result;
     writeFileSync(path.join(out, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
-    result.mutation = mutation({ changedLines, failing: measured.failing, out });
+    result.mutation = mutation({ changedLines, groups, failing: measured.failing, out });
   }
   writeFileSync(path.join(out, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify({ semgrep: result.semgrep.status, coverage: result.coverage.status, mutation: result.mutation.status }));
