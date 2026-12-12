@@ -2,7 +2,7 @@
 // Quality gates for each patch: the lines a patch changes, judged against the
 // tree before it (base + the patches before it). See README.md.
 //
-//   node quality.mjs static --plan <plan.json> --out <quality-static.json>
+//   node quality.mjs static --plan <plan.json> --out <quality-static.json> [--upstream-port]
 //     Run in the stack checkout (full history). Size, trailers, test change and
 //     upstream rules for every patch. Writes the per-patch job matrix to
 //     $GITHUB_OUTPUT as quality_matrix.
@@ -90,7 +90,7 @@ function patchMessages(tree, baseSha) {
   return messages;
 }
 
-function staticGates({ planFile, out }) {
+function staticGates({ planFile, out, upstreamPort }) {
   const plan = JSON.parse(readFileSync(planFile, "utf8"));
   const baseFiles = new Set(lines(git("ls-tree", "-r", "--name-only", plan.baseSha)));
   const rows = [];
@@ -111,7 +111,7 @@ function staticGates({ planFile, out }) {
       sha: tree.sha,
       prev,
       subject: tree.subject,
-      trailers: checkTrailers(trailers, { ledgerOnly: files.length === 0 }),
+      trailers: checkTrailers(trailers, { ledgerOnly: files.length === 0, upstreamPort }),
       tests: checkTests(files, trailers),
       size: checkSize(numstat, baseFiles, trailers),
       rules: files.length === 0 ? { status: "n/a", problems: [], internalRefs: [], comments: [], over1000: [] } : checkUpstreamRules({ messages, addedLines, lineCounts }),
@@ -362,10 +362,11 @@ const { values } = parseArgs({
     prev: { type: "string" },
     static: { type: "string" },
     results: { type: "string" },
+    "upstream-port": { type: "boolean", default: false },
   },
 });
 if (command === "semgrep") semgrep({ prev: values.prev, out: values.out });
-else if (command === "static") staticGates({ planFile: values.plan, out: values.out });
+else if (command === "static") staticGates({ planFile: values.plan, out: values.out, upstreamPort: values["upstream-port"] });
 else if (command === "dynamic") dynamicGates({ tree: values.tree, sha: values.sha, prev: values.prev, out: values.out });
 else if (command === "report") report({ staticFile: values.static, resultsDir: values.results, out: values.out });
 else throw new Error("usage: quality.mjs static|semgrep|dynamic|report ...");
