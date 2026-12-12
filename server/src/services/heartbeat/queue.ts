@@ -213,6 +213,7 @@ import type { HeartbeatServiceOptions } from "../heartbeat.js";
 import type { createHeartbeatRunState } from "./run-state.js";
 import type { createHeartbeatRunPreparation } from "./run-preparation.js";
 import type { HeartbeatRetryDependencies } from "./retries.js";
+import { WAKE_HOLD_CONTEXT_KEY, classifyWakeHold, isWakeHeld, readWakeHoldUntil, wakeHoldOffByEnv, wakeHoldUntil } from "./wake-hold.js";
 import type { HeartbeatRecoveryDependencies, createHeartbeatRecovery } from "./recovery.js";
 import { HEARTBEAT_RUN_TERMINAL_STATUSES } from "./recovery.js";
 import { executeIssuePostCommitActions, type IssuePostCommitAction, type issueService } from "../issues.js";
@@ -248,7 +249,8 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   issuesSvc: Pick<ReturnType<typeof issueService>, "getDependencyReadiness" | "listDependencyReadiness" | "updateForCompany">;
   treeControlSvc: Pick<ReturnType<typeof issueTreeControlService>, "getActivePauseHoldGate">;
   budgets: Pick<ReturnType<typeof budgetService>, "getInvocationBlock">;
-  instanceSettings: Pick<ReturnType<typeof instanceSettingsService>, "getExperimental">;
+  instanceSettings: Pick<ReturnType<typeof instanceSettingsService>, "getExperimental">
+    & Partial<Pick<ReturnType<typeof instanceSettingsService>, "getGeneral">>;
   runDispatch: Pick<ReturnType<typeof createRunDispatch>, "cancelStaleQueuedRun">;
   wakeQueue: Pick<ReturnType<typeof createWakeQueue>, "preflightIssueWake" | "admitIssueWake">;
   activeRunExecutions: Set<string>;
@@ -2612,6 +2614,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             continuesChain: true, triedRunIds: new Set([...triedRunIds, ...triedThisPass]) });
           break;
         }
+        if (isWakeHeld(candidate.contextSnapshot)) continue;
         const start = await reserveAutomaticRunStart(db, candidate, { personOrigin: dispatcher.personOrigin(candidate) });
         if (start.held) continue;
         claimAttempts += 1;
@@ -2677,6 +2680,32 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         activeRunExecutionPromises.delete(execution);
       });
     }
+  }
+
+  async function joinHeldIssueRun(tx: Db, input: {
+    companyId: string; agentId: string; issueId: string; contextSnapshot: Record<string, unknown>;
+    wake: Pick<typeof agentWakeupRequests.$inferInsert, "source" | "triggerDetail" | "reason" | "payload"
+      | "requestedByActorType" | "requestedByActorId" | "idempotencyKey">;
+  }): Promise<typeof heartbeatRuns.$inferSelect | null> {
+    const queued = await tx.select().from(heartbeatRuns).where(and(
+      eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId),
+      eq(heartbeatRuns.status, "queued"),
+      sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${input.issueId}`,
+      sql`${heartbeatRuns.contextSnapshot} ? ${WAKE_HOLD_CONTEXT_KEY}`,
+    )).orderBy(asc(heartbeatRuns.createdAt)).for("update");
+    const held = queued.find((run) => isWakeHeld(run.contextSnapshot));
+    if (!held) return null;
+    const merged = mergeCoalescedContextSnapshot(held.contextSnapshot, input.contextSnapshot,
+      { preserveExistingInteractionContinuation: true });
+    merged[WAKE_HOLD_CONTEXT_KEY] = new Date(readWakeHoldUntil(held.contextSnapshot)!).toISOString();
+    const [run] = await tx.update(heartbeatRuns).set({ contextSnapshot: merged, updatedAt: new Date() })
+      .where(and(eq(heartbeatRuns.id, held.id), eq(heartbeatRuns.status, "queued"))).returning();
+    if (!run) return null;
+    await tx.insert(agentWakeupRequests).values({
+      ...input.wake, companyId: input.companyId, agentId: input.agentId,
+      status: "coalesced", coalescedCount: 1, runId: run.id, finishedAt: new Date(),
+    });
+    return run;
   }
 
   async function listQueuedRunCandidates(agentId: string, cutoff: Date | null): Promise<QueuedRunCandidate[]> {
@@ -5105,6 +5134,23 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 .where(eq(agents.id, agentId));
             }
             return { kind: "skipped" as const };
+          }
+
+          const wakeHoldKind = isConversation(issue) || wakeHoldOffByEnv() ? null : classifyWakeHold({
+            source, triggerDetail, reason, issueId: issue.id, manualUserWake: opts.manualUserWake,
+            hasExactReceipt: Boolean(executionWaitRequestId || receiptRequest || opts.taskRetryRequestId
+              || opts.queuedCommentInterruptId || opts.queuedCommentRequestId),
+          });
+          if (wakeHoldKind) {
+            const joined = opts.allowRunCoalescing === false ? null : await joinHeldIssueRun(tx as unknown as Db, {
+              companyId: agent.companyId, agentId, issueId: issue.id, contextSnapshot: enrichedContextSnapshot,
+              wake: { source, triggerDetail, reason, payload, requestedByActorType: opts.requestedByActorType ?? null,
+                requestedByActorId: opts.requestedByActorId ?? null, idempotencyKey: opts.idempotencyKey ?? null },
+            });
+            if (joined) return { kind: "coalesced" as const, run: joined };
+            const holdUntil = instanceSettings.getGeneral
+              ? wakeHoldUntil(wakeHoldKind, await instanceSettings.getGeneral()) : null;
+            if (holdUntil) enrichedContextSnapshot[WAKE_HOLD_CONTEXT_KEY] = holdUntil.toISOString();
           }
 
           const freshRecovery = await busyRecovery.checkFreshAdmission();
