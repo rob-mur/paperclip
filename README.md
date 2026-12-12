@@ -265,8 +265,12 @@ a stable tag. The code is in `release-track/main.mjs` and
    was built from the same upstream commit and the same `rob/patches`, the
    run stops and stays green.
 2. **Rebase.** It replays `rob/patches` (from its stable base tag) onto the
-   upstream commit, the same way as the release track. It runs no removal
-   checks: patches come out only on the release track. A patch that conflicts
+   upstream commit, the same way as the release track. Of the removal
+   checks it runs only the `ancestor` ones, against the upstream commit. A
+   row whose commit upstream already has comes out of the replay: the release
+   track drops it from the first stable tag with that commit, so the main
+   build is what that release will be. `test` and `manual` checks run only on
+   the release track. The report lists the rows left out. A patch that conflicts
    comes out of the replay and the replay goes on, so one run names every
    broken patch. Each gets the upstream commit that broke it, from a bisect
    over the upstream first-parent range. A patch that does not apply even on

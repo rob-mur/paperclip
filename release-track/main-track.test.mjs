@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { makeGit, replayList } from "./lib.mjs";
-import { mainTagMessage, mainVersion, mainWarnings, nextMainTag, readMainTagMessage, replayEach } from "./main.mjs";
+import { mainChecks, mainTagMessage, mainVersion, mainWarnings, nextMainTag, readMainTagMessage, replayEach } from "./main.mjs";
 
 function repo() {
   const dir = mkdtempSync(path.join(tmpdir(), "mt-test-"));
@@ -129,4 +129,39 @@ test("a patch that fails only because an earlier broken patch came out is not bl
       [2, "depends-on-broken-patch", [1], null],
     ],
   );
+});
+
+test("a patch whose ancestor check passes on upstream comes out of the main replay; other checks do not run", () => {
+  const { git, commit } = repo();
+  commit("base", { "a.txt": "a\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  const supersedes = commit("upstream fixes a its own way", { "a.txt": "upstream a\n" });
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  commit("patch a", { "a.txt": "ours a\n" });
+  commit("patch kept", { "k.txt": "k\n" });
+  commit("patch tested", { "t.txt": "t\n" });
+
+  const entries = [
+    { row: 1, subjects: ["patch a"], check: { kind: "ancestor", commit: supersedes } },
+    { row: 2, subjects: ["patch kept"], check: { kind: "ancestor", commit: null } },
+    { row: 3, subjects: ["patch tested"], check: { kind: "test", files: ["t.test.ts"], name: "t" } },
+  ];
+  // Row 2 names a commit upstream has not got yet: one on the stack only.
+  entries[1].check.commit = git("rev-parse", "stack~1");
+  const { checks, dropRows } = mainChecks({ git, entries, upstream: "upstream" });
+  assert.deepEqual(dropRows, [1]);
+  assert.deepEqual(
+    checks.map(({ row, kind, result }) => [row, kind, result]),
+    [
+      [1, "ancestor", "drop"],
+      [2, "ancestor", "keep"],
+    ],
+  );
+
+  const dropSubjects = entries.filter((entry) => dropRows.includes(entry.row)).flatMap((entry) => entry.subjects);
+  const list = replayList({ git, oldBase: "v1.0.0", stack: "stack", dropSubjects });
+  const result = replayEach({ git, oldBase: "v1.0.0", onto: "upstream", list, entries });
+  assert.equal(result.ok, true);
+  assert.deepEqual(git("log", "--format=%s", `upstream..${result.sha}`).split("\n"), ["patch tested", "patch kept"]);
 });

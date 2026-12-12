@@ -20,8 +20,8 @@
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { LEDGER, makeGit, newestStableTag, parseLedger, replayList } from "./lib.mjs";
-import { mainTagMessage, mainVersion, mainWarnings, nextMainTag, readMainTagMessage, replayEach } from "./main.mjs";
+import { LEDGER, dropFromLedger, makeGit, newestStableTag, parseLedger, replayList } from "./lib.mjs";
+import { mainChecks, mainTagMessage, mainVersion, mainWarnings, nextMainTag, readMainTagMessage, replayEach } from "./main.mjs";
 
 const [command, ...rest] = process.argv.slice(2);
 const { values } = parseArgs({
@@ -82,11 +82,15 @@ function prepare() {
   const oldBase = values["old-base"];
   const ledgerText = git.raw("cat-file", "blob", `${stack}:${LEDGER}`);
   const entries = parseLedger(ledgerText);
-  const list = replayList({ git, oldBase, stack });
+  const { checks, dropRows } = mainChecks({ git, entries, upstream });
+  const dropSubjects = entries.filter((entry) => dropRows.includes(entry.row)).flatMap((entry) => entry.subjects);
+  const list = replayList({ git, oldBase, stack, dropSubjects });
   const subjects = new Set(list.map((commit) => commit.subject));
-  const unmatched = entries.flatMap((entry) => entry.subjects.filter((subject) => !subjects.has(subject)).map((subject) => ({ row: entry.row, subject })));
+  const unmatched = entries
+    .filter((entry) => !dropRows.includes(entry.row))
+    .flatMap((entry) => entry.subjects.filter((subject) => !subjects.has(subject)).map((subject) => ({ row: entry.row, subject })));
 
-  const result = replayEach({ git, oldBase, onto: upstream, list, entries, ledger: ledgerText });
+  const result = replayEach({ git, oldBase, onto: upstream, list, entries, ledger: dropFromLedger(ledgerText, dropRows) });
   const prepared = {
     schema: "main-track.prepare@1",
     stack: values.name || stack,
@@ -94,6 +98,8 @@ function prepare() {
     oldBase,
     upstream: git("rev-parse", `${upstream}^{commit}`),
     entries: entries.map(({ row, subjects: rowSubjects }) => ({ row, subjects: rowSubjects })),
+    checks,
+    dropRows,
     unmatched,
     commits: list.map(({ sha, subject, fixupOf }) => ({ sha, subject, fixupOf: fixupOf ?? null })),
     rebase: result.ok ? { ok: true, sha: result.sha } : { ok: false, conflicts: result.conflicts },
@@ -131,6 +137,8 @@ function report() {
     for (const { row, subject } of prepared.unmatched) out.push(`- row ${row}: ${subject}`);
     out.push("");
   }
+  const dropped = prepared.dropRows ?? [];
+  out.push(dropped.length ? `Left out (upstream already has their \`ancestor\` commit; the release track drops them at the first tag with it): rows ${dropped.join(", ")}.` : "No row left out: upstream has no row's `ancestor` commit yet.", "");
   out.push("### Rebase", "");
   out.push(rebase.ok ? `Clean. Candidate \`${short(rebase.sha)}\`.` : `${rebase.conflicts.length} patch(es) no longer apply.`, "");
   if (warnings.length) {
