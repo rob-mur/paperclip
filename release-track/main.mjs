@@ -3,7 +3,7 @@
 // that the server does not use, and gives early warning of a patch that
 // upstream work is about to break. See README.md, "Main track".
 
-import { findBreakingUpstream, replay } from "./lib.mjs";
+import { findBreakingUpstream, replay, runCheck } from "./lib.mjs";
 
 const CANARY_TAG = /^canary\/v(\d+)\.(\d+)\.(\d+)-canary\.(\d+)$/;
 
@@ -38,6 +38,17 @@ export function mainTagMessage({ tag, upstream, stack, runUrl }) {
 export function readMainTagMessage(message) {
   const field = (name) => new RegExp(`^${name}: ([0-9a-f]{40})$`, "m").exec(message)?.[1] ?? null;
   return { upstream: field("Upstream-commit"), stack: field("Stack") };
+}
+
+// The removal checks the main track runs: only the `ancestor` ones, against
+// the upstream commit. A patch whose upstream commit is already there comes
+// out of the main build, as the release track will drop it from the first
+// tag that has the commit, so the main build is what that release will be.
+// `test` and `manual` checks stay with the release track.
+export function mainChecks({ git, entries, upstream }) {
+  const checks = entries.filter((entry) => entry.check?.kind === "ancestor").map((entry) => runCheck({ git, entry, tag: upstream }));
+  const dropRows = checks.filter((check) => check.result === "drop").map((check) => check.row);
+  return { checks, dropRows };
 }
 
 // The ledger row a stack commit belongs to, or null.
