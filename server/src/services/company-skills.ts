@@ -430,6 +430,8 @@ type SkillActor = {
   userId?: string | null;
 };
 
+const settledBundledSkillHeads = new Set<string>();
+
 type BundledSkillReleaseManifestEntry = {
   id: string;
   releaseName: string;
@@ -3154,6 +3156,29 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     return Promise.all(inventory.map(async (entry) => ({
       ...snapshotFile(entry.path, entry.kind, await fs.readFile(path.join(skillDir, entry.path)), Boolean((await fs.stat(path.join(skillDir, entry.path))).mode & 0o111)),
     })));
+  }
+
+  async function bundledSkillHeadStays(companyId: string, existing: CompanySkill, shippedDir: string,
+    database: DbOrTransaction) {
+    const headId = existing.currentVersionId!;
+    const versions = await database.select(skillVersionMetadataColumns).from(companySkillVersions)
+      .where(and(eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, existing.id)))
+      .orderBy(desc(companySkillVersions.revisionNumber));
+    const head = versions.find(version => !version.releaseId);
+    if (head?.id !== headId || head.authorAgentId || head.authorUserId) return true;
+    const shippedHash = skillSnapshotHash(await collectVersionFileInventoryFromDirectory(shippedDir));
+    for (const version of versions) {
+      if (skillSnapshotHash(await packages.versionFiles(version)) === shippedHash) return true;
+    }
+    return false;
+  }
+
+  async function bundledSkillHeadSettled(companyId: string, existing: CompanySkill, shippedDir: string,
+    database: DbOrTransaction) {
+    if (settledBundledSkillHeads.has(existing.currentVersionId!)) return true;
+    const stays = await bundledSkillHeadStays(companyId, existing, shippedDir, database);
+    if (stays) settledBundledSkillHeads.add(existing.currentVersionId!);
+    return stays;
   }
 
   async function ensureBundledSkillReleases(companyId: string, bundledSkills: CompanySkill[]) {
@@ -6471,8 +6496,10 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       const incomingOwner = asString(incomingMeta.owner);
       const incomingRepo = asString(incomingMeta.repo);
       const incomingKind = asString(incomingMeta.sourceKind);
-      if (existing?.currentVersionId && incomingKind === "paperclip_bundled") {
-        out.push(existing);
+      const bundledWithHead = Boolean(existing?.currentVersionId && incomingKind === "paperclip_bundled");
+      if (bundledWithHead && (!skill.sourceLocator || await bundledSkillHeadSettled(
+        companyId, existing!, normalizeSourceLocatorDirectory(skill.sourceLocator)!, database))) {
+        out.push(existing!);
         continue;
       }
       if (
@@ -6550,7 +6577,12 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
             const concurrent = await getByKey(companyId, skill.key, tx, options);
             return concurrent?.currentVersionId ? concurrent : toCompanySkill((await publish(tx, concurrent)).skill);
           })
-          : toCompanySkill((await publish(database, existing)).skill);
+          : bundledWithHead
+            ? await publish(database, existing).then(result => toCompanySkill(result.skill), async error => {
+              if (!(error instanceof HttpError && error.status === 409)) throw error;
+              return await getByKey(companyId, skill.key, database, options) ?? existing!;
+            })
+            : toCompanySkill((await publish(database, existing)).skill);
         out.push(saved);
         continue;
       }
