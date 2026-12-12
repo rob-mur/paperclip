@@ -18,6 +18,12 @@ const mockIssueService = vi.hoisted(() => ({
   listWakeableBlockedDependents: vi.fn(),
   getWakeableParentAfterChildCompletion: vi.fn(),
   getCurrentScheduledRetry: vi.fn(async (): Promise<{ status: string } | null> => null),
+  getDependencyReadiness: vi.fn(async () => ({
+    blockerIssueIds: [] as string[],
+    unresolvedBlockerIssueIds: [] as string[],
+    unresolvedBlockerCount: 0,
+    isDependencyReady: true,
+  })),
 }));
 
 const mockHeartbeatService = vi.hoisted(() => ({
@@ -565,6 +571,134 @@ describe("issue execution policy routes", () => {
         .patch("/api/issues/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa")
         .send({ status: "done", comment: "Done. Nothing is left for you." });
       expect(res.body.details?.missing).not.toBe("user_question_interaction");
+    });
+  });
+
+  describe("agent moves an issue to blocked", () => {
+    const agentActor = {
+      type: "agent" as const,
+      agentId: "33333333-3333-4333-8333-333333333333",
+      companyId: "company-1",
+      runId: "55555555-5555-4555-8555-555555555555",
+    };
+    const issueId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+    const blockerId = "cccccccc-cccc-4ccc-8ccc-cccccccccccc";
+    // The self-owned note from MAC-177 that never reached the user's inbox.
+    const selfOwnedNote = {
+      owner: { agentId: agentActor.agentId },
+      action: "When the user replies that the Google Cloud Monitoring app is connected, continue.",
+    };
+
+    function givenOpenIssue(overrides: Record<string, unknown> = {}) {
+      const issue = {
+        id: issueId,
+        companyId: "company-1",
+        status: "in_progress",
+        assigneeAgentId: agentActor.agentId,
+        assigneeUserId: null,
+        createdByUserId: "local-board",
+        identifier: "PAP-1010",
+        title: "Connect Google Cloud Monitoring",
+        executionPolicy: null,
+        executionState: null,
+        monitorNextCheckAt: null,
+        ...overrides,
+      };
+      const blocker = { ...issue, id: blockerId, identifier: "PAP-1011", status: "todo" };
+      mockIssueService.getById.mockImplementation(async (id?: string) => (id === blockerId ? blocker : issue));
+      mockIssueService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
+        ...issue,
+        ...patch,
+        updatedAt: new Date(),
+      }));
+    }
+
+    function givenPending(input: { interaction?: boolean; approval?: boolean }) {
+      const defaultFrom = mockDbSelectFrom.getMockImplementation()!;
+      mockDbSelectFrom.mockImplementation((table) => {
+        const name = getTableName(table as Parameters<typeof getTableName>[0]);
+        if (name !== "issue_thread_interactions" && name !== "issue_approvals") {
+          const base = defaultFrom(table) as { where: (...args: never[]) => Record<string, unknown> };
+          return { where: (...args: never[]) => {
+            const query = base.where(...args);
+            return { ...query, limit: () => query };
+          } };
+        }
+        const present = name === "issue_thread_interactions" ? input.interaction : input.approval;
+        const rows = present ? [{ id: "dddddddd-dddd-4ddd-8ddd-dddddddddddd" }] : [];
+        const query: Record<string, unknown> = {
+          limit: () => query,
+          then: (resolve: (rows: unknown[]) => unknown, reject?: (reason: unknown) => unknown) =>
+            Promise.resolve(rows).then(resolve, reject),
+        };
+        const chain: Record<string, unknown> = { where: () => query };
+        chain.innerJoin = () => chain;
+        return chain;
+      });
+    }
+
+    function patchAsAgent(body: Record<string, unknown>) {
+      return createApp(agentActor).then(app => request(app).patch(`/api/issues/${issueId}`).send(body));
+    }
+
+    it("rejects a move whose only wait path is a self-owned unblock note", async () => {
+      givenOpenIssue();
+      givenPending({});
+      const res = await patchAsAgent({ status: "blocked", unblockDescriptor: selfOwnedNote });
+      expect(res.status).toBe(422);
+      expect(res.body.error).toContain(
+        "If you need the user, create a question or confirmation card and move the task to in_review.",
+      );
+      expect(res.body.details).toMatchObject({
+        code: "invalid_issue_disposition",
+        missing: "blocked_wait_path",
+      });
+      expect(mockIssueService.update).not.toHaveBeenCalled();
+    });
+
+    it("allows the move with an unresolved blocking issue", async () => {
+      givenOpenIssue();
+      givenPending({});
+      const res = await patchAsAgent({ status: "blocked", blockedByIssueIds: [blockerId] });
+      expect(res.body.details?.missing).not.toBe("blocked_wait_path");
+      expect(mockIssueService.update).toHaveBeenCalled();
+    });
+
+    it.each([
+      ["a pending card", { interaction: true }],
+      ["a pending approval", { approval: true }],
+    ])("allows the move with %s on the issue", async (_label, pending) => {
+      givenOpenIssue();
+      givenPending(pending);
+      const res = await patchAsAgent({ status: "blocked", unblockDescriptor: selfOwnedNote });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    });
+
+    it("sends a wait on an outside system to in_review with a monitor, as a blocked issue cannot keep one", async () => {
+      givenOpenIssue();
+      givenPending({});
+      const monitor = { nextCheckAt: "2026-12-13T12:00:00.000Z", scheduledBy: "assignee", notes: "Check the vendor status page." };
+      const blocked = await patchAsAgent({ status: "blocked", unblockDescriptor: selfOwnedNote, executionPolicy: { monitor } });
+      expect(blocked.status).toBe(422);
+      expect(mockIssueService.update).not.toHaveBeenCalled();
+      const review = await patchAsAgent({ status: "in_review", executionPolicy: { monitor } });
+      expect(review.status, JSON.stringify(review.body)).toBe(200);
+    });
+
+    it("allows the move when a user is the assignee", async () => {
+      givenOpenIssue({ assigneeAgentId: null, assigneeUserId: "local-board" });
+      givenPending({});
+      const res = await patchAsAgent({ status: "blocked", unblockDescriptor: selfOwnedNote });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+    });
+
+    it("lets a board user block with only an unblock note, as before", async () => {
+      givenOpenIssue();
+      givenPending({});
+      const res = await request(await createApp())
+        .patch(`/api/issues/${issueId}`)
+        .send({ status: "blocked", unblockDescriptor: { owner: "board", action: "Connect the app." } });
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
     });
   });
 
