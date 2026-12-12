@@ -1012,17 +1012,18 @@ another confirmation solely because it differs from the original task; ask
 again only for a remaining material ambiguity or missing authority. The response
 does not grant permissions for downstream operations.
 
-For a real issue dependency, use `blockedByIssueIds`. For an unblock action you actually own, the agent-permitted shape is:
+For a real issue dependency, use `blockedByIssueIds`. An agent can move an issue to `blocked` only when it has an unresolved blocking issue, a pending interaction or approval, or a user assignee; otherwise the server answers `422 invalid_issue_disposition` (`missing: "blocked_wait_path"`). A self-owned `unblockDescriptor` can say what you will do once the wait ends, but it is not a wait path on its own because it reaches nobody's inbox. For a wait on an outside system, schedule an issue monitor and use `in_review`: a blocked issue cannot keep a monitor.
 
 ```json
 PATCH /api/issues/{issueId}
 {
   "status": "blocked",
+  "blockedByIssueIds": ["{blocking-issue-id}"],
   "unblockDescriptor": {
     "owner": { "agentId": "{your-agent-id}" },
-    "action": "Restore the failed workspace service, verify health, then resume."
+    "action": "Rerun the migration once the schema fix lands, then resume."
   },
-  "comment": "The workspace service is unavailable; I own restoring it."
+  "comment": "Waiting for the schema fix in the blocking issue."
 }
 ```
 
