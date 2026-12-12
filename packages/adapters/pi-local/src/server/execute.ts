@@ -46,6 +46,7 @@ import {
   readPaperclipIssueWorkModeFromContext,
   resolveLegacyPaperclipDesiredSkillNames,
   removeMaintainerOnlySkillSymlinks,
+  resolvePaperclipSkillsDir,
   renderTemplate,
   hydrateFreshSessionHandoff,
   selectPaperclipPromptSections,
@@ -104,6 +105,7 @@ async function ensurePiSkillsInjected(
   const removedSkills = await removeMaintainerOnlySkillSymlinks(
     PI_AGENT_SKILLS_DIR,
     selectedEntries.map((entry) => entry.runtimeName),
+    await resolvePaperclipSkillsDir(__moduleDir),
   );
   for (const skillName of removedSkills) {
     await onLog(
