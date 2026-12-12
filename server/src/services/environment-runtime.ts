@@ -45,7 +45,7 @@ import { hasNativeWorkspaceExportResume, releaseCompletedNativeWorkspaceExportRe
 import { createHash, randomUUID } from "node:crypto";
 import { currentControllerProcess } from "./controller-process-identity.js";
 import { pendingCleanupMetadataObjectSql } from "./environment-cleanup-state.js";
-import { and, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { and, eq, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import { companySecrets, companySecretVersions, environmentLeases, heartbeatRuns } from "@paperclipai/db";
 import type {
@@ -4116,6 +4116,35 @@ export function environmentRuntimeService(
 
   return {
     getDriver,
+
+    async confirmReleasedSshRunStops(runIds: string[]): Promise<number> {
+      if (runIds.length === 0) return 0;
+      const rows = await db.select().from(environmentLeases).where(and(
+        inArray(environmentLeases.heartbeatRunId, runIds),
+        eq(environmentLeases.provider, "ssh"),
+        inArray(environmentLeases.status, ["released", "expired", "failed"]),
+        isNotNull(environmentLeases.releasedAt),
+        isNull(environmentLeases.cleanupStatus),
+      ));
+      let confirmed = 0;
+      for (const lease of rows) {
+        if (!lease.environmentId) continue;
+        const environment = await environmentsSvc.getById(lease.environmentId);
+        if (environment?.driver !== "ssh") continue;
+        const termination = await sshRunStopReceipt(db, environment, lease);
+        if (!termination) continue;
+        const updated = await writeEnvironmentCleanup(db, tx => tx.update(environmentLeases).set({
+          cleanupStatus: "success",
+          metadata: sql`coalesce(${environmentLeases.metadata}, '{}'::jsonb) || ${JSON.stringify({ remoteExecutionTermination: termination })}::jsonb`,
+          updatedAt: new Date(),
+        }).where(and(eq(environmentLeases.id, lease.id), eq(environmentLeases.status, lease.status),
+          isNotNull(environmentLeases.releasedAt), isNull(environmentLeases.cleanupStatus)))
+          .returning({ id: environmentLeases.id }),
+        { companyId: lease.companyId, runId: lease.heartbeatRunId ?? undefined, leaseId: lease.id });
+        confirmed += updated.length;
+      }
+      return confirmed;
+    },
 
     async destroyRemoteWorkspaceLease(input: {
       companyId: string; workspaceId: string; leaseId: string; environmentId: string; providerLeaseId: string;
