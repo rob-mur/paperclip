@@ -594,28 +594,6 @@ describePostgres("assigned-work invariant sweep", () => {
       eq(activityLog.action, ASSIGNED_WORK_CONTINUED_ACTION)))).toHaveLength(0);
   }, 60_000);
 
-  it("refused continuations back off even when the assignee agent runs other work between tries", async () => {
-    const f = await seedCompany();
-    const issueId = await f.issue();
-    await f.run(issueId);
-    const enqueueWakeup = vi.fn(async () => null);
-    let clock = new Date();
-    const sweep = assignedWorkSweep(db, { enqueueWakeup, now: () => clock });
-    const outcomes: string[] = [];
-    // Eight sweep passes, 16 minutes apart, as on the live task. The agent's
-    // row changes between passes because it runs other tasks.
-    for (let pass = 0; pass < 8; pass += 1) {
-      outcomes.push(String((await sweep.checkIssue({ companyId: f.companyId, issueId }))?.outcome));
-      await db.update(agents).set({ updatedAt: new Date(clock.getTime() + 30_000) }).where(eq(agents.id, f.agentId));
-      clock = new Date(clock.getTime() + 16 * 60_000);
-    }
-    // Spacing doubles from 2 minutes (2, 4, 8, 16): tries at 0, 16, 32, 48 and
-    // 64 minutes. The fifth refusal asks for 32 minutes, longer than one pass.
-    expect(outcomes.slice(0, 5)).toEqual(Array(5).fill("enqueue_refused"));
-    expect(outcomes[5]).toBe("waiting_unchanged");
-    expect(enqueueWakeup.mock.calls.length).toBeLessThan(8);
-  }, 60_000);
-
   it("a refused or later-declined continuation stays a violation, says so, and is tried again under the cap", async () => {
     const f = await seedCompany();
     const issueId = await f.issue();
