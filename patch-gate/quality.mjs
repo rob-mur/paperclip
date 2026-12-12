@@ -17,7 +17,7 @@
 //     Joins both, writes the job summary and fails if any patch fails.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
@@ -42,6 +42,7 @@ import {
   parseAddedLines,
   parseLcov,
   parseTrailers,
+  readResults,
   rebaseLcov,
   renderQualityTable,
   selectTestGroups,
@@ -331,18 +332,6 @@ function dynamicGates({ tree, sha, prev, out }) {
   }
   writeFileSync(path.join(out, "result.json"), `${JSON.stringify(result, null, 2)}\n`);
   console.log(JSON.stringify({ semgrep: result.semgrep.status, coverage: result.coverage.status, mutation: result.mutation.status }));
-}
-
-function readResults(dir) {
-  const results = {};
-  if (!existsSync(dir)) return results;
-  for (const entry of readdirSync(dir)) {
-    const file = path.join(dir, entry, "result.json");
-    if (!existsSync(file)) continue;
-    const result = JSON.parse(readFileSync(file, "utf8"));
-    results[result.tree] = result;
-  }
-  return results;
 }
 
 function report({ staticFile, resultsDir, out }) {

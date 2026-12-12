@@ -2,6 +2,7 @@
 // patch: the lines it changes against the tree before it (base + the patches
 // before it). See README.md, "Quality gates".
 
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 
 export const THRESHOLDS = {
@@ -455,4 +456,19 @@ export function mergeMutationReports(reports) {
     }
   }
   return { files: Object.fromEntries(Object.entries(files).map(([file, mutants]) => [file, { mutants: [...mutants.values()] }])) };
+}
+
+// The tree results downloaded into `dir`, by tree id. download-artifact puts
+// each artifact in its own folder, but when only one artifact matches it
+// extracts that one straight into `dir`.
+export function readResults(dir) {
+  const results = {};
+  if (!existsSync(dir)) return results;
+  const files = [path.join(dir, "result.json"), ...readdirSync(dir).map((entry) => path.join(dir, entry, "result.json"))];
+  for (const file of files) {
+    if (!existsSync(file)) continue;
+    const result = JSON.parse(readFileSync(file, "utf8"));
+    results[result.tree] = result;
+  }
+  return results;
 }

@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import {
   changedLineCoverage,
@@ -21,6 +24,7 @@ import {
   parseAddedLines,
   parseLcov,
   parseTrailers,
+  readResults,
   renderQualityTable,
   rowVerdict,
   summarizeMutation,
@@ -234,6 +238,20 @@ test("a patch with a missing dynamic result is incomplete, a failing gate fails 
   assert.equal(rowVerdict(row({ mutation: undefined })), "incomplete");
   assert.equal(rowVerdict(row({ size: { status: "warn", lines: 400, upstreamFiles: 1, newFiles: 0, over: [] } })), "pass");
   assert.equal(rowVerdict(row({ semgrep: { status: "fail", findings: [{}] } })), "fail");
+});
+
+test("results are read from one folder per tree, or from the top folder when only one tree ran", () => {
+  const write = (dir, tree) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, "result.json"), JSON.stringify({ tree }));
+  };
+  const many = mkdtempSync(path.join(os.tmpdir(), "quality-results-"));
+  write(path.join(many, "quality-p1"), "p1");
+  write(path.join(many, "quality-p2"), "p2");
+  assert.deepEqual(Object.keys(readResults(many)).sort(), ["p1", "p2"]);
+  const one = mkdtempSync(path.join(os.tmpdir(), "quality-results-"));
+  write(one, "p1");
+  assert.deepEqual(Object.keys(readResults(one)), ["p1"]);
 });
 
 test("the table has one row per patch and escapes pipes", () => {
