@@ -2125,6 +2125,13 @@ const UNROUTED_USER_ASK_ON_DONE_MESSAGE =
   "Create an ask_user_questions or request_confirmation interaction with resolverPolicy human_only and continuationPolicy wake_assignee, " +
   "then move the issue to in_review instead of done. If the comment needs nothing from the user, reword it so it does not ask.";
 
+const UNROUTED_AGENT_BLOCKED_MESSAGE =
+  "invalid_issue_disposition: An agent can move an issue to blocked only when something will end the wait: " +
+  "an unresolved blocking issue (blockedByIssueIds), a pending interaction or approval on the issue, or a user assignee. " +
+  "An unblock note owned by the agent itself reaches nobody's inbox. " +
+  "If you need the user, create a question or confirmation card and move the task to in_review. " +
+  "If you wait on an outside system, schedule an issue monitor and move the task to in_review; a blocked issue cannot keep a monitor.";
+
 function executionPrincipalsEqual(
   left: ParsedExecutionState["currentParticipant"] | null,
   right: ParsedExecutionState["currentParticipant"] | null,
@@ -16000,6 +16007,27 @@ export function issueRoutes(
               "Entering blocked requires unresolved blockers, a pending interaction/approval, or unblockDescriptor",
           });
           return;
+        }
+        // An agent can only name itself as the unblock owner, so a descriptor
+        // alone puts nothing in anyone's inbox. Ask for something that does.
+        if (
+          actor.actorType === "agent" &&
+          !hasUnresolvedBlocker &&
+          !pendingInteraction &&
+          !pendingApproval &&
+          !(updateFields.assigneeUserId === undefined
+            ? existing.assigneeUserId
+            : updateFields.assigneeUserId)
+        ) {
+          throw unprocessable(UNROUTED_AGENT_BLOCKED_MESSAGE, {
+            code: "invalid_issue_disposition",
+            missing: "blocked_wait_path",
+            validWaitPaths: [
+              "unresolved_blocked_by_issue",
+              "pending_issue_thread_interaction_or_approval",
+              "human_assignee_user_id",
+            ],
+          });
         }
       }
       if (
