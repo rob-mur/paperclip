@@ -139,13 +139,16 @@ export const runnerApiReference: Record<string, { section: string; description?:
       {
         "body": {
           "status": "blocked",
+          "blockedByIssueIds": [
+            "{blocking-issue-id}"
+          ],
           "unblockDescriptor": {
             "owner": {
               "agentId": "{your-agent-id}"
             },
-            "action": "Restore the failed workspace service, verify health, then resume."
+            "action": "Rerun the migration once the schema fix lands, then resume."
           },
-          "comment": "The workspace service is unavailable; I own restoring it."
+          "comment": "Waiting for the schema fix in the blocking issue."
         }
       }
     ]
