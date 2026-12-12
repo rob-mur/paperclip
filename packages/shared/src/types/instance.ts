@@ -9,6 +9,10 @@ export interface BackupRetentionPolicy {
   monthlyMonths: (typeof MONTHLY_RETENTION_PRESETS)[number];
 }
 
+/** Minutes a comment or background wake waits before its run starts. */
+export const DEFAULT_WAKE_HOLD_MINUTES = 5;
+export const MAX_WAKE_HOLD_MINUTES = 60;
+
 export const DEFAULT_BACKUP_RETENTION: BackupRetentionPolicy = {
   dailyDays: 7,
   weeklyWeeks: 4,
@@ -32,6 +36,12 @@ export interface InstanceGeneralSettings {
   censorUsernameInLogs: boolean;
   feedbackDataSharingPreference: FeedbackDataSharingPreference;
   backupRetention: BackupRetentionPolicy;
+  /** Hold monitor, retry, repair, recovery and similar background wakes before their run starts. */
+  holdBackgroundWakes: boolean;
+  /** Hold comment and question-card answer wakes before their run starts. */
+  holdCommentWakes: boolean;
+  /** How long a held wake waits, in minutes. */
+  wakeHoldMinutes: number;
   /**
    * Execution policy. Absent/`"any"` = unrestricted; `"kubernetes"` forces the
    * Kubernetes sandbox provider and denies local/ssh execution.
