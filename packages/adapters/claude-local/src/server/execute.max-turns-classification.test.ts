@@ -160,9 +160,11 @@ describe("claude_local failure classification precedence", () => {
 
     const result = await execute(buildContext() as never);
 
+    // Fork patch 4 (MAC-111): a successful result stopped by Paperclip's own
+    // cleanup is reported as a clean exit, not the raw cleanup exit or signal.
     expect(result).toMatchObject({
-      exitCode: stop.exitCode,
-      signal: stop.signal,
+      exitCode: 0,
+      signal: null,
       errorCode: null,
       resultJson: { unmanagedBackgroundTask: terminalResultCleanup },
     });
