@@ -605,11 +605,63 @@ describe("paperclip skill utils", () => {
     await fs.symlink(customSkill, path.join(skillsHome, "release-notes"));
     await fs.symlink(staleMaintainerSkill, path.join(skillsHome, "release"));
 
-    const removed = await removeMaintainerOnlySkillSymlinks(skillsHome, ["paperclip"]);
+    const removed = await removeMaintainerOnlySkillSymlinks(
+      skillsHome,
+      ["paperclip"],
+      path.join(root, "skills"),
+    );
 
     expect(removed).toEqual(["release"]);
     await expect(fs.lstat(path.join(skillsHome, "release"))).rejects.toThrow();
     expect((await fs.lstat(path.join(skillsHome, "paperclip"))).isSymbolicLink()).toBe(true);
     expect((await fs.lstat(path.join(skillsHome, "release-notes"))).isSymbolicLink()).toBe(true);
+  });
+
+  it("keeps device skills that npx skills links into ~/.agents/skills", async () => {
+    const root = await makeTempDir("paperclip-skill-cleanup-home-");
+    cleanupDirs.add(root);
+
+    const home = path.join(root, "home");
+    const repo = path.join(root, "paperclip");
+    const skillsHome = path.join(home, ".claude", "skills");
+    await fs.mkdir(skillsHome, { recursive: true });
+    await fs.mkdir(path.join(home, ".agents", "skills", "ralph"), { recursive: true });
+    await fs.mkdir(path.join(repo, "skills", "paperclip"), { recursive: true });
+    await fs.mkdir(path.join(repo, ".agents", "skills", "release"), { recursive: true });
+
+    await fs.mkdir(path.join(repo, ".agents", "plugins", "notes"), { recursive: true });
+
+    await fs.symlink("../../.agents/skills/ralph", path.join(skillsHome, "ralph"));
+    await fs.symlink(path.join(repo, ".agents", "skills", "release"), path.join(skillsHome, "release"));
+    await fs.symlink(path.join(repo, ".agents", "skills"), path.join(skillsHome, "all-maintainer"));
+    await fs.symlink(path.join(repo, ".agents", "plugins", "notes"), path.join(skillsHome, "notes"));
+
+    const removed = await removeMaintainerOnlySkillSymlinks(
+      skillsHome,
+      ["paperclip"],
+      path.join(repo, "skills"),
+    );
+
+    expect(removed).toEqual(["release"]);
+    expect((await fs.lstat(path.join(skillsHome, "ralph"))).isSymbolicLink()).toBe(true);
+    expect((await fs.lstat(path.join(skillsHome, "all-maintainer"))).isSymbolicLink()).toBe(true);
+    expect((await fs.lstat(path.join(skillsHome, "notes"))).isSymbolicLink()).toBe(true);
+    await expect(fs.lstat(path.join(skillsHome, "release"))).rejects.toThrow();
+  });
+
+  it("removes no skill links when the Paperclip skills dir is unknown", async () => {
+    const root = await makeTempDir("paperclip-skill-cleanup-unknown-");
+    cleanupDirs.add(root);
+
+    const skillsHome = path.join(root, "home", ".claude", "skills");
+    const maintainerSkill = path.join(root, "paperclip", ".agents", "skills", "release");
+    await fs.mkdir(skillsHome, { recursive: true });
+    await fs.mkdir(maintainerSkill, { recursive: true });
+    await fs.symlink(maintainerSkill, path.join(skillsHome, "release"));
+
+    const removed = await removeMaintainerOnlySkillSymlinks(skillsHome, ["paperclip"], null);
+
+    expect(removed).toEqual([]);
+    expect((await fs.lstat(path.join(skillsHome, "release"))).isSymbolicLink()).toBe(true);
   });
 });
