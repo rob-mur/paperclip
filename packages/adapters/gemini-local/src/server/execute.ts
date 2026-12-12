@@ -47,6 +47,7 @@ import {
   readPaperclipIssueWorkModeFromContext,
   resolveLegacyPaperclipDesiredSkillNames,
   removeMaintainerOnlySkillSymlinks,
+  resolvePaperclipSkillsDir,
   parseObject,
   renderTemplate,
   hydrateFreshSessionHandoff,
@@ -165,6 +166,7 @@ async function ensureGeminiSkillsInjected(
   const removedSkills = await removeMaintainerOnlySkillSymlinks(
     skillsHome,
     selectedEntries.map((entry) => entry.runtimeName),
+    await resolvePaperclipSkillsDir(__moduleDir),
   );
   for (const skillName of removedSkills) {
     await onLog(

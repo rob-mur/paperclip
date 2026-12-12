@@ -350,12 +350,9 @@ interface RuntimeMountedSkillSnapshotOptions {
   skillsHome?: string;
 }
 
-function normalizePathSlashes(value: string): string {
-  return value.replaceAll("\\", "/");
-}
-
-function isMaintainerOnlySkillTarget(candidate: string): boolean {
-  return normalizePathSlashes(candidate).includes("/.agents/skills/");
+function isMaintainerOnlySkillTarget(candidate: string, maintainerSkillsDir: string): boolean {
+  const relative = path.relative(maintainerSkillsDir, candidate);
+  return relative.length > 0 && !relative.startsWith("..") && !path.isAbsolute(relative);
 }
 
 function skillLocationLabel(value: string | null | undefined): string | null {
@@ -4932,7 +4929,10 @@ export async function materializePaperclipSkillCopy(
 export async function removeMaintainerOnlySkillSymlinks(
   skillsHome: string,
   allowedSkillNames: Iterable<string>,
+  paperclipSkillsDir: string | null,
 ): Promise<string[]> {
+  if (!paperclipSkillsDir) return [];
+  const maintainerSkillsDir = path.resolve(paperclipSkillsDir, "..", ".agents", "skills");
   const allowed = new Set(Array.from(allowedSkillNames));
   try {
     const entries = await fs.readdir(skillsHome, { withFileTypes: true });
@@ -4950,12 +4950,7 @@ export async function removeMaintainerOnlySkillSymlinks(
       const resolvedLinkedPath = path.isAbsolute(linkedPath)
         ? linkedPath
         : path.resolve(path.dirname(target), linkedPath);
-      if (
-        !isMaintainerOnlySkillTarget(linkedPath) &&
-        !isMaintainerOnlySkillTarget(resolvedLinkedPath)
-      ) {
-        continue;
-      }
+      if (!isMaintainerOnlySkillTarget(resolvedLinkedPath, maintainerSkillsDir)) continue;
 
       await fs.unlink(target);
       removed.push(entry.name);
