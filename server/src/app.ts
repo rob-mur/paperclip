@@ -241,6 +241,7 @@ import {
   resolveManagedBundledPluginKeys,
 } from "./services/bundled-plugins.js";
 import { createBundledPluginPackageResolver } from "./services/bundled-plugin-package.js";
+import { ensureLocalPluginAutoInstalls, parseLocalPluginAutoInstallPaths } from "./services/local-plugin-autoinstall.js";
 import { readDistributionPluginCatalog, distributionPluginActivationGuard } from "./services/distribution-plugin-catalog.js";
 import {
   createPluginWorkerManager,
@@ -1509,7 +1510,18 @@ export async function createApp(
     { reinstallUninstalled: managedAutoInstallKeys !== null, preservePackagePath: managedAutoInstallKeys !== null },
   );
   app.locals.bundledPluginManifestsReady = trackIdleWork(bundledPluginManifestsReady);
-  const bundledPluginsStartup = bundledPluginManifestsReady
+  // Self-hosted only: operator-listed local plugin folders
+  // (PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL) go through the same fail-safe boot
+  // install after the bundled plugins, still before loadAll(). It never
+  // rejects. Whoever waits for the bundled manifests waits for these too.
+  const localPluginManifestsReady = bundledPluginManifestsReady.then(() =>
+    ensureLocalPluginAutoInstalls(
+      managedAutoInstallKeys === null ? parseLocalPluginAutoInstallPaths(process.env) : [],
+      { registry: pluginRegistry, loader, lifecycle, logger },
+    ),
+  );
+  app.locals.bundledPluginManifestsReady = trackIdleWork(localPluginManifestsReady);
+  const bundledPluginsStartup = localPluginManifestsReady
     .then(() => loader.loadAll())
     .then((result) => {
       if (!result) return;
