@@ -40,6 +40,7 @@ describe("OpenCode local skill injection", () => {
   beforeEach(async () => {
     configHome = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-opencode-test-config-"));
     vi.stubEnv("XDG_CONFIG_HOME", configHome);
+    vi.stubEnv("HOME", path.join(configHome, "home"));
   });
 
   afterEach(async () => {

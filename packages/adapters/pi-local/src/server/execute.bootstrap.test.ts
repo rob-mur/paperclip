@@ -1,4 +1,7 @@
-import { describe, expect, it, vi } from "vitest";
+import { mkdtemp, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { runChildProcess, ensureCommandResolvable, resolveCommandForLogs } = vi.hoisted(() => ({
   runChildProcess: vi.fn(async () => ({
@@ -42,6 +45,18 @@ import { execute } from "./execute.js";
 import { ensurePiModelConfiguredAndAvailable } from "./models.js";
 
 describe("pi-local adapter: the configured model is unavailable", () => {
+  let home: string;
+
+  beforeEach(async () => {
+    home = await mkdtemp(path.join(os.tmpdir(), "paperclip-test-home-"));
+    vi.stubEnv("HOME", home);
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(home, { recursive: true, force: true });
+  });
+
   it("reports the failure with the no-provider-work proof instead of throwing", async () => {
     const logs: string[] = [];
 
