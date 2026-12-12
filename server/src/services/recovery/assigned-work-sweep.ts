@@ -772,8 +772,11 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
   }
 
   function stateKey(facts: AssignedWorkFacts, verdict: Extract<AssignedWorkVerdict, { kind: "violation" }>) {
+    // Row timestamps change without the state changing (the agent row's moves
+    // each time the agent runs any task), so they stay out of the key.
     const { updatedAt: _updatedAt, ...issue } = facts.issue;
-    return createHash("sha256").update(JSON.stringify({ reason: verdict.reason, ...facts, issue })).digest("hex").slice(0, 32);
+    const agent = facts.agent ? { status: facts.agent.status, invokable: facts.agent.invokable } : null;
+    return createHash("sha256").update(JSON.stringify({ reason: verdict.reason, ...facts, issue, agent })).digest("hex").slice(0, 32);
   }
 
   async function refusalsInState(issue: IssueRow, key: string, at: Date) {
