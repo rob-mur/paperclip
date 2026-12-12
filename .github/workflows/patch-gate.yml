@@ -17,6 +17,10 @@ on:
         description: Base tag or SHA. Empty finds the newest stable vX.Y.Z tag in the stack's history.
         default: ""
         required: false
+      upstream-port:
+        description: The stack is a patch ported onto upstream master for an upstream PR. Its commits must not carry Upstream or Remove when.
+        type: boolean
+        default: false
   # The release track calls the gate on its rebased candidate.
   workflow_call:
     inputs:
@@ -26,6 +30,9 @@ on:
       base:
         type: string
         default: ""
+      upstream-port:
+        type: boolean
+        default: false
   push:
     branches: [ci/patch-gate]
 
@@ -93,7 +100,12 @@ jobs:
       - name: Quality gates without a build (size, trailers, tests, upstream rules)
         id: quality
         working-directory: stack
-        run: node ../gate/patch-gate/quality.mjs static --plan ../plan.json --out ../quality-static.json
+        env:
+          UPSTREAM_PORT: ${{ inputs.upstream-port }}
+        run: |
+          args=(--plan ../plan.json --out ../quality-static.json)
+          if [ "$UPSTREAM_PORT" = true ]; then args+=(--upstream-port); fi
+          node ../gate/patch-gate/quality.mjs static "${args[@]}"
 
       - name: Upload the plan
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

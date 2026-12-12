@@ -56,6 +56,14 @@ test("a backport passes with Backport-of in place of Upstream", () => {
   assert.equal(result.status, "pass");
 });
 
+test("an upstream port needs no fork trailers and fails if it carries them", () => {
+  assert.deepEqual(checkTrailers(parseTrailers(["Fix a thing"]), { upstreamPort: true }), { status: "n/a", missing: [], reason: "upstream port" });
+  const carried = checkTrailers(parseTrailers(["Fix a thing\n\nUpstream: #1\nRemove when: tag has it"]), { upstreamPort: true });
+  assert.deepEqual(carried, { status: "fail", missing: [], carried: ["Upstream", "Remove when"] });
+  assert.match(renderQualityTable([row({ trailers: carried })]), /must not carry Upstream, Remove when/);
+  assert.match(renderQualityTable([row({ trailers: { status: "n/a", missing: [], reason: "upstream port" } })]), /upstream port/);
+});
+
 test("a prose line that only mentions upstream is not a trailer", () => {
   assert.deepEqual(parseTrailers(["The upstream fix: not merged yet"]), {});
 });

@@ -126,6 +126,13 @@ quality finding does not change the regression verdict above.
 A step that changes only `PATCHES.md` is not a patch: its trailer, test and
 rule gates are `n/a`.
 
+An upstream port is one of our patches on upstream `master`, made for an
+upstream PR. Its commits must not carry our trailers. Run the gate on it with
+`-f upstream-port=true`: Trailers is then `n/a`, and fails only when a commit
+carries `Upstream:`, `Backport-of:` or `Remove when:`. A base on `master` alone
+does not mark a port, because `rob/patches-main` also sits on `master` and
+keeps its trailers.
+
 The patch's tests are the test files it adds or changes, and the tests named
 after a changed source file (`foo.ts` -> `foo.test.ts`, `foo.ssh.test.ts`), in
 the vitest project that holds each file. For each project the `quality` job
@@ -162,6 +169,10 @@ A base run is cached only when all of its lanes produced a result.
 ```sh
 gh workflow run patch-gate.yml --repo rob-mur/paperclip --ref ci/patch-gate \
   -f stack=rob/patches            # optional: -f base=v2026.1207.0
+
+# An upstream port: our patch on an upstream master commit
+gh workflow run patch-gate.yml --repo rob-mur/paperclip --ref ci/patch-gate \
+  -f stack=<port branch> -f base=<master sha> -f upstream-port=true
 ```
 
 A push to `ci/patch-gate` runs the gate on `rob/patches` too. To test the gate

@@ -54,9 +54,14 @@ export function fixupSubject(message) {
 }
 
 // A backport names its upstream PR in `Backport-of:` (PATCHES.md, Commits).
-// A step that changes only the ledger is not a patch.
-export function checkTrailers(trailers, { ledgerOnly = false } = {}) {
+// A step that changes only the ledger is not a patch. An upstream port is our
+// patch on upstream master for an upstream PR, so it must not carry our trailers.
+export function checkTrailers(trailers, { ledgerOnly = false, upstreamPort = false } = {}) {
   if (ledgerOnly) return { status: "n/a", missing: [] };
+  if (upstreamPort) {
+    const carried = ["Upstream", "Backport-of", "Remove when"].filter((key) => trailers[key]);
+    return carried.length ? { status: "fail", missing: [], carried } : { status: "n/a", missing: [], reason: "upstream port" };
+  }
   const missing = [];
   if (!trailers.Upstream && !trailers["Backport-of"]) missing.push("Upstream");
   if (!trailers["Remove when"]) missing.push("Remove when");
@@ -323,7 +328,7 @@ function gateCells(row) {
       : cell("missing", "no result"),
     semgrep ? cell(semgrep.status, semgrep.findings ? `${semgrep.findings.length} new` : semgrep.error ?? "") : cell("missing", "no result"),
     cell(size.status, `${size.lines} lines, ${size.upstreamFiles} upstream files${size.newFiles ? ` + ${size.newFiles} new` : ""}`),
-    cell(trailers.status, trailers.status === "n/a" ? "ledger only" : trailers.missing.length ? `missing ${trailers.missing.join(", ")}` : "Upstream, Remove when"),
+    cell(trailers.status, trailers.status === "n/a" ? trailers.reason ?? "ledger only" : trailers.carried ? `must not carry ${trailers.carried.join(", ")}` : trailers.missing.length ? `missing ${trailers.missing.join(", ")}` : "Upstream, Remove when"),
     cell(rules.status, rules.status === "n/a" ? "ledger only" : rules.problems.length ? rules.problems.join("; ") : "ok"),
   ];
 }
