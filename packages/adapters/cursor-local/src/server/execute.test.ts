@@ -1,7 +1,7 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AdapterExecutionTarget } from "@paperclipai/adapter-utils/execution-target";
 import { runChildProcess } from "@paperclipai/adapter-utils/server-utils";
 import { SANDBOX_INSTALL_COMMAND } from "../index.js";
@@ -147,6 +147,16 @@ function createFreshLeaseSandboxRunner(options: {
 }
 
 describe("cursor execute", () => {
+  let isolatedHome: string;
+  beforeEach(async () => {
+    isolatedHome = await fs.mkdtemp(path.join(os.tmpdir(), "paperclip-cursor-home-"));
+    vi.stubEnv("HOME", isolatedHome);
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await fs.rm(isolatedHome, { recursive: true, force: true });
+  });
+
   it.each([0, 7])("settles legacy step usage only after a clean process exit (%s)", async (exitCode) => {
     setPrepareCursorSandboxCommand.mockReset();
     setPrepareCursorSandboxCommand.mockImplementation(async (input) => ({
