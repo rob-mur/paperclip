@@ -39,6 +39,9 @@ on:
 
 permissions:
   contents: read
+  # The gate's plan job asks for it (dispatch guard); a called workflow gets
+  # no more than its caller.
+  actions: read
 
 concurrency:
   group: main-track

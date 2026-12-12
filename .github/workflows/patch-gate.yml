@@ -53,6 +53,12 @@ jobs:
     name: Plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # actions: read lets the dispatch guard list the other runs. The release
+    # and main tracks grant it too, as a called workflow gets no more than its
+    # caller.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       cache_key: ${{ steps.plan.outputs.cache_key }}
@@ -75,8 +81,19 @@ jobs:
           path: gate
           persist-credentials: false
 
+      # GitHub Free runs at most 20 jobs at a time for the account. A dispatch
+      # while another gate runs would hold those slots for hours and starve
+      # fork PR CI (MAC-969), so it is refused. The release and main tracks
+      # call this workflow, so for them github.workflow is not "Patch gate"
+      # and they skip this step.
+      - name: Refuse when another gate run is active
+        if: github.workflow == 'Patch gate' && github.event_name == 'workflow_dispatch'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node gate/patch-gate/dispatch-guard.mjs
+
       - name: Test the gate itself
-        run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs
+        run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs gate/patch-gate/dispatch-guard.test.mjs
 
       - name: Plan the trees
         id: plan
