@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { runTaskContextColumn } from "./run-task-binding.js";
-import { WORKSPACE_BUSY_RETRY_REASON } from "../modules/run-dispatch/domain/wake-context.js";
+import { WORKSPACE_BUSY_RETRY_REASON } from "../modules/run-dispatch/index.js";
 import {
   agentWakeupRequests,
   chatActions,
