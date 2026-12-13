@@ -39,11 +39,20 @@ on:
 permissions:
   contents: read
 
-# One run per stack and gate branch: a push to ci/patch-gate must not cancel a
-# run started from a pull request branch, and the other way round.
+# One gate at a time for the whole account, in a fair queue. GitHub Free runs
+# at most 20 jobs at a time, and one gate fans out to about 40 lane jobs, so
+# two gates at once starve fork PR CI (MAC-969). Dispatched and pushed runs,
+# and the release and main tracks, share the group patch-gate-slot. queue: max
+# keeps up to 100 runs waiting and starts them first in, first out, so a
+# dispatch made while a gate runs waits for its turn and is never refused or
+# dropped (MAC-1205).
+#
+# When a track calls this workflow, the track already holds the slot, and
+# github.workflow is the track's name. The called gate then takes a group of
+# its own, so it does not wait on its caller.
 concurrency:
-  group: patch-gate-${{ inputs.stack || 'rob/patches' }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow == 'Patch gate' && 'patch-gate-slot' || format('patch-gate-called-{0}-{1}', github.run_id, github.run_attempt) }}
+  queue: max
 
 env:
   STACK: ${{ inputs.stack || 'rob/patches' }}
@@ -53,12 +62,6 @@ jobs:
     name: Plan
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    # actions: read lets the dispatch guard list the other runs. The release
-    # and main tracks grant it too, as a called workflow gets no more than its
-    # caller.
-    permissions:
-      contents: read
-      actions: read
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       cache_key: ${{ steps.plan.outputs.cache_key }}
@@ -81,19 +84,8 @@ jobs:
           path: gate
           persist-credentials: false
 
-      # GitHub Free runs at most 20 jobs at a time for the account. A dispatch
-      # while another gate runs would hold those slots for hours and starve
-      # fork PR CI (MAC-969), so it is refused. The release and main tracks
-      # call this workflow, so for them github.workflow is not "Patch gate"
-      # and they skip this step.
-      - name: Refuse when another gate run is active
-        if: github.workflow == 'Patch gate' && github.event_name == 'workflow_dispatch'
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node gate/patch-gate/dispatch-guard.mjs
-
       - name: Test the gate itself
-        run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs gate/patch-gate/dispatch-guard.test.mjs
+        run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs
 
       - name: Plan the trees
         id: plan

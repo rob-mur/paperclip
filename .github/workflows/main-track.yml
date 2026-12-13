@@ -39,13 +39,11 @@ on:
 
 permissions:
   contents: read
-  # The gate's plan job asks for it (dispatch guard); a called workflow gets
-  # no more than its caller.
-  actions: read
 
+# The track runs the gate, so it waits in the gate's queue (see patch-gate.yml).
 concurrency:
-  group: main-track
-  cancel-in-progress: false
+  group: patch-gate-slot
+  queue: max
 
 env:
   STACK: ${{ inputs.stack || 'rob/patches' }}
