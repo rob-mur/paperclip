@@ -631,8 +631,10 @@ describe("issue execution policy routes", () => {
           then: (resolve: (rows: unknown[]) => unknown, reject?: (reason: unknown) => unknown) =>
             Promise.resolve(rows).then(resolve, reject),
         };
-        const chain: Record<string, unknown> = { where: () => query };
-        chain.innerJoin = () => chain;
+        const chain: { where: () => typeof query; innerJoin: () => unknown } = {
+          where: () => query,
+          innerJoin: () => chain,
+        };
         return chain;
       });
     }
