@@ -13,7 +13,6 @@ import {
 import { buildSshSpawnTarget, type SshRemoteExecutionSpec } from "./ssh.js";
 import { redactCommandText } from "./command-redaction.js";
 import { paperclipChatFilePreparationDelivery } from "./chat-file-delivery.js";
-import { withoutModelHiddenRunIds } from "./model-facing-history.js";
 import {
   CONTINUATION_HANDOFF_NOTE,
   compactPromptData,
@@ -21,6 +20,7 @@ import {
   referToShownBodies,
   renderFreshSessionHandoffOnce,
 } from "./prompt-once.js";
+import { withoutModelHiddenRunIds } from "./model-facing-history.js";
 import {
   PAPERCLIP_RUNNER_PERMISSION_CAPABILITIES,
   resolvePaperclipRunnerModel,
@@ -2370,13 +2370,13 @@ function renderPaperclipWakePromptBody(
     // task disposition and child-delegation instructions conflict with it.
     conversationMode?: boolean;
     nativeWakeReaderAvailable?: boolean;
+    // The raw "Fresh session handoff" markdown when it is in the same prompt.
+    // Bodies it shows are referred to by ID instead of repeated (MAC-854).
+    freshSessionHandoffMarkdown?: string;
     // Set by adapters whose prompt already carries the task-context markdown
     // (the authoritative, uncapped brief) so the description is not delivered
     // twice in one prompt.
     suppressIssueDescription?: boolean;
-    // The raw "Fresh session handoff" markdown when it is in the same prompt.
-    // Bodies it shows are referred to by ID instead of repeated (MAC-854).
-    freshSessionHandoffMarkdown?: string;
   } = {},
 ): string {
   const normalized = normalizePaperclipWakePayload(value);
