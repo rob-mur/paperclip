@@ -7,8 +7,8 @@ import { formatDurationWords } from "@/lib/issue-chat-messages";
 import { isCommandTool } from "@/lib/transcriptPresentation";
 import { isTerminalRunStatus } from "@/components/task-chat/transcript-adapter";
 import { useTaskChatShimmer } from "./TaskChatShimmer";
-import { AgentQueueWait } from "@/components/AgentQueueWait";
-import { agentQueueWaitOf } from "@/lib/agent-queue-wait";
+import { AgentQueueWait, WakeHoldWait } from "@/components/AgentQueueWait";
+import { agentQueueWaitOf, wakeHoldWaitOf } from "@/lib/agent-queue-wait";
 import { WAITING_TO_START_LABEL, useWaitingToStart } from "./useWaitingToStart";
 
 /**
@@ -65,13 +65,14 @@ export function TaskChatLiveRunPill({
   const active = !isTerminalRunStatus(status);
   const shimmer = useTaskChatShimmer("working");
   const agentQueue = status === "queued" ? agentQueueWaitOf(execution) : null;
+  const wakeHold = status === "queued" ? wakeHoldWaitOf(execution) : null;
   // A specific server hold (maintenance, agent setup) names the wait instead of "Working".
   const holdLabel = status === "queued" && execution?.cause ? execution.label : null;
   // Past the startup grace period with no named hold, the turn says it waits.
   const waitingToStart = useWaitingToStart(status === "queued" && !holdLabel && !agentQueue, startedAtMs);
   // One shared page-wide ticker drives the live elapsed readout, matching the
   // default view's `useLiveElapsed`.
-  useSecondTick(active && startedAtMs != null && !agentQueue);
+  useSecondTick(active && startedAtMs != null && !agentQueue && !wakeHold);
 
   const elapsedMs =
     startedAtMs == null ? null : (active ? Date.now() : finishedAtMs ?? Date.now()) - startedAtMs;
@@ -81,6 +82,14 @@ export function TaskChatLiveRunPill({
   const failed = ["failed", "timed_out", "cancelled", "interrupted"].includes(status);
   const verb = active ? holdLabel ?? (waitingToStart ? WAITING_TO_START_LABEL : "Working") : failed ? "Stopped" : "Worked";
   const suffix = elapsed ? `for ${elapsed}` : null;
+
+  if (wakeHold) {
+    return (
+      <div className="flex min-w-0 items-center gap-2 py-2" data-testid="task-chat-live-run-pill">
+        <WakeHoldWait hold={wakeHold} />
+      </div>
+    );
+  }
 
   if (agentQueue) {
     return (

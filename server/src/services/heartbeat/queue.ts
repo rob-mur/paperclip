@@ -215,7 +215,7 @@ import type { HeartbeatServiceOptions } from "../heartbeat.js";
 import type { createHeartbeatRunState } from "./run-state.js";
 import type { createHeartbeatRunPreparation } from "./run-preparation.js";
 import type { HeartbeatRetryDependencies } from "./retries.js";
-import { WAKE_HOLD_CONTEXT_KEY, classifyWakeHold, isWakeHeld, readWakeHoldUntil, wakeHoldOffByEnv, wakeHoldUntil } from "./wake-hold.js";
+import { WAKE_HOLD_CONTEXT_KEY, WAKE_HOLD_KIND_CONTEXT_KEY, classifyWakeHold, isWakeHeld, readWakeHoldUntil, wakeHoldOffByEnv, wakeHoldUntil } from "./wake-hold.js";
 import type { HeartbeatRecoveryDependencies, createHeartbeatRecovery } from "./recovery.js";
 import { HEARTBEAT_RUN_TERMINAL_STATUSES } from "./recovery.js";
 import { executeIssuePostCommitActions, type IssuePostCommitAction, type issueService } from "../issues.js";
@@ -2762,6 +2762,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     const merged = mergeCoalescedContextSnapshot(held.contextSnapshot, input.contextSnapshot,
       { preserveExistingInteractionContinuation: true });
     merged[WAKE_HOLD_CONTEXT_KEY] = new Date(readWakeHoldUntil(held.contextSnapshot)!).toISOString();
+    const heldKind = (held.contextSnapshot as Record<string, unknown> | null)?.[WAKE_HOLD_KIND_CONTEXT_KEY];
+    if (heldKind) merged[WAKE_HOLD_KIND_CONTEXT_KEY] = heldKind;
     const [run] = await tx.update(heartbeatRuns).set({ contextSnapshot: merged, updatedAt: new Date() })
       .where(and(eq(heartbeatRuns.id, held.id), eq(heartbeatRuns.status, "queued"))).returning();
     if (!run) return null;
@@ -5269,7 +5271,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             if (joined) return { kind: "coalesced" as const, run: joined };
             const holdUntil = instanceSettings.getGeneral
               ? wakeHoldUntil(wakeHoldKind, await instanceSettings.getGeneral()) : null;
-            if (holdUntil) enrichedContextSnapshot[WAKE_HOLD_CONTEXT_KEY] = holdUntil.toISOString();
+            if (holdUntil) {
+              enrichedContextSnapshot[WAKE_HOLD_CONTEXT_KEY] = holdUntil.toISOString();
+              enrichedContextSnapshot[WAKE_HOLD_KIND_CONTEXT_KEY] = wakeHoldKind;
+            }
           }
 
           const freshRecovery = await busyRecovery.checkFreshAdmission();

@@ -6,6 +6,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { runningProcesses } from "../adapters/index.ts";
+import { executionProjectionForRun } from "../services/execution-projection.ts";
 import { createOwnershipReportState, runOwnershipReconciliationPass } from "../services/recovery/ownership-invariant-report.ts";
 
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async () => ({
@@ -196,6 +197,35 @@ const MINUTE = 60_000;
     } finally {
       process.env.PAPERCLIP_WAKE_HOLD = "on";
     }
+  });
+
+  it.each([
+    ["comment", (f: Awaited<ReturnType<typeof seed>>) => comment(f)],
+    ["background", (f: Awaited<ReturnType<typeof seed>>) => monitorWake(f)],
+  ] as const)("shows a %s hold and its end time on the waiting run", async (kind, wake) => {
+    const f = await seed();
+    await wake(f);
+    const [held] = await runsOf(f.agentId);
+    const until = new Date(String(held.contextSnapshot?.wakeHoldUntil)).toISOString();
+
+    expect(await executionProjectionForRun(db, f.companyId, held.id)).toMatchObject({
+      phase: "queued", cause: "wake_hold", wakeHold: { kind, until } });
+
+    // A later wake of either kind joins the run and keeps the hold it is in.
+    await elapse(f, MINUTE);
+    await comment(f);
+    await monitorWake(f);
+    const [joined] = await runsOf(f.agentId);
+    expect(joined.id).toBe(held.id);
+    const joinedUntil = new Date(String(joined.contextSnapshot?.wakeHoldUntil)).toISOString();
+    expect(await executionProjectionForRun(db, f.companyId, held.id)).toMatchObject({
+      cause: "wake_hold", wakeHold: { kind, until: joinedUntil } });
+
+    // Once the hold is over, the run no longer shows it.
+    await elapse(f, 5 * MINUTE);
+    const after = await executionProjectionForRun(db, f.companyId, held.id);
+    expect(after?.cause).not.toBe("wake_hold");
+    expect(after?.wakeHold ?? null).toBeNull();
   });
 
   it("does not report a held run as undispatched until its hold has been over for the grace time", async () => {

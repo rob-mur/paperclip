@@ -23,6 +23,7 @@ import { hasPendingRunCleanup } from "./execution-blocker.js";
 import { isAgentAwaitingSetup } from "../modules/agent-lifecycle/index.js";
 import { NATIVE_RESPONSE_WAKE_WAITING_REASON } from "./native-runtime/status-arbiter.js";
 import { agentQueueLinesForRuns } from "./heartbeat/queued-run-line.js";
+import { readActiveWakeHold } from "./heartbeat/wake-hold.js";
 import { isAcknowledgedLegacyUserStop, runStopPresentationJson } from "./run-cancellation.js";
 const MAX_PREDECESSOR_CLEANUP_CHECKS = 16;
 const ANOTHER_ROUTINE_TASK = "another task in this routine";
@@ -49,6 +50,8 @@ const executionRunColumns = {
   contextSnapshot: sql<Record<string, unknown>>`jsonb_build_object(
     'issueId', ${heartbeatRuns.contextSnapshot}->'issueId',
     'wakeReason', ${heartbeatRuns.contextSnapshot}->'wakeReason',
+    'wakeHoldUntil', ${heartbeatRuns.contextSnapshot}->'wakeHoldUntil',
+    'wakeHoldKind', ${heartbeatRuns.contextSnapshot}->'wakeHoldKind',
     'failureRetriesBeforeAiConnectionWait', ${heartbeatRuns.contextSnapshot}->'failureRetriesBeforeAiConnectionWait',
     'failureRetriesBeforeWorkspaceWait', ${heartbeatRuns.contextSnapshot}->'failureRetriesBeforeWorkspaceWait',
     'executionRetryAccounting', ${heartbeatRuns.contextSnapshot}->'executionRetryAccounting')`,
@@ -596,6 +599,14 @@ export function projectExecution(
     projection.cause = "previous_run_settling";
     projection.nextAction = "The previous run on this task is still releasing its runner. This turn starts automatically when it settles.";
     return set("queued", "Waiting for previous run to stop");
+  }
+  // Checked before the agent's limit: a free slot would not start a held run.
+  const wakeHold = run.status === "queued" && !run.startedAt ? readActiveWakeHold(run.contextSnapshot, now.getTime()) : null;
+  if (wakeHold) {
+    projection.cause = "wake_hold";
+    projection.wakeHold = wakeHold;
+    projection.nextAction = `New ${wakeHold.kind === "comment" ? "comments" : "background wakes"} for this task join this turn until the hold ends. It then starts automatically.`;
+    return set("queued", wakeHold.kind === "comment" ? "Comment hold" : "Background hold");
   }
   // Checked before the agent's limit: a free slot would not start this run.
   if (run.status === "queued" && !run.startedAt && routineHolder) {
