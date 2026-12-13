@@ -14733,7 +14733,9 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
     expect(mockAdapterExecute).not.toHaveBeenCalled();
   });
 
-  it("defers exhausted automatic ancestry without claiming a close or launching work", async () => {
+  // Fork patch 30 (MAC-1156): a walk that runs out of hops never clears, so
+  // the claim fails the run instead of keeping it queued for ever.
+  it("fails exhausted automatic ancestry at claim without claiming a close or launching work", async () => {
     const source = await seedCommittedChatControlStop();
     let parentId = source.runId;
     for (let index = 0; index < 64; index++)
@@ -14756,7 +14758,11 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
           .from(heartbeatRuns)
           .where(eq(heartbeatRuns.id, parentId))
       )[0],
-    ).toMatchObject({ status: "queued", startedAt: null, errorCode: null });
+    ).toMatchObject({
+      status: "failed",
+      startedAt: null,
+      errorCode: CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE,
+    });
     expect(mockAdapterExecute).not.toHaveBeenCalled();
   });
 
