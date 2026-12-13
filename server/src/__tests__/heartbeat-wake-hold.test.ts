@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { agents, agentWakeupRequests, authUsers, companies, companyMemberships, createDb, heartbeatRuns, issueComments, issues } from "@paperclipai/db";
+import { agents, agentWakeupRequests, authUsers, companies, companyMemberships, createDb, heartbeatRuns, issueComments, issues, issueThreadInteractions } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
@@ -226,6 +226,45 @@ const MINUTE = 60_000;
     const after = await executionProjectionForRun(db, f.companyId, held.id);
     expect(after?.cause).not.toBe("wake_hold");
     expect(after?.wakeHold ?? null).toBeNull();
+  });
+
+  // MAC-1074: in review, no review participant guards the latest run, so the
+  // answered card's continuation sweep retried the cancelled run.
+  it.each(["in_progress", "in_review"] as const)("a user cancel of a held question-answer run on an %s task queues no retry, and a later comment still starts a run", async (status) => {
+    const f = await seed();
+    await db.update(issues).set({ status }).where(eq(issues.id, f.issueId));
+    // The answer is older than the continuation sweep's 2-minute grace.
+    const [interaction] = await db.insert(issueThreadInteractions).values({ companyId: f.companyId, issueId: f.issueId,
+      createdByAgentId: f.agentId, kind: "ask_user_questions", status: "answered", title: "Which way?",
+      resolvedByUserId: f.userId, resolvedAt: new Date(Date.now() - 3 * MINUTE),
+      payload: { version: 1, questions: [{ id: "q", prompt: "Which way?", selectionMode: "single", options: [{ id: "a", label: "A" }] }] },
+      result: { version: 1, answers: [{ questionId: "q", optionIds: ["a"] }] } }).returning();
+    await heartbeat.wakeup(f.agentId, {
+      source: "automation", triggerDetail: "system", reason: "issue_commented",
+      payload: { issueId: f.issueId, interactionId: interaction.id },
+      requestedByActorType: "user", requestedByActorId: f.userId,
+      contextSnapshot: { issueId: f.issueId, taskId: f.issueId, taskKey: f.issueId, wakeReason: "issue_commented",
+        source: "issue.interaction.respond", mutation: "interaction", interactionId: interaction.id,
+        interactionKind: "ask_user_questions", interactionStatus: "answered" },
+    });
+    const [held] = await runsOf(f.agentId);
+    expect(held).toMatchObject({ status: "queued", contextSnapshot: expect.objectContaining({ wakeHoldUntil: expect.any(String) }) });
+    expect(await heartbeat.cancelRun(held.id, "Cancelled by a board operator", {
+      resultJson: { cancelledByActorType: "user", cancelledByUserId: f.userId },
+    })).toMatchObject({ status: "cancelled" });
+    await heartbeat.drainActiveRunExecutions();
+    await heartbeat.reconcileStrandedAssignedIssues({ companyId: f.companyId });
+    await heartbeat.checkAssignedWorkInvariant({ companyId: f.companyId, issueId: f.issueId });
+    await heartbeat.drainActiveRunExecutions();
+    expect(await runsOf(f.agentId)).toEqual([expect.objectContaining({ id: held.id, status: "cancelled" })]);
+    expect(mockAdapterExecute).not.toHaveBeenCalled();
+
+    const later = await comment(f);
+    await elapse(f, 5 * MINUTE + 1_000);
+    await dispatch(f);
+    expect(await startedRunsOf(f.agentId)).toEqual([expect.objectContaining({ status: "succeeded",
+      contextSnapshot: expect.objectContaining({ wakeCommentIds: expect.arrayContaining([later]) }) })]);
+    expect(mockAdapterExecute).toHaveBeenCalledOnce();
   });
 
   it("does not report a held run as undispatched until its hold has been over for the grace time", async () => {
