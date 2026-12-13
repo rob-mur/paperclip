@@ -126,8 +126,11 @@ that work reaches a stable tag. It is the `main-track.yml` workflow on branch
 daily routine starts it once a day, after the release track.
 
 1. **Rebase.** The track replays `rob/patches` onto the tip of upstream
-   `master`, the same way as the release track, but it drops no patch: patches
-   come out only on the release track. If upstream and `rob/patches` have not
+   `master`, the same way as the release track. Of the removal checks it runs
+   only the `ancestor` ones: a row whose upstream commit is already on
+   `master` is left out of the main build, as the release track will drop it
+   from the first stable tag with that commit (MAC-1035). It drops nothing
+   from `rob/patches`: patches come out only on the release track. If upstream and `rob/patches` have not
    changed since the last main build, the run stops there.
 2. **Gate.** The patch gate runs on the result, with the upstream commit as
    its base.
