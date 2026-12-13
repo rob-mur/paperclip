@@ -430,9 +430,10 @@ import {
   workspaceFileRefSchema,
   isUuidLike,
   type ExecutionAgentQueue,
+  type ExecutionWakeHold,
 } from "@paperclipai/shared";
 import { AgentQueueWaitChip } from "@/components/AgentQueueWait";
-import { agentQueueWaitOf, isWaitingToStart } from "@/lib/agent-queue-wait";
+import { agentQueueWaitOf, isWaitingToStart, wakeHoldWaitOf } from "@/lib/agent-queue-wait";
 import { taskStatusIconProps } from "@/lib/task-status-presentation";
 import { openSafeUrl } from "@/lib/safe-url";
 
@@ -540,8 +541,8 @@ export function shouldScrollIssueDetailToTopOnNavigation(input: {
   return input.previousIssueId !== input.nextIssueId;
 }
 
-type LiveRunSummary = { count: number; waitingOnly: boolean; agentQueue: ExecutionAgentQueue | null };
-const EMPTY_LIVE_RUN_SUMMARY: LiveRunSummary = { count: 0, waitingOnly: false, agentQueue: null };
+type LiveRunSummary = { count: number; waitingOnly: boolean; agentQueue: ExecutionAgentQueue | null; wakeHold: ExecutionWakeHold | null };
+const EMPTY_LIVE_RUN_SUMMARY: LiveRunSummary = { count: 0, waitingOnly: false, agentQueue: null, wakeHold: null };
 
 function summarizeLiveRuns(
   runs: ReadonlyArray<Pick<LiveRunForIssue | ActiveRunForIssue, "status" | "startedAt" | "execution">>,
@@ -551,6 +552,7 @@ function summarizeLiveRuns(
     count: runs.length,
     waitingOnly: runs.every(run => isWaitingToStart(run)),
     agentQueue: runs.map(run => agentQueueWaitOf(run.execution)).find(Boolean) ?? null,
+    wakeHold: runs.map(run => wakeHoldWaitOf(run.execution)).find(Boolean) ?? null,
   };
 }
 
@@ -3756,6 +3758,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     && (liveRunCount === 0 || liveRunSummary.waitingOnly)
     && (!resolvedHasActiveRun || activeRunSummary.waitingOnly);
   const headerAgentQueue = liveRunSummary.agentQueue ?? (resolvedHasActiveRun ? activeRunSummary.agentQueue : null);
+  const headerWakeHold = liveRunSummary.wakeHold ?? (resolvedHasActiveRun ? activeRunSummary.wakeHold : null);
   useEffect(() => {
     if (!hasLiveRuns && locallyQueuedCommentRunIds.size > 0) {
       setLocallyQueuedCommentRunIds(new Map());
@@ -7903,7 +7906,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
         ) : null}
         {headerWaiting ? (
           <span className="shrink-0" data-testid="issue-header-waiting">
-            <AgentQueueWaitChip queue={headerAgentQueue} />
+            <AgentQueueWaitChip queue={headerAgentQueue} hold={headerWakeHold} />
           </span>
         ) : hasLiveRuns && (
           <Badge

@@ -11,6 +11,8 @@ import { PERSON_WAKE_REASONS } from "./queued-run-dispatch-order.js";
  * from the hold end, not from when the run was queued.
  */
 export const WAKE_HOLD_CONTEXT_KEY = "wakeHoldUntil";
+/** Which hold set `wakeHoldUntil`: "comment" or "background". */
+export const WAKE_HOLD_KIND_CONTEXT_KEY = "wakeHoldKind";
 
 export type WakeHoldKind = "comment" | "background";
 
@@ -75,4 +77,16 @@ export function readWakeHoldUntil(context: unknown): number | null {
 export function isWakeHeld(context: unknown, now = Date.now()): boolean {
   const until = readWakeHoldUntil(context);
   return until !== null && until > now;
+}
+
+/** The hold a queued run waits on now, for display, or null when it is not held. */
+export function readActiveWakeHold(context: unknown, now = Date.now()): { kind: WakeHoldKind; until: string } | null {
+  const until = readWakeHoldUntil(context);
+  if (until === null || until <= now) return null;
+  const record = context as Record<string, unknown>;
+  const saved = record[WAKE_HOLD_KIND_CONTEXT_KEY];
+  const kind: WakeHoldKind = saved === "comment" || saved === "background"
+    ? saved
+    : typeof record.wakeReason === "string" && COMMENT_WAKE_REASONS.has(record.wakeReason) ? "comment" : "background";
+  return { kind, until: new Date(until).toISOString() };
 }
