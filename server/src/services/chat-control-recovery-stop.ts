@@ -1,5 +1,6 @@
 import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { runTaskContextColumn } from "./run-task-binding.js";
+import { WORKSPACE_BUSY_RETRY_REASON } from "../modules/run-dispatch/domain/wake-context.js";
 import {
   agentWakeupRequests,
   chatActions,
@@ -66,6 +67,14 @@ export function readChatControlRecoveryAdmission(
   return value.phase;
 }
 const MAX_ANCESTRY = 64;
+// A run that waits for a free workspace or environment slot is cancelled and
+// retried every one to two minutes until a slot frees, with no attempt limit.
+// Each retry is the same wake carried forward, so its hop back to the run it
+// retries does not count toward MAX_ANCESTRY. Without this, a wait of about
+// two hours used up the limit, the proof came back unresolved, and the claim
+// left the queued run waiting for ever (MAC-1138). This cap only bounds the
+// walk: at two minutes a retry it is more than five days of waiting.
+const MAX_WAIT_RETRY_HOPS = 4096;
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -195,6 +204,7 @@ export async function readChatControlRecoveryStop(
   if (!Object.values(scope).every(id)) return { kind: "unresolved" };
   let runId = scope.sourceRunId;
   const seen = new Set<string>();
+  let waitRetryHops = 0;
   for (let depth = 0; depth < MAX_ANCESTRY; depth++) {
     if (seen.has(runId)) return { kind: "unresolved" };
     seen.add(runId);
@@ -206,6 +216,7 @@ export async function readChatControlRecoveryStop(
         nativeIssueId: heartbeatRuns.nativeIssueId,
         wakeupRequestId: heartbeatRuns.wakeupRequestId,
         retryOfRunId: heartbeatRuns.retryOfRunId,
+        scheduledRetryReason: heartbeatRuns.scheduledRetryReason,
         createdAt: heartbeatRuns.createdAt,
         contextSnapshot: runTaskContextColumn,
       })
@@ -298,6 +309,10 @@ export async function readChatControlRecoveryStop(
           ));
       if (!automatic) return { kind: "clear" };
       if (id(run.retryOfRunId)) {
+        if (run.scheduledRetryReason === WORKSPACE_BUSY_RETRY_REASON) {
+          if (++waitRetryHops > MAX_WAIT_RETRY_HOPS) return { kind: "unresolved" };
+          depth--;
+        }
         runId = run.retryOfRunId;
         continue;
       }
