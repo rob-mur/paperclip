@@ -14,6 +14,7 @@ import {
   statusDecisionEffects,
   type Db,
 } from "@paperclipai/db";
+import { WORKSPACE_BUSY_RETRY_REASON } from "../modules/run-dispatch/index.js";
 
 export const CHAT_CONTROL_RECOVERY_STOP_CODE = "chat_control_completed_source";
 export const CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE =
@@ -66,6 +67,106 @@ export function readChatControlRecoveryAdmission(
   return value.phase;
 }
 const MAX_ANCESTRY = 64;
+// A run that waits for a free workspace or environment slot is cancelled and
+// retried every one to two minutes until a slot frees, with no attempt limit.
+// Each retry is the same wake carried forward, so its hop back to the run it
+// retries does not count toward MAX_ANCESTRY. Without this, a wait of about
+// two hours used up the limit, the proof came back unresolved, and the claim
+// left the queued run waiting for ever (MAC-1138). This cap only bounds the
+// walk: at two minutes a retry it is more than five days of waiting.
+const MAX_WAIT_RETRY_HOPS = 4096;
+// A run is a plain continuation when the walk would only step past it to the
+// run before it: the same agent's automatic issue_continuation_needed or
+// issue_status_changed wake on this issue, with no retry parent, no native
+// parent, no chat action and no coalesced user cause. The assigned-work sweep
+// can continue one task up to 6 times an hour with no end, so 64 of these in a
+// row used up MAX_ANCESTRY and the next continuation stayed queued (MAC-1156,
+// upstream #25015). The walk now steps over a whole run of them in one hop, to
+// the newest run on the issue that carries any other cause.
+function plainContinuationRun(scope: ChatControlRecoveryScope) {
+  return sql`(
+    ${heartbeatRuns.agentId} = ${scope.agentId}::uuid
+    and ${heartbeatRuns.retryOfRunId} is null
+    and (${heartbeatRuns.nativeIssueId} is null or ${heartbeatRuns.nativeIssueId} = ${scope.issueId}::uuid)
+    and ${heartbeatRuns.contextSnapshot}->>'issueId' = ${scope.issueId}
+    and exists (select 1 from agent_wakeup_requests continuation_wake
+      where continuation_wake.id = ${heartbeatRuns.wakeupRequestId}
+        and continuation_wake.company_id = ${scope.companyId}::uuid
+        and continuation_wake.agent_id = ${scope.agentId}::uuid
+        and continuation_wake.source = 'automation'
+        and continuation_wake.requested_by_actor_type = 'system'
+        and continuation_wake.requested_by_actor_id is null
+        and continuation_wake.reason in ('issue_continuation_needed', 'issue_status_changed'))
+    and not exists (select 1 from chat_actions continuation_action
+      where continuation_action.id = ${heartbeatRuns.wakeupRequestId}
+        and continuation_action.company_id = ${scope.companyId}::uuid
+        and continuation_action.kind in ('inbound_wakeup', 'failed_run_retry'))
+    and not exists (select 1 from agent_wakeup_requests user_cause
+      where user_cause.run_id = ${heartbeatRuns.id}
+        and user_cause.company_id = ${scope.companyId}::uuid
+        and user_cause.status = 'coalesced'
+        and user_cause.requested_by_actor_type = 'user')
+  )`;
+}
+// The walk reads these in its own queries, so the run and previous-run reads
+// it shares with upstream stay as upstream wrote them.
+async function workspaceBusyRetry(
+  db: Db,
+  scope: ChatControlRecoveryScope,
+  runId: string,
+) {
+  const [row] = await db
+    .select({ reason: heartbeatRuns.scheduledRetryReason })
+    .from(heartbeatRuns)
+    .where(
+      and(
+        eq(heartbeatRuns.id, runId),
+        eq(heartbeatRuns.companyId, scope.companyId),
+      ),
+    )
+    .limit(1);
+  return row?.reason === WORKSPACE_BUSY_RETRY_REASON;
+}
+/** The newest run on the issue before `run` that is not a plain continuation:
+ * `previousId` itself unless it is one. */
+async function stepPastPlainContinuations(
+  db: Db,
+  scope: ChatControlRecoveryScope,
+  run: { id: string; createdAt: Date },
+  previousId: string,
+): Promise<string | null> {
+  const [plain] = await db
+    .select({ id: heartbeatRuns.id })
+    .from(heartbeatRuns)
+    .where(
+      and(
+        eq(heartbeatRuns.id, previousId),
+        eq(heartbeatRuns.companyId, scope.companyId),
+        plainContinuationRun(scope),
+      ),
+    )
+    .limit(1);
+  if (!plain) return previousId;
+  const [cause] = await db
+    .select({ id: heartbeatRuns.id })
+    .from(heartbeatRuns)
+    .where(
+      and(
+        eq(heartbeatRuns.companyId, scope.companyId),
+        ne(heartbeatRuns.id, run.id),
+        lt(heartbeatRuns.createdAt, run.createdAt),
+        or(
+          eq(heartbeatRuns.issueId, scope.issueId),
+          eq(heartbeatRuns.nativeIssueId, scope.issueId),
+          sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${scope.issueId}`,
+        ),
+        sql`not ${plainContinuationRun(scope)}`,
+      ),
+    )
+    .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
+    .limit(1);
+  return cause?.id ?? null;
+}
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -84,7 +185,7 @@ export type ChatControlRecoveryScope = {
 };
 export type ChatControlRecoveryStop =
   | { kind: "clear" }
-  | { kind: "unresolved" }
+  | { kind: "unresolved"; exhausted?: true }
   | {
       kind: "stopped";
       conversationId: string;
@@ -195,6 +296,7 @@ export async function readChatControlRecoveryStop(
   if (!Object.values(scope).every(id)) return { kind: "unresolved" };
   let runId = scope.sourceRunId;
   const seen = new Set<string>();
+  let waitRetryHops = 0;
   for (let depth = 0; depth < MAX_ANCESTRY; depth++) {
     if (seen.has(runId)) return { kind: "unresolved" };
     seen.add(runId);
@@ -298,6 +400,11 @@ export async function readChatControlRecoveryStop(
           ));
       if (!automatic) return { kind: "clear" };
       if (id(run.retryOfRunId)) {
+        if (await workspaceBusyRetry(db, scope, run.id)) {
+          if (++waitRetryHops > MAX_WAIT_RETRY_HOPS)
+            return { kind: "unresolved", exhausted: true };
+          depth--;
+        }
         runId = run.retryOfRunId;
         continue;
       }
@@ -319,7 +426,9 @@ export async function readChatControlRecoveryStop(
         .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
         .limit(1);
       if (!previous) return { kind: "clear" };
-      runId = previous.id;
+      const cause = await stepPastPlainContinuations(db, scope, run, previous.id);
+      if (!cause) return { kind: "clear" };
+      runId = cause;
       continue;
     }
     const payload = record(action.payload);
@@ -682,5 +791,5 @@ export async function readChatControlRecoveryStop(
     }
     return { kind: publications.length > 50 ? "unresolved" : "clear" };
   }
-  return { kind: "unresolved" };
+  return { kind: "unresolved", exhausted: true };
 }
