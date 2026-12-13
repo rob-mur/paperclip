@@ -175,16 +175,18 @@ gh workflow run patch-gate.yml --repo rob-mur/paperclip --ref ci/patch-gate \
   -f stack=<port branch> -f base=<master sha> -f upstream-port=true
 ```
 
-Dispatch one gate at a time, and wait for it to end before you dispatch the
-next. GitHub Free runs at most 20 jobs at a time for the whole account, and
-one gate has about 40 lane jobs. On 2026-12-12, twelve gates dispatched at
-once held every slot for hours, and fork PR CI waited behind them (MAC-969).
-Two limits now enforce this:
+Only one gate runs at a time. GitHub Free runs at most 20 jobs at a time for
+the whole account, and one gate has about 40 lane jobs. On 2026-12-12, twelve
+gates dispatched at once held every slot for hours, and fork PR CI waited
+behind them (MAC-969). Two limits enforce this:
 
-- A dispatched gate fails at once in its plan job when an older Patch gate,
-  Release track or Main track run is queued or in progress
-  (`patch-gate/dispatch-guard.mjs`). Of two dispatches at the same moment, the
-  older one goes ahead. Dispatch the refused gate again when the other run ends.
+- Dispatched and pushed gates, the Release track and the Main track share one
+  concurrency group, `patch-gate-slot`, with `queue: max`. A run made while
+  another holds the slot waits as `pending` and starts when the slot frees,
+  first in, first out. Nothing is refused or dropped, so dispatch the gate
+  once and wait for its run to end (MAC-1205). GitHub keeps up to 100 runs in
+  the queue and cancels a run made when it is full. A gate called by a track
+  uses a group of its own, since the track already holds the slot.
 - One gate holds at most 10 job slots: lanes run at most 6 at a time and
   quality jobs at most 4 (`max-parallel`). The other 10 stay free for fork PR CI.
 
