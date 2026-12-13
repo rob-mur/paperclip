@@ -251,8 +251,7 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   issuesSvc: Pick<ReturnType<typeof issueService>, "getDependencyReadiness" | "listDependencyReadiness" | "updateForCompany">;
   treeControlSvc: Pick<ReturnType<typeof issueTreeControlService>, "getActivePauseHoldGate">;
   budgets: Pick<ReturnType<typeof budgetService>, "getInvocationBlock">;
-  instanceSettings: Pick<ReturnType<typeof instanceSettingsService>, "getExperimental">
-    & Partial<Pick<ReturnType<typeof instanceSettingsService>, "getGeneral">>;
+  instanceSettings: Pick<ReturnType<typeof instanceSettingsService>, "getExperimental">;
   runDispatch: Pick<ReturnType<typeof createRunDispatch>, "cancelStaleQueuedRun">;
   wakeQueue: Pick<ReturnType<typeof createWakeQueue>, "preflightIssueWake" | "admitIssueWake">;
   activeRunExecutions: Set<string>;
@@ -266,6 +265,8 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   getSchedulingSuppression: () => Promise<{ suppressed: boolean; reason: "worktree_instance" | "database_restore_in_progress" | "task_drain" | null }>;
   isRunAdmissionClosed?: () => boolean;
   isReattachPhaseActive?: () => boolean;
+  /** Reads the wake hold settings; without it, no wake is held. */
+  wakeHoldSettings?: Pick<ReturnType<typeof instanceSettingsService>, "getGeneral">;
   /** Before a dispatch pass, refresh admission inputs that have gone stale; null when current. */
   refreshRunAdmission?: () => Promise<void> | null;
   canStartNewExternalBotWork: (agent: typeof agents.$inferSelect) => Promise<boolean>;
@@ -5274,8 +5275,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 requestedByActorId: opts.requestedByActorId ?? null, idempotencyKey: opts.idempotencyKey ?? null },
             });
             if (joined) return { kind: "coalesced" as const, run: joined };
-            const holdUntil = instanceSettings.getGeneral
-              ? wakeHoldUntil(wakeHoldKind, await instanceSettings.getGeneral()) : null;
+            const holdUntil = dependencies.wakeHoldSettings
+              ? wakeHoldUntil(wakeHoldKind, await dependencies.wakeHoldSettings.getGeneral()) : null;
             if (holdUntil) {
               enrichedContextSnapshot[WAKE_HOLD_CONTEXT_KEY] = holdUntil.toISOString();
               enrichedContextSnapshot[WAKE_HOLD_KIND_CONTEXT_KEY] = wakeHoldKind;
