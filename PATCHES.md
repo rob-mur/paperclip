@@ -117,6 +117,17 @@ When you add or change a patch, keep its entry in the block in step: the
 commit subjects and the check. A subject that is not in the stack shows up in
 the run report.
 
+### One gate at a time
+
+Dispatch at most one patch gate at a time, upstream ports included, and wait
+for it to end before you dispatch the next. GitHub Free runs at most 20 jobs
+at a time for the whole account, and one gate has about 40 lane jobs. On
+2026-12-12, twelve upstream-port gates dispatched at once held every slot for
+hours, and fork PR CI waited behind them (MAC-969). The gate now refuses a
+dispatch while an older gate, release track or main track run is queued or in
+progress, and one gate holds at most 10 job slots (MAC-970, README on
+`ci/patch-gate`, "Running it").
+
 ## Following upstream main
 
 The main track gives the owner a build of upstream's newest work with our
