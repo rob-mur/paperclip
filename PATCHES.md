@@ -251,6 +251,7 @@ not twice.
   { "row": 28, "subjects": ["Hold background and comment wakes for a few minutes before a run starts", "fix(ci): start e2e wakes at once and pin the new instance setting files (#48)"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-wake-hold.test.ts"] } },
   { "row": 29, "subjects": ["fix(claude-local): classify auth from provider evidence (backport #17229, #18110)"], "check": { "kind": "ancestor", "commit": "e31445b43ad1" } },
   { "row": 30, "subjects": ["Keep a long workspace wait from stranding its queued run"], "check": { "kind": "test", "files": ["server/src/__tests__/run-authority-read-projections.test.ts"], "name": "clears a run that waited for a free slot through more retries than the ancestry limit" } },
-  { "row": 31, "subjects": ["Install local plugin folders at boot from PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL"], "check": { "kind": "test", "files": ["server/src/__tests__/local-plugin-autoinstall.test.ts"] } }
+  { "row": 31, "subjects": ["Install local plugin folders at boot from PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL"], "check": { "kind": "test", "files": ["server/src/__tests__/local-plugin-autoinstall.test.ts"] } },
+  { "row": 33, "subjects": ["Refuse an agent's move to blocked when nothing will end the wait"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-execution-policy-routes.test.ts"], "name": "rejects a move whose only wait path is a self-owned unblock note" } }
 ]
 ```
