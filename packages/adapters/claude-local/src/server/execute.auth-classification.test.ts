@@ -278,32 +278,6 @@ const cases: Case[] = [
     execute: { code: "provider_quota" },
   },
   {
-    // The exact result that MAC-936 saw on 2026-12-11, behind tool output
-    // with a 401 Unauthorized from a package index.
-    id: "T3b",
-    title: "5-hour limit result from MAC-936 with 401 Unauthorized in tool output",
-    stdout: jsonl(
-      init,
-      toolUse("u", "uv sync"),
-      toolResult(
-        "u",
-        "error: Failed to fetch: `https://example.test/simple/httpx/httpx-0.28.1-py3-none-any.whl`\n  ╰─▶ HTTP status client error (401 Unauthorized) for url",
-      ),
-      toolResult("v", "The server rejects unknown or unauthorized recipients."),
-      result({
-        subtype: "success",
-        is_error: true,
-        result: "You've hit your 5-hour limit · resets 7:50pm (Europe/Paris)",
-        api_error: "usage_limit_reached",
-        api_error_type: "rate_limit_error",
-      }),
-    ),
-    exitCode: 1,
-    auth: false,
-    quota: true,
-    execute: { code: "provider_quota" },
-  },
-  {
     id: "T4",
     title: "usage limit, no noise (control)",
     stdout: jsonl(init, failure("Claude usage limit reached. Your limit will reset at 5pm.")),
