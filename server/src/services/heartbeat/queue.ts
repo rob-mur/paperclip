@@ -801,7 +801,12 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               .where(eq(heartbeatRuns.id, current.id));
           return onClear(tx as unknown as Db);
         }
-        if (proof.kind === "unresolved" && stage === "claim") return null;
+        if (proof.kind === "unresolved" && stage === "claim") {
+          logger.warn({ runId: run.id, agentId: run.agentId, companyId: run.companyId, issueId,
+            reason: "chat_control_recovery_unresolved" },
+          "claimQueuedRun: queued run kept queued because its automatic continuation source could not be verified");
+          return null;
+        }
         const now = new Date();
         const stopped = proof.kind === "stopped";
         const code = stopped
