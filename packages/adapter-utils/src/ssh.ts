@@ -1791,6 +1791,7 @@ export async function syncDirectoryToSsh(input: {
     ssh.on("close", (code) => {
       sshExited = true;
       sshExitCode = code;
+      if (code !== 0) tar.kill("SIGTERM");
       maybeFinish();
     });
     }).finally(auth.cleanup);
