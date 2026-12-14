@@ -10,7 +10,8 @@ only what our patches change, so upstream's existing failures never block us.
 `rob/patches` is an upstream stable tag plus one commit per patch (see
 `PATCHES.md` on that branch). The gate checks out these trees:
 
-- **base**: the newest stable `vX.Y.Z` tag in the stack's history.
+- **base**: the newest stable `vX.Y.Z` tag in the stack's history. For an
+  upstream port (see below), the stack's merge-base with upstream `master`.
 - **base + patches 1..k**: one tree for each patch, in stack order. The last
   one is the whole stack. A commit that changes only `PATCHES.md` is folded
   into the next patch and gets no tree of its own.
@@ -172,8 +173,13 @@ gh workflow run patch-gate.yml --repo rob-mur/paperclip --ref ci/patch-gate \
 
 # An upstream port: our patch on an upstream master commit
 gh workflow run patch-gate.yml --repo rob-mur/paperclip --ref ci/patch-gate \
-  -f stack=<port branch> -f base=<master sha> -f upstream-port=true
+  -f stack=<port branch> -f upstream-port=true   # optional: -f base=<master sha>
 ```
+
+With no `base`, an upstream port is based on its merge-base with upstream
+`master`, fetched at run time. It is never based on the newest stable tag:
+`master` is thousands of commits past that tag, and planning that range ran
+out of memory after 8 minutes (MAC-1224).
 
 Only one gate runs at a time. GitHub Free runs at most 20 jobs at a time for
 the whole account, and one gate has about 40 lane jobs. On 2026-12-12, twelve

@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 // Plans a gate run from the stack checked out in the current directory.
 //
-//   node plan.mjs plan --stack <ref> [--name <branch>] [--base <tag-or-sha>] --out <plan.json>
-//     Finds the base stable tag and the patch commits, and writes plan.json.
+//   node plan.mjs plan --stack <ref> [--name <branch>] [--base <tag-or-sha>]
+//                      [--upstream-port --upstream <upstream master ref>] --out <plan.json>
+//     Finds the base and the patch commits, and writes plan.json. With no
+//     --base, the base is the newest stable tag in the stack's history, or for
+//     an upstream port the stack's merge-base with upstream master.
 //     Writes base_sha, cache_key and trees to $GITHUB_OUTPUT.
 //   node plan.mjs matrix --plan <plan.json> --base-cached <true|false>
 //     Writes the first-pass job matrix to $GITHUB_OUTPUT: every lane on base
@@ -40,9 +43,26 @@ export function findBase(stack) {
   return tags[0];
 }
 
-function plan({ stack, name = stack, base, out }) {
+// An upstream port sits on upstream master, thousands of commits past the
+// newest stable tag. Planning from that tag diffs every one of those commits
+// and runs out of memory after minutes (MAC-1224), so a port is based on its
+// merge-base with master instead.
+export function findPortBase(stack, upstream) {
+  const fail = (why) =>
+    new Error(`an upstream port with no --base needs upstream master to find its base: ${why}. Pass --base <master sha>.`);
+  if (!upstream) throw fail("no --upstream given");
+  let upstreamSha;
+  try {
+    upstreamSha = git("rev-parse", "--verify", "--quiet", `${upstream}^{commit}`);
+  } catch {
+    throw fail(`${upstream} is not a commit here`);
+  }
+  return git("merge-base", stack, upstreamSha);
+}
+
+function plan({ stack, name = stack, base, upstreamPort = false, upstream, out }) {
   const stackSha = git("rev-parse", `${stack}^{commit}`);
-  const baseRef = base || findBase(stackSha);
+  const baseRef = base || (upstreamPort ? findPortBase(stackSha, upstream) : findBase(stackSha));
   const baseSha = git("rev-parse", `${baseRef}^{commit}`);
   git("merge-base", "--is-ancestor", baseSha, stackSha);
 
@@ -131,6 +151,8 @@ const { values } = parseArgs({
     stack: { type: "string" },
     name: { type: "string" },
     base: { type: "string" },
+    "upstream-port": { type: "boolean" },
+    upstream: { type: "string" },
     out: { type: "string" },
     plan: { type: "string" },
     "base-cached": { type: "string" },
@@ -138,7 +160,14 @@ const { values } = parseArgs({
 });
 if (command === "plan") {
   if (!values.stack || !values.out) throw new Error("plan needs --stack and --out");
-  plan({ stack: values.stack, name: values.name || values.stack, base: values.base || undefined, out: values.out });
+  plan({
+    stack: values.stack,
+    name: values.name || values.stack,
+    base: values.base || undefined,
+    upstreamPort: values["upstream-port"] ?? false,
+    upstream: values.upstream || undefined,
+    out: values.out,
+  });
 } else if (command === "matrix") {
   if (!values.plan) throw new Error("matrix needs --plan");
   await matrix({ planFile: values.plan, baseCached: values["base-cached"] === "true" });

@@ -1,5 +1,10 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { compareLane, compareStack, renderSummary } from "./compare-lib.mjs";
 import { parseChangedLines, parsePolicyFindings, parseProfile, parseTscErrors } from "./parse.mjs";
 
@@ -341,4 +346,69 @@ test("a missing shard of a bisected group makes the gate incomplete", () => {
   assert.equal(report.verdict, "regressed");
   assert.ok(report.incomplete.includes("p1/server-2of2"));
   assert.equal(report.trees[0].status, "incomplete");
+});
+
+// plan.mjs on a scratch repo: tag v1.0.0, upstream master two commits past
+// it, and a port branch with one patch on master.
+const planScript = path.join(path.dirname(fileURLToPath(import.meta.url)), "plan.mjs");
+
+function portRepo() {
+  const dir = mkdtempSync(path.join(tmpdir(), "patch-gate-plan-"));
+  const git = (...args) => {
+    const run = spawnSync("git", args, { cwd: dir, encoding: "utf8" });
+    assert.equal(run.status, 0, run.stderr);
+    return run.stdout.trim();
+  };
+  git("init", "-q", "-b", "master");
+  git("config", "user.email", "gate@example.invalid");
+  git("config", "user.name", "gate");
+  const commit = (file, message) => {
+    writeFileSync(path.join(dir, file), `${message}\n`);
+    git("add", file);
+    git("commit", "-q", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  commit("a.ts", "release");
+  git("tag", "v1.0.0");
+  commit("b.ts", "upstream 1");
+  const master = commit("c.ts", "upstream 2");
+  git("checkout", "-q", "-b", "port");
+  const patch = commit("d.ts", "the patch");
+  return { dir, master, patch };
+}
+
+function runPlan(dir, ...args) {
+  const out = path.join(dir, "plan.json");
+  const run = spawnSync("node", [planScript, "plan", "--stack", "HEAD", "--out", out, ...args], {
+    cwd: dir, encoding: "utf8", env: { ...process.env, GITHUB_OUTPUT: "" }, timeout: 30_000,
+  });
+  return { ...run, plan: run.status === 0 ? JSON.parse(readFileSync(out, "utf8")) : undefined };
+}
+
+test("an upstream port with an empty base is based on its merge-base with upstream master", (t) => {
+  const repo = portRepo();
+  t.after(() => rmSync(repo.dir, { recursive: true, force: true }));
+  const run = runPlan(repo.dir, "--upstream-port", "--upstream", "master");
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.plan.baseSha, repo.master);
+  assert.deepEqual(run.plan.trees.map((tree) => tree.sha), [repo.master, repo.patch]);
+});
+
+test("an upstream port with an empty base and no upstream master fails at once", (t) => {
+  const repo = portRepo();
+  t.after(() => rmSync(repo.dir, { recursive: true, force: true }));
+  for (const args of [["--upstream-port"], ["--upstream-port", "--upstream", "no-such-ref"]]) {
+    const run = runPlan(repo.dir, ...args);
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, /upstream port.*base/i);
+  }
+});
+
+test("a stack with an empty base and no upstream port is still based on the newest stable tag", (t) => {
+  const repo = portRepo();
+  t.after(() => rmSync(repo.dir, { recursive: true, force: true }));
+  const run = runPlan(repo.dir);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.plan.baseRef, "v1.0.0");
+  assert.equal(run.plan.trees.length, 4);
 });

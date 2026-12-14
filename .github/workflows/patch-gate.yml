@@ -14,7 +14,7 @@ on:
         default: rob/patches
         required: true
       base:
-        description: Base tag or SHA. Empty finds the newest stable vX.Y.Z tag in the stack's history.
+        description: Base tag or SHA. Empty finds the newest stable vX.Y.Z tag in the stack's history, or for an upstream port the stack's merge-base with upstream master.
         default: ""
         required: false
       upstream-port:
@@ -87,12 +87,24 @@ jobs:
       - name: Test the gate itself
         run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs
 
+      # An upstream port with no base is based on its merge-base with
+      # upstream master. The fork's master can lag upstream, so fetch it.
       - name: Plan the trees
         id: plan
         working-directory: stack
         env:
           BASE: ${{ inputs.base }}
-        run: node ../gate/patch-gate/plan.mjs plan --stack HEAD --name "$STACK" --base "$BASE" --out ../plan.json
+          UPSTREAM_PORT: ${{ inputs.upstream-port }}
+        run: |
+          args=(--stack HEAD --name "$STACK" --base "$BASE" --out ../plan.json)
+          if [ "$UPSTREAM_PORT" = true ]; then
+            args+=(--upstream-port)
+            if [ -z "$BASE" ]; then
+              git fetch --no-tags --quiet https://github.com/paperclipai/paperclip.git +refs/heads/master:refs/remotes/upstream/master
+              args+=(--upstream upstream/master)
+            fi
+          fi
+          node ../gate/patch-gate/plan.mjs plan "${args[@]}"
 
       - name: Look up cached base results
         id: base_cache
