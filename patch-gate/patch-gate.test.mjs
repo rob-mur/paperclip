@@ -6,6 +6,7 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compareLane, compareStack, renderSummary } from "./compare-lib.mjs";
+import { selectionManifest } from "./lanes.mjs";
 import { parseChangedLines, parsePolicyFindings, parseProfile, parseTscErrors } from "./parse.mjs";
 
 const lane = (tree, checks, findings = []) => ({ schema: "patch-gate.lane@1", lane: "server-1of8", tree, checks, findings });
@@ -346,6 +347,90 @@ test("a missing shard of a bisected group makes the gate incomplete", () => {
   assert.equal(report.verdict, "regressed");
   assert.ok(report.incomplete.includes("p1/server-2of2"));
   assert.equal(report.trees[0].status, "incomplete");
+});
+
+// A patch that adds a test file moves other files between shards, so a
+// load-sensitive upstream test can get new neighbours and fail. The gate then
+// runs that lane on base with the stack's file list (MAC-1403).
+const partitionPlan = {
+  ...rerunPlan,
+  trees: rerunPlan.trees.map((t) => (t.whole ? { ...t, changedFiles: ["server/src/new.test.ts"] } : t)),
+};
+const y = "test:vitest|server/src/stall.test.ts|cpu block";
+const files = (...names) => Object.fromEntries(names.map((name) => [`file:vitest|${name}`, "passed"]));
+const baseShard = shardLane("server-1of2", "base", { ...files("server/src/stall.test.ts"), [y]: "passed", "lane:server-1of2": "passed" });
+const stackChecks = { ...files("server/src/stall.test.ts", "server/src/heavy.test.ts"), [y]: "failed", "lane:server-1of2": "failed" };
+const stackShard = (tree = "p2") => shardLane("server-1of2", tree, stackChecks);
+const partitionResults = { base: { "server-1of2": baseShard }, p2: { "server-1of2": stackShard() } };
+const partitionLanes = ["server-1of2"];
+const onBase = (state) => shardLane("server-1of2", "base", { [y]: state, "lane:server-1of2": state });
+
+test("triage reruns a lane on base with the stack's files when its file list moved", () => {
+  const report = compareStack({ plan: partitionPlan, lanes: partitionLanes, partitionLanes, results: partitionResults, phase: "triage" });
+  assert.deepEqual(report.toConfirm, [
+    { tree: "p2", sha: "c2", lane: "server-1of2" },
+    { tree: "base", sha: "b0", lane: "server-1of2", filesFrom: "p2" },
+  ]);
+});
+
+test("no base rerun when the lane ran the same files, or the patches touch the failing file", () => {
+  const same = { base: { "server-1of2": shardLane("server-1of2", "base", { ...stackChecks, [y]: "passed", "lane:server-1of2": "passed" }) }, p2: partitionResults.p2 };
+  const sameFiles = compareStack({ plan: partitionPlan, lanes: partitionLanes, partitionLanes, results: same, phase: "triage" });
+  assert.deepEqual(sameFiles.toConfirm.map((t) => t.tree), ["p2"]);
+  const touchedPlan = {
+    ...rerunPlan,
+    trees: rerunPlan.trees.map((t) => (t.whole ? { ...t, changedFiles: ["server/src/stall.test.ts"] } : t)),
+  };
+  const touched = compareStack({ plan: touchedPlan, lanes: partitionLanes, partitionLanes, results: partitionResults, phase: "triage" });
+  assert.deepEqual(touched.toConfirm.map((t) => t.tree), ["p2"]);
+  const notSelectable = compareStack({ plan: partitionPlan, lanes: partitionLanes, results: partitionResults, phase: "triage" });
+  assert.deepEqual(notSelectable.toConfirm.map((t) => t.tree), ["p2"]);
+});
+
+test("a test that also fails on base with the stack's files is not counted", () => {
+  const confirmations = {
+    p2: { "server-1of2": [stackShard(), stackShard()] },
+    base: { "server-1of2": [onBase("passed"), onBase("failed")] },
+  };
+  const bisect = compareStack({ plan: partitionPlan, lanes: partitionLanes, partitionLanes, results: partitionResults, confirmations, phase: "bisect" });
+  assert.deepEqual(bisect.toBisect, []);
+  const report = compareStack({ plan: partitionPlan, lanes: partitionLanes, partitionLanes, results: partitionResults, confirmations });
+  assert.equal(report.verdict, "pass");
+  assert.deepEqual(report.trees.at(-1).partition.map((r) => [r.id, r.baseAttempts]), [[y, ["passed", "failed"]]]);
+  assert.match(renderSummary(report), /fails on base too with the same shard files, not counted: server-1of2: `test server\/src\/stall.test.ts › cpu block`.*base reruns: passed, failed/);
+});
+
+test("a test that passes on base with the stack's files is still a regression", () => {
+  const confirmations = {
+    p2: { "server-1of2": [stackShard(), stackShard()] },
+    base: { "server-1of2": [onBase("passed"), onBase("passed")] },
+  };
+  const results = { ...partitionResults, p1: { "server-1of2": stackShard("p1") } };
+  const report = compareStack({ plan: partitionPlan, lanes: partitionLanes, partitionLanes, results, confirmations });
+  assert.equal(report.verdict, "regressed");
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [1]);
+});
+
+test("missing base reruns with the stack's files keep the regression and make the gate incomplete", () => {
+  const confirmations = { p2: { "server-1of2": [stackShard(), stackShard()] } };
+  const report = compareStack({ plan: partitionPlan, lanes: partitionLanes, partitionLanes, results: partitionResults, confirmations, phase: "bisect" });
+  assert.ok(report.incomplete.includes("confirm/base/server-1of2"));
+  assert.equal(report.trees.at(-1).regressions.length, 1);
+});
+
+test("the base rerun selects the stack lane's files that exist on base, as one shard", () => {
+  const source = { tree: "p2", checks: { ...files("server/src/a.test.ts", "server/src/new.test.ts"), "test:vitest|server/src/a.test.ts|x": "passed", "lane:server-2of8": "passed" } };
+  const { manifest, dropped } = selectionManifest(
+    { selection: { group: "general-server-without-chat", project: "@paperclipai/server" } },
+    source,
+    { head: "a".repeat(40), exists: (file) => file !== "server/src/new.test.ts" },
+  );
+  assert.deepEqual(manifest, {
+    version: 1,
+    head: "a".repeat(40),
+    lanes: { "general-server-without-chat": { shards: [{ "@paperclipai/server": ["server/src/a.test.ts"] }] } },
+  });
+  assert.deepEqual(dropped, ["server/src/new.test.ts"]);
 });
 
 // plan.mjs on a scratch repo: tag v1.0.0, upstream master two commits past

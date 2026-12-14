@@ -63,6 +63,7 @@ const report = compareStack({
   plan,
   results,
   lanes: LANES.map((lane) => lane.id),
+  partitionLanes: LANES.filter((lane) => lane.selection).map((lane) => lane.id),
   baseFromCache: values["base-from-cache"],
   confirmations,
   phase,
@@ -74,9 +75,19 @@ if (server && process.env.GITHUB_REPOSITORY && process.env.GITHUB_RUN_ID) {
 }
 writeFileSync(values.out, `${JSON.stringify(report, null, 2)}\n`);
 
+// files_from names the lane artifact whose files a base rerun selects.
 function laneJob(target, name) {
   const lane = LANES.find((entry) => entry.id === target.lane);
-  return { tree: target.tree, sha: target.sha, lane: lane.id, history: lane.fullHistory ? 0 : 1, rust: Boolean(lane.rust), name };
+  const filesFrom = target.filesFrom ? `lane-${target.filesFrom}-${lane.id}` : "";
+  return {
+    tree: target.tree,
+    sha: target.sha,
+    lane: lane.id,
+    history: lane.fullHistory ? 0 : 1,
+    rust: Boolean(lane.rust),
+    name,
+    files_from: filesFrom,
+  };
 }
 
 // Jobs over the matrix limit are dropped; their results are then missing and
@@ -97,11 +108,17 @@ if (values.triage) {
   );
   const kept = writeMatrix("confirm", include.slice(0, CONFIRM_MAX_JOBS - (CONFIRM_MAX_JOBS % CONFIRM_ATTEMPTS)));
   console.log(`patch-gate: ${report.toConfirm.length} lanes with a new failure on the whole stack; ${kept.length} rerun jobs`);
-  for (const target of report.toConfirm) console.log(`  rerun ${target.tree} / ${target.lane}`);
+  for (const target of report.toConfirm) {
+    console.log(`  rerun ${target.tree} / ${target.lane}${target.filesFrom ? ` with the files ${target.filesFrom} ran there` : ""}`);
+  }
 } else if (values.bisect) {
   const kept = writeMatrix("bisect", report.toBisect.map((target) => laneJob(target, `lane-${target.tree}-${target.lane}`)));
-  const flaky = report.trees.find((tree) => tree.whole)?.flaky ?? [];
-  console.log(`patch-gate: ${flaky.length} flaky candidates dropped; ${kept.length} bisect jobs`);
+  const whole = report.trees.find((tree) => tree.whole);
+  const dropped = (whole?.flaky ?? []).length;
+  const partition = (whole?.partition ?? []).length;
+  console.log(
+    `patch-gate: ${dropped} flaky candidates and ${partition} failing on base with the same shard files dropped; ${kept.length} bisect jobs`,
+  );
   for (const target of report.toBisect) console.log(`  bisect ${target.tree} / ${target.lane}`);
 } else {
   const summary = renderSummary(report, { skipped: SKIPPED, runUrl: report.runUrl });
