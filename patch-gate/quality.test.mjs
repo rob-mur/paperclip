@@ -125,6 +125,15 @@ test("upstream rules flag internal ids, added comments and files crossing 1,000 
   assert.equal(checkUpstreamRules({ messages: ["Fix #12"], addedLines: { "a.ts": [{ line: 1, text: "x();" }] }, lineCounts: {} }).status, "pass");
 });
 
+test("upstream rules allow the vitest environment line that upstream's own tests start with", () => {
+  const result = checkUpstreamRules({
+    messages: ["Fix #12"],
+    addedLines: { "a.test.tsx": [{ line: 1, text: "// @vitest-environment jsdom" }, { line: 2, text: "// @vitest-environment jsdom, why" }] },
+    lineCounts: {},
+  });
+  assert.deepEqual(result.comments, [{ file: "a.test.tsx", line: 2 }]);
+});
+
 test("added lines keep their new line numbers", () => {
   const diff = ["+++ b/a.ts", "@@ -10,0 +11,2 @@", "+one", "+two", "@@ -20 +22 @@", "-old", "+new"].join("\n");
   assert.deepEqual(parseAddedLines(diff), { "a.ts": [{ line: 11, text: "one" }, { line: 12, text: "two" }, { line: 22, text: "new" }] });
