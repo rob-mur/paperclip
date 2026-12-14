@@ -542,7 +542,7 @@
     "packages/shared/src/validators/inbox-agent-policy.ts": "29cef157f4d9b564fd813868038aa8c813df4a7b",
     "packages/shared/src/validators/index.ts": "114ecb9816218c08be0b06c1bd99a31ac717e981",
     "packages/shared/src/validators/instance.test.ts": "a8eac3e9a6eed97d6aa4f54e14e77c44720600af",
-    "packages/shared/src/validators/instance.ts": "6fa6c3474ccd4b54d5fd77ba304586e1cd0305eb",
+    "packages/shared/src/validators/instance.ts": "f345de9e7f8faf72f4777a3dffdbf083ddbb76c7",
     "packages/shared/src/validators/issue-chat-bootstrap.test.ts": "e1ebb9aa94da22c825bc3ddd32ce2cfc98bfe645",
     "packages/shared/src/validators/issue-tree-control.ts": "7144ef86a83e008ac0626e1d62a1d6164c46f438",
     "packages/shared/src/validators/issue.test.ts": "370c30797dedb3cad8fdf26a5ee4d2dbb0ba0c25",
