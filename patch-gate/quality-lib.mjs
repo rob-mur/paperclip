@@ -92,6 +92,8 @@ export function checkSize(numstat, baseFiles, trailers, thresholds = THRESHOLDS)
 
 // A line that starts a comment, continues a block comment or closes one.
 const isComment = (text) => /^\s*(\/\/|\/\*|\*)/.test(text);
+// Vitest reads a test file's environment from this line; upstream's own tests start with it.
+const isVitestEnvironment = (text) => /^\s*\/\/ @vitest-environment [\w-]+\s*$/.test(text);
 
 // Upstream's CONTRIBUTING.md rules that a diff can show:
 // - no internal ticket ids in commits (only public GitHub issues and PRs),
@@ -104,7 +106,7 @@ export function checkUpstreamRules({ messages, addedLines, lineCounts, internalP
   const comments = [];
   for (const [file, added] of Object.entries(addedLines)) {
     if (!SOURCE.test(file) || LEDGER.has(file)) continue;
-    for (const { line, text } of added) if (isComment(text)) comments.push({ file, line });
+    for (const { line, text } of added) if (isComment(text) && !isVitestEnvironment(text)) comments.push({ file, line });
   }
   const over1000 = Object.entries(lineCounts)
     .filter(([file, { before, after }]) => SOURCE.test(file) && before < 1000 && after > 1000)
