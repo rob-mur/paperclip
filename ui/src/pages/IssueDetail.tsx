@@ -213,6 +213,7 @@ import {
   type IssueCommentReassignment,
   type OptimisticIssueComment,
 } from "../lib/optimistic-issue-comments";
+import { fetchAllIssueComments, issueThreadMarkdown } from "../lib/issue-thread-markdown";
 import {
   clearIssueExecutionRun,
   removeLiveRunById,
@@ -6937,8 +6938,16 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     };
     const title = decodeEntities(issue.title);
     const body = decodeEntities(issue.description ?? "");
-    const md = `# ${issue.identifier}: ${title}\n\n${body}`.trimEnd();
     try {
+      const comments = await fetchAllIssueComments(issue.id, issuesApi.listComments);
+      const md = issueThreadMarkdown({
+        identifier: issue.identifier,
+        title,
+        description: body,
+        comments: comments.map((comment) => ({ ...comment, body: decodeEntities(comment.body) })),
+        agentName: (id) => agentMap.get(id)?.name ?? null,
+        userName: (id) => formatUserLabel(id, userLabelMap),
+      });
       await copyTextToClipboard(md);
       setCopied(true);
       pushToast({ title: "Copied to clipboard", tone: "success" });
