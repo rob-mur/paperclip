@@ -5,12 +5,17 @@
 // Changing this file changes the base cache key, so cached base results are
 // never compared against a different set of lanes.
 
-const shards = (prefix, task, count) =>
+// `selection` names the group and project of upstream's test selection
+// manifest (scripts/ci/test-selection-manifest.mjs) for a sharded lane. With
+// it the gate can rerun the lane on base with the files the stack ran in that
+// shard (MAC-1403).
+const shards = (prefix, task, count, selection) =>
   Array.from({ length: count }, (_, index) => ({
     id: `${prefix}-${index + 1}of${count}`,
     kind: "task",
     task,
     args: ["--shard-index", String(index), "--shard-count", String(count)],
+    selection,
   }));
 
 export const LANES = [
@@ -20,14 +25,32 @@ export const LANES = [
   // pr-trusted.yml job "typecheck_release_registry".
   { id: "typecheck", kind: "command", command: ["node", "scripts/ci-typecheck-lane.mjs"], rust: true },
   // pr-trusted.yml job "general_tests", hosted matrix.
-  ...shards("server", "ci:server", 8),
+  ...shards("server", "ci:server", 8, { group: "general-server-without-chat", project: "@paperclipai/server" }),
   { id: "chat", kind: "task", task: "ci:chat", args: ["--shard-index", "0", "--shard-count", "1"] },
   { id: "workspaces-a", kind: "task", task: "ci:workspaces-a", args: ["--shard-index", "0", "--shard-count", "1"] },
   { id: "workspaces-b", kind: "task", task: "ci:workspaces-b", args: ["--shard-index", "0", "--shard-count", "1"] },
   { id: "workspaces-c", kind: "task", task: "ci:db", args: [] },
   // pr-trusted.yml job "verify_serialized_server", hosted matrix.
-  ...shards("serialized", "ci:serialized", 4),
+  ...shards("serialized", "ci:serialized", 4, { group: "serialized", project: "@paperclipai/server" }),
 ];
+
+// Upstream's test selection manifest that runs, as one shard, the vitest
+// files another tree ran in this lane. Files missing from this checkout (test
+// files the patches add) are dropped. Upstream checks the manifest against
+// HEAD and fails the lane if a file belongs to another lane.
+export function selectionManifest(lane, source, { head, exists }) {
+  if (!lane.selection) throw new Error(`lane ${lane.id} has no test selection`);
+  const ran = Object.keys(source.checks)
+    .filter((id) => id.startsWith("file:vitest|"))
+    .map((id) => id.slice("file:vitest|".length))
+    .sort();
+  const files = ran.filter(exists);
+  if (files.length === 0) throw new Error(`no ${lane.id} files of ${source.tree} exist here`);
+  return {
+    manifest: { version: 1, head, lanes: { [lane.selection.group]: { shards: [{ [lane.selection.project]: files }] } } },
+    dropped: ran.filter((file) => !files.includes(file)),
+  };
+}
 
 // Policy steps from pr-trusted.yml job "policy", in upstream's order. Each is a
 // bash snippet run from the tree root. $GATE_BASE_SHA and $GATE_TREE_SHA stand

@@ -4,12 +4,17 @@
 // lane's own failure is data for the compare job, not a job failure.
 //
 // Usage: node run-lane.mjs --lane <id> --tree <id> --base-sha <sha> --tree-sha <sha> --out <dir>
+//          [--files-from <result.json>]
+//
+// --files-from: run only the vitest files that another tree's result of this
+// lane ran, as one shard, through upstream's test selection manifest. The
+// gate uses it to rerun a sharded lane on base with the stack's files.
 
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import { LANES, POLICY_CHECKS } from "./lanes.mjs";
+import { LANES, POLICY_CHECKS, selectionManifest } from "./lanes.mjs";
 import { parsePolicyFindings, parseProfile, parseTscErrors, stripAnsi } from "./parse.mjs";
 
 export const RESULT_SCHEMA = "patch-gate.lane@1";
@@ -21,6 +26,7 @@ const { values } = parseArgs({
     "base-sha": { type: "string" },
     "tree-sha": { type: "string" },
     out: { type: "string" },
+    "files-from": { type: "string" },
   },
 });
 for (const name of ["lane", "tree", "base-sha", "tree-sha", "out"]) {
@@ -120,8 +126,21 @@ if (lane.kind === "policy") {
   Object.assign(result.checks, parseTypecheckSummary(output));
   result.findings.push(...parseTscErrors(output));
 } else if (lane.kind === "task") {
+  let args = lane.args;
+  if (values["files-from"]) {
+    const source = JSON.parse(readFileSync(values["files-from"], "utf8"));
+    const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    const { manifest, dropped } = selectionManifest(lane, source, { head, exists: existsSync });
+    const selectionFile = path.join(out, "selection.json");
+    writeFileSync(selectionFile, `${JSON.stringify(manifest, null, 2)}\n`);
+    env.PAPERCLIP_CI_TEST_SELECTION = selectionFile;
+    args = ["--shard-index", "0", "--shard-count", "1"];
+    result.filesFrom = { tree: source.tree, dropped };
+    const files = Object.values(manifest.lanes)[0].shards[0];
+    console.log(`patch-gate: ${lane.id} runs the ${Object.values(files)[0].length} files ${source.tree} ran there; not here: ${dropped.join(", ") || "none"}`);
+  }
   env.CI_TASK = lane.task;
-  env.CI_TASK_ARGS = JSON.stringify(lane.args);
+  env.CI_TASK_ARGS = JSON.stringify(args);
   env.CI_FORCE_TASKS = "true";
   const { exitCode } = await run("node", ["scripts/ci/run-task.mjs"], `${lane.task} ${lane.args.join(" ")}`);
   result.exitCode = exitCode;

@@ -7,7 +7,7 @@ on:
   workflow_call:
     inputs:
       matrix:
-        description: JSON job matrix; each entry has tree, sha, lane, history, rust, name
+        description: JSON job matrix; each entry has tree, sha, lane, history, rust, name, and optionally files_from
         type: string
         required: true
       base_sha:
@@ -78,13 +78,25 @@ jobs:
         if: hashFiles('.github/actions/setup-ci-dependencies/action.yml') == ''
         run: pnpm install --frozen-lockfile
 
+      # A base rerun with the stack's files for this shard (MAC-1403) reads
+      # the files from the stack's lane artifact of this run.
+      - name: Download the lane whose files to run
+        if: matrix.files_from
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: ${{ matrix.files_from }}
+          path: ${{ runner.temp }}/files-from
+
       - name: Run the lane
+        env:
+          FILES_FROM: ${{ matrix.files_from && format('{0}/files-from/result.json', runner.temp) || '' }}
         run: >-
           node "$RUNNER_TEMP/gate/patch-gate/run-lane.mjs"
           --lane "${{ matrix.lane }}" --tree "${{ matrix.tree }}"
           --base-sha "${{ inputs.base_sha }}"
           --tree-sha "${{ matrix.sha }}"
           --out "$RUNNER_TEMP/out/${{ matrix.name }}"
+          ${FILES_FROM:+--files-from "$FILES_FROM"}
 
       - name: Upload the lane result
         if: always()

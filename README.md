@@ -74,6 +74,19 @@ runs in stages. A green stack needs only 18 lane jobs (base comes from the cache
    has a real failing test. It also counts if every rerun fails with no new
    failing test (for example, a crash). Type errors and policy findings come
    from static checks, so they are not rerun.
+
+   **Shard neighbours.** Upstream splits the server and serialized suites
+   into shards by test file. A patch that adds a test file moves other files
+   to other shards, so an upstream test can run beside other files on the
+   stack than on base. A test that is sensitive to load (for example, one that
+   measures CPU time) can then fail without any fault in the patch (MAC-1403).
+   So when a lane fails on a test in a file the patches do not touch, and the
+   lane ran other files on the stack than on base, `Reruns` also runs that
+   lane twice on base with the stack's files for the shard. It uses
+   upstream's test selection manifest (`PAPERCLIP_CI_TEST_SELECTION`). Test
+   files that only the stack has are left out. If the test fails in a base
+   rerun too, its neighbours cause the failure: the summary lists it with 🔀
+   and it does not count. It counts only if it passes in each base rerun.
 4. **Bisect.** The `Bisect plan` job picks each lane that still has a
    regression. The `Bisect` job runs that lane once on every earlier prefix.
 5. **Attribution.** A regression belongs to the first prefix where it
@@ -85,7 +98,7 @@ seen, because the gate judges the stack we ship. Prefix trees that no
 bisect needed show `not-run`.
 
 If a rerun or bisect result is missing, the regression still counts and the
-verdict is `incomplete`.
+verdict is `incomplete`. This includes a base rerun with the stack's files.
 
 **Missing lanes.** If a lane result is missing (for example, a job crashed),
 the verdict is `incomplete`. The gate does not pass.
@@ -105,7 +118,12 @@ the verdict is `incomplete`. The gate does not pass.
   (`patch-gate.lane@1`) and the full `lane.log`. Bisect jobs upload the
   same name for their prefix tree. Reruns upload `confirm-<tree>-<lane>-<n>`.
 - The report also has `phase`, `confirmed`, the `toConfirm` and `toBisect`
-  lanes, and for the whole stack the `flaky` list with each rerun's result.
+  lanes, and for the whole stack the `flaky` list with each rerun's result
+  and the `partition` list (failing on base too with the stack's shard files)
+  with each base rerun's result in `baseAttempts`.
+- A base rerun with the stack's files uploads `confirm-base-<lane>-<n>`. Its
+  `result.json` has `filesFrom` (the stack tree, and the files it left out),
+  and the artifact has the `selection.json` manifest it ran.
 
 ## Quality gates
 

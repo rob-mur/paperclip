@@ -129,6 +129,14 @@ function judge(regression, attempts, { base, confirmedInLane }) {
 
 const laneOf = (regressions) => [...new Set(regressions.map((r) => r.lane))];
 
+// The vitest files a lane result ran.
+const filesRan = (result) => Object.keys(result?.checks ?? {}).filter((id) => id.startsWith("file:")).sort();
+const sameFiles = (a, b) => {
+  const left = filesRan(a);
+  const right = filesRan(b);
+  return left.length === right.length && left.every((file, index) => file === right[index]);
+};
+
 function emptyPart() {
   return { regressions: [], unverified: [], notRun: [], failingOnBoth: 0, checks: 0, missing: [] };
 }
@@ -146,15 +154,31 @@ function addLane(part, lanePart, laneResults) {
 //   "triage": every lane ran on base and on the whole stack. Each lane with a
 //     new failing check on the whole stack goes in `toConfirm`, to be rerun
 //     CONFIRM_ATTEMPTS times on the whole stack.
+//     A lane in `partitionLanes` whose failing test sits in a file the patches
+//     do not touch, and which ran another set of files on the stack than on
+//     base, also goes in `toConfirm` for base, with `filesFrom`: rerun it on
+//     base with the files the stack ran in that lane (MAC-1403).
 //   "bisect": the reruns are in `confirmations`. A candidate that does not fail
-//     again in every rerun is flaky and does not count. Each lane with a real
+//     again in every rerun is flaky and does not count. One that also fails in
+//     a base rerun with the stack's files is caused by its shard neighbours,
+//     not by the patches, and does not count either. Each lane with a real
 //     regression goes in `toBisect`, to be run once on every other prefix.
 //   "final": the prefix results are in `results`. For each regression, the
 //     patch that introduced it is the first prefix where it appears.
 //
 // results: { [treeId]: { [laneId]: laneResult } }
-// confirmations: { [treeId]: { [laneId]: laneResult[] } } holds the reruns.
-export function compareStack({ plan, results, lanes, baseFromCache = false, confirmations = null, phase = "final" }) {
+// confirmations: { [treeId]: { [laneId]: laneResult[] } } holds the reruns;
+//   the base reruns with the stack's files are under the base tree id.
+// partitionLanes: the lanes that can run on base with another tree's files.
+export function compareStack({
+  plan,
+  results,
+  lanes,
+  partitionLanes = [],
+  baseFromCache = false,
+  confirmations = null,
+  phase = "final",
+}) {
   const baseTree = plan.trees.find((tree) => tree.kind === "base");
   const prefixes = plan.trees.filter((tree) => tree.kind === "prefix");
   const whole = prefixes.find((tree) => tree.whole) ?? prefixes.at(-1);
@@ -194,6 +218,21 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
   // 2. Reruns. Type errors and policy findings come from static checks: no reruns.
   const confirmLanes = laneOf(wholePart.regressions.filter((r) => r.kind === "check"));
   const toConfirm = confirmLanes.map((lane) => ({ tree: whole.id, sha: whole.sha, lane }));
+  // A test in a file the patches do not touch can fail only because the
+  // stack's shard runs other files beside it. Base reruns that lane with the
+  // stack's files, so both sides run the test with the same neighbours.
+  const wholeTouched = new Set(whole.changedFiles ?? []);
+  const neighbourSuspects = (lane) =>
+    wholePart.regressions.filter(
+      (r) => r.kind === "check" && r.lane === lane && !isLaneCheck(r) && r.base === "passed" && !wholeTouched.has(r.file),
+    );
+  const partitionConfirm = confirmLanes.filter(
+    (lane) =>
+      partitionLanes.includes(lane) &&
+      neighbourSuspects(lane).length > 0 &&
+      !sameFiles(baseResults[lane], results[whole.id]?.[lane]),
+  );
+  toConfirm.push(...partitionConfirm.map((lane) => ({ tree: baseTree.id, sha: baseTree.sha, lane, filesFrom: whole.id })));
 
   const verdicts = new Map();
   if (phase !== "triage") {
@@ -201,11 +240,18 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
       const attempts = confirmations?.[whole.id]?.[lane] ?? [];
       if (attempts.length < CONFIRM_ATTEMPTS) addIncomplete(`confirm/${whole.id}/${lane}`);
       const candidates = wholePart.regressions.filter((r) => r.kind === "check" && r.lane === lane);
+      const onBase = partitionConfirm.includes(lane) ? (confirmations?.[baseTree.id]?.[lane] ?? []) : null;
+      if (onBase && onBase.length < CONFIRM_ATTEMPTS) addIncomplete(`confirm/${baseTree.id}/${lane}`);
+      const suspects = new Set(neighbourSuspects(lane).map(regressionKey));
       let confirmedInLane = false;
       for (const r of candidates.filter((c) => !isLaneCheck(c))) {
-        const judged = judge(r, attempts, { base: baseGroup.get(laneGroup(lane)) });
+        let judged = judge(r, attempts, { base: baseGroup.get(laneGroup(lane)) });
+        if (judged.verdict === "confirmed" && onBase && suspects.has(regressionKey(r))) {
+          const baseAttempts = onBase.map((attempt) => attempt.checks[r.id] ?? "absent");
+          if (baseAttempts.includes("failed")) judged = { ...judged, verdict: "partition", baseAttempts };
+        }
         verdicts.set(regressionKey(r), judged);
-        if (judged.verdict !== "flaky") confirmedInLane = true;
+        if (judged.verdict !== "flaky" && judged.verdict !== "partition") confirmedInLane = true;
       }
       for (const r of candidates.filter(isLaneCheck)) {
         verdicts.set(regressionKey(r), judge(r, attempts, { base: baseGroup.get(laneGroup(lane)), confirmedInLane }));
@@ -214,10 +260,13 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
   }
   const judgedRegressions = [];
   const wholeFlaky = [];
+  const wholePartition = [];
   for (const regression of wholePart.regressions) {
     const judged = verdicts.get(regressionKey(regression));
     if (judged?.verdict === "flaky") wholeFlaky.push({ ...regression, attempts: judged.attempts });
-    else judgedRegressions.push(judged ? { ...regression, confirm: judged.verdict, attempts: judged.attempts } : regression);
+    else if (judged?.verdict === "partition") {
+      wholePartition.push({ ...regression, attempts: judged.attempts, baseAttempts: judged.baseAttempts });
+    } else judgedRegressions.push(judged ? { ...regression, confirm: judged.verdict, attempts: judged.attempts } : regression);
   }
   // A lane exit code counts on its own only when the lane crashed: no real
   // test or finding in its group explains it. An explained exit code is not
@@ -240,11 +289,13 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
     let part;
     let regressions;
     let flaky = [];
+    let partition = [];
     let lanesRun;
     if (tree === whole) {
       part = wholePart;
       regressions = wholeRegressions;
       flaky = wholeFlaky;
+      partition = wholePartition;
       lanesRun = lanes.length;
     } else {
       part = emptyPart();
@@ -284,6 +335,7 @@ export function compareStack({ plan, results, lanes, baseFromCache = false, conf
       introduced,
       cleared,
       flaky,
+      partition,
       unverified: part.unverified,
       notRun: part.notRun,
       missing: part.missing,
@@ -357,13 +409,21 @@ export function renderSummary(report, { skipped = [], runUrl } = {}) {
   out.push("");
   for (const tree of report.trees) {
     const flaky = tree.flaky ?? [];
-    if (tree.introduced.length === 0 && tree.cleared.length === 0 && flaky.length === 0) continue;
+    const partition = tree.partition ?? [];
+    if (tree.introduced.length === 0 && tree.cleared.length === 0 && flaky.length === 0 && partition.length === 0) continue;
     out.push(`### Patch ${tree.patchIndex}: ${tree.subject}`);
     for (const regression of tree.introduced.slice(0, 40)) out.push(`- ❌ ${describe(regression)}${reruns(regression)}`);
     if (tree.introduced.length > 40) out.push(`- … and ${tree.introduced.length - 40} more (see the JSON report)`);
     for (const regression of tree.cleared.slice(0, 20)) out.push(`- ↩️ cleared here: ${describe(regression)}`);
     for (const regression of flaky.slice(0, 20)) out.push(`- 🎲 flaky, not counted: ${describe(regression)}${reruns(regression)}`);
     if (flaky.length > 20) out.push(`- … and ${flaky.length - 20} more flaky (see the JSON report)`);
+    for (const regression of partition.slice(0, 20)) {
+      out.push(
+        `- 🔀 fails on base too with the same shard files, not counted: ${describe(regression)}${reruns(regression)}; ` +
+          `base reruns: ${regression.baseAttempts.join(", ")}`,
+      );
+    }
+    if (partition.length > 20) out.push(`- … and ${partition.length - 20} more (see the JSON report)`);
     out.push("");
   }
   if (report.incomplete.length > 0) {
@@ -387,7 +447,10 @@ export function renderSummary(report, { skipped = [], runUrl } = {}) {
   }
   out.push(
     "Fails only on a check that passes on base and fails with the patches" +
-      (report.confirmed ? `, and fails again in each of ${CONFIRM_ATTEMPTS} reruns of its lane on the whole stack. ` : ". ") +
+      (report.confirmed
+        ? `, and fails again in each of ${CONFIRM_ATTEMPTS} reruns of its lane on the whole stack. ` +
+          "A test in a file the patches do not touch must also pass on base with the stack's files for its shard. "
+        : ". ") +
       "Report: `patch-gate-report.json`.",
   );
   if (runUrl) out.push(`Run: ${runUrl}`);
