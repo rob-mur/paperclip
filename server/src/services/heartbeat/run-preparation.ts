@@ -125,6 +125,7 @@ import {
 } from "@paperclipai/shared";
 import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-local/server";
 import type { TrustPresetResolution } from "../trust-preset-resolver.js";
+import { WAKE_HOLD_CONTEXT_KEY, WAKE_HOLD_KIND_CONTEXT_KEY } from "./wake-hold.js";
 
 const EXTERNAL_ATTACHMENT_OMISSIONS_KEY = "externalAttachmentOmissions";
 
@@ -1890,6 +1891,11 @@ export function mergeCoalescedContextSnapshot(
   }
   if (existing.refreshTools === true || incoming.refreshTools === true) {
     merged.refreshTools = true;
+  }
+  // A wake that does not wait sends a null hold: the run it joins starts at once.
+  if (merged[WAKE_HOLD_CONTEXT_KEY] === null) {
+    delete merged[WAKE_HOLD_CONTEXT_KEY];
+    delete merged[WAKE_HOLD_KIND_CONTEXT_KEY];
   }
   const mergedCommentIds = mergeWakeCommentIds(existing, incoming);
   if (mergedCommentIds.length > 0) {
