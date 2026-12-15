@@ -239,8 +239,8 @@ import {
   resolveBundledPluginInstalls,
   resolveManagedBundledPluginKeys,
 } from "./services/bundled-plugins.js";
-import { ensureLocalPluginAutoInstalls, parseLocalPluginAutoInstallPaths } from "./services/local-plugin-autoinstall.js";
 import { createBundledPluginPackageResolver } from "./services/bundled-plugin-package.js";
+import { ensureLocalPluginAutoInstalls, parseLocalPluginAutoInstallPaths } from "./services/local-plugin-autoinstall.js";
 import { readDistributionPluginCatalog, distributionPluginActivationGuard } from "./services/distribution-plugin-catalog.js";
 import {
   createPluginWorkerManager,
@@ -1505,17 +1505,20 @@ export async function createApp(
     // Disabled plugins never start automatically. Added distribution permissions
     // still enter upgrade_pending so enabling them requires an operator decision.
     { reinstallUninstalled: managedAutoInstallKeys !== null, preservePackagePath: managedAutoInstallKeys !== null },
-  ).then(() =>
-    // Self-hosted only: operator-listed local plugin folders
-    // (PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL) go through the same fail-safe
-    // boot install, still before loadAll().
+  );
+  app.locals.bundledPluginManifestsReady = trackIdleWork(bundledPluginManifestsReady);
+  // Self-hosted only: operator-listed local plugin folders
+  // (PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL) go through the same fail-safe boot
+  // install after the bundled plugins, still before loadAll(). It never
+  // rejects. Whoever waits for the bundled manifests waits for these too.
+  const localPluginManifestsReady = bundledPluginManifestsReady.then(() =>
     ensureLocalPluginAutoInstalls(
       managedAutoInstallKeys === null ? parseLocalPluginAutoInstallPaths(process.env) : [],
       { registry: pluginRegistry, loader, lifecycle, logger },
     ),
   );
-  app.locals.bundledPluginManifestsReady = trackIdleWork(bundledPluginManifestsReady);
-  const bundledPluginsStartup = bundledPluginManifestsReady
+  app.locals.bundledPluginManifestsReady = trackIdleWork(localPluginManifestsReady);
+  const bundledPluginsStartup = localPluginManifestsReady
     .then(() => loader.loadAll())
     .then((result) => {
       if (!result) return;
