@@ -1605,6 +1605,9 @@ export function createHeartbeatRunControl(db: Db, dependencies: HeartbeatRunCont
                 // Codex handles Ctrl-C by cancelling its tool sessions. SIGTERM
                 // can leave commands in their separate process groups alive.
                 signal: !control && agent?.adapterType === "codex_local" ? "SIGINT" : "SIGTERM",
+                // The remote group gets SIGTERM whatever the adapter: the
+                // Ctrl-C handling above is for the local Codex process.
+                remoteSignal: "SIGTERM",
                 graceMs: cancellationTerminationGraceMs(
                   running.graceSec,
                   options.terminationGraceMs,
