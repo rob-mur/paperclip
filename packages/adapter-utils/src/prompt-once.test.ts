@@ -4,6 +4,7 @@ import {
   selectInitialCommunicationGuidance,
   selectPaperclipPromptSections,
 } from "./server-utils.js";
+import { compactPromptData } from "./prompt-once.js";
 
 const ISSUE_ID = "issue-854";
 const USER_REQUEST = "Please also cover the rollback path in the plan, and keep the owner's sign-off step.";
@@ -110,6 +111,14 @@ describe("wake prompt shows each body once", () => {
     }
   });
 
+  it("keeps false, null and empty values in a saved action result", () => {
+    const ctx = context();
+    const wake = ctx.paperclipWake as { executionContinuation: Record<string, unknown> };
+    wake.executionContinuation.completedActions = [{ runId: "run-0", receiptId: "receipt-1", operationId: "op-1",
+      result: { triggerId: "trigger-1", enabled: false, cron: null, labels: [] } }];
+    expect(freshPrompt(ctx)).toContain('"result":{"triggerId":"trigger-1","enabled":false,"cron":null,"labels":[]}');
+  });
+
   it("keeps every body in the wake JSON when the handoff is not in the prompt", () => {
     const ctx = context();
     const { wakePrompt } = selectPaperclipPromptSections(ctx, { resumedSession: true, includeCommunicationGuidance: false });
@@ -149,5 +158,20 @@ describe("wake prompt shows each body once", () => {
     const prompt = freshPrompt(ctx);
     expect(count(prompt, jsonEscaped(AGENT_PLAN))).toBe(1);
     expect(prompt).toContain('"truncated":true');
+  });
+});
+
+describe("compactPromptData", () => {
+  it("keeps saved results and decisions unchanged", () => {
+    const result = { enabled: false, note: null, tags: [], meta: {}, text: "" };
+    expect(compactPromptData({
+      completedActions: [{ operationId: "op", result, extra: null }],
+      recoveryOutcomes: [{ recoveryActionId: "r", decision: { approved: false, reason: null } }],
+      humanResponses: [{ id: "i", result: null }, { id: "j", result: undefined }],
+    })).toEqual({
+      completedActions: [{ operationId: "op", result }],
+      recoveryOutcomes: [{ recoveryActionId: "r", decision: { approved: false, reason: null } }],
+      humanResponses: [{ id: "i", result: null }, { id: "j" }],
+    });
   });
 });
