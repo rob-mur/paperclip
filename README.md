@@ -12,6 +12,8 @@ only what our patches change, so upstream's existing failures never block us.
 
 - **base**: the newest stable `vX.Y.Z` tag in the stack's history. For an
   upstream port (see below), the stack's merge-base with upstream `master`.
+  The fork does not carry upstream's tags, so the gate fetches them from
+  upstream before it plans (MAC-1544).
 - **base + patches 1..k**: one tree for each patch, in stack order. The last
   one is the whole stack. A commit that changes only `PATCHES.md` is folded
   into the next patch and gets no tree of its own.
