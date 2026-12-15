@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
@@ -58,6 +58,12 @@ function isAlive(pid: number) {
     await rm(root, { recursive: true, force: true });
   });
 
+  async function fixtureStatePath(name: string) {
+    const dir = path.join(root, "fixtures", name);
+    await mkdir(dir, { recursive: true });
+    return path.join(dir, "state.json");
+  }
+
   async function seed(statePath: string) {
     const companyId = randomUUID(), agentId = randomUUID(), runId = randomUUID(), environmentId = randomUUID();
     await db.insert(companies).values({ id: companyId, name: "SSH pause", issuePrefix: `P${companyId.replaceAll("-", "")}` });
@@ -114,7 +120,7 @@ function isAlive(pid: number) {
   }
 
   it("finishes the pause once the SSH host confirms nothing from the run is left", async () => {
-    const statePath = path.join(root, "confirmed.json");
+    const statePath = await fixtureStatePath("confirmed");
     const f = await seed(statePath);
     try {
       const agent = await f.pause();
@@ -131,7 +137,7 @@ function isAlive(pid: number) {
   }, 60_000);
 
   it("keeps the pause waiting while the SSH host cannot confirm the run stopped", async () => {
-    const statePath = path.join(root, "unreachable.json");
+    const statePath = await fixtureStatePath("unreachable");
     const f = await seed(statePath);
     try {
       await stopSshEnvLabFixture(statePath);
