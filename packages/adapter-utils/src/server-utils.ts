@@ -132,6 +132,23 @@ function resolveProcessGroupId(child: ChildProcess) {
   return typeof child.pid === "number" && child.pid > 0 ? child.pid : null;
 }
 
+export async function stopRunningProcess(
+  running: Pick<RunningProcess, "child" | "processGroupId" | "graceSec" | "remoteStop">,
+  options: {
+    signal?: NodeJS.Signals;
+    /** Signal for the remote process group. Defaults to `signal`. */
+    remoteSignal?: NodeJS.Signals;
+    graceMs?: number;
+    stopLocal?: (signal: NodeJS.Signals, graceMs: number) => Promise<void>;
+  } = {},
+): Promise<void> {
+  const signal = options.signal ?? "SIGTERM";
+  const graceMs = options.graceMs ?? Math.max(1, running.graceSec) * 1000;
+  if (running.remoteStop) await running.remoteStop(options.remoteSignal ?? signal, graceMs).catch(() => false);
+  if (options.stopLocal) await options.stopLocal(signal, graceMs);
+  else signalRunningProcess(running, signal);
+}
+
 // Exported so the direct-child fallback branch can be unit-tested directly.
 export function signalRunningProcess(
   running: Pick<RunningProcess, "child" | "processGroupId">,
@@ -155,23 +172,6 @@ export function signalRunningProcess(
   if (running.child.exitCode === null && running.child.signalCode === null) {
     running.child.kill(signal);
   }
-}
-
-export async function stopRunningProcess(
-  running: Pick<RunningProcess, "child" | "processGroupId" | "graceSec" | "remoteStop">,
-  options: {
-    signal?: NodeJS.Signals;
-    /** Signal for the remote process group. Defaults to `signal`. */
-    remoteSignal?: NodeJS.Signals;
-    graceMs?: number;
-    stopLocal?: (signal: NodeJS.Signals, graceMs: number) => Promise<void>;
-  } = {},
-): Promise<void> {
-  const signal = options.signal ?? "SIGTERM";
-  const graceMs = options.graceMs ?? Math.max(1, running.graceSec) * 1000;
-  if (running.remoteStop) await running.remoteStop(options.remoteSignal ?? signal, graceMs).catch(() => false);
-  if (options.stopLocal) await options.stopLocal(signal, graceMs);
-  else signalRunningProcess(running, signal);
 }
 
 export const runningProcesses = new Map<string, RunningProcess>();
