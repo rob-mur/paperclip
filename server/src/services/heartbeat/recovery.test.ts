@@ -1,6 +1,7 @@
 import { retireInheritedRemoteRunnerIdentity } from "../native-runtime/native-inherited-runner-retry.js";
 import { randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
+import { runningProcesses } from "../../adapters/index.js";
 import { once } from "node:events";
 import { connect, createServer, type AddressInfo, type Socket } from "node:net";
 import type { Db } from "@paperclipai/db";
@@ -985,6 +986,27 @@ describePostgres("heartbeat recovery module ownership", () => {
       control.finish();
       adapterExecutionControls.delete(run.id);
       await drain;
+      await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
+    }
+  });
+
+  it("signals an SSH run's remote process group, with its SIGKILL escalation, before stopping its local ssh client on shutdown", async () => {
+    const run = await seedRun();
+    const deps = callbacks(db);
+    deps.setRunStatusIfRunning.mockImplementation(async (id, status, patch) => {
+      const [updated] = await db.update(heartbeatRuns).set({ ...patch, status }).where(eq(heartbeatRuns.id, id)).returning();
+      return { updated: true, run: updated };
+    });
+    const calls: string[] = [];
+    const remoteStop = vi.fn(async (signal: NodeJS.Signals, graceMs: number) => { calls.push(`remote:${signal}:${graceMs}`); return true; });
+    deps.terminateHeartbeatRunProcess.mockImplementation(async () => { calls.push("local"); });
+    runningProcesses.set(run.id, { child: { pid: 424243 } as never, graceSec: 1, processGroupId: 424243, remoteStop });
+    try {
+      await createHeartbeatRecovery(db, deps).drainRunningRunsForShutdown("SIGTERM", new Date(), [run.id]);
+      expect(remoteStop).toHaveBeenCalledTimes(1);
+      expect(calls).toEqual(["remote:SIGTERM:1000", "local"]);
+    } finally {
+      runningProcesses.delete(run.id);
       await db.delete(heartbeatRuns).where(eq(heartbeatRuns.id, run.id));
     }
   });
