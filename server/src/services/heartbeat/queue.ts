@@ -4953,6 +4953,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
             }
           }
 
+          const wakeHoldKind = isConversation(issue) || wakeHoldOffByEnv() ? null : classifyWakeHold({
+            source, triggerDetail, reason, issueId: issue.id, manualUserWake: opts.manualUserWake,
+            hasExactReceipt: Boolean(executionWaitRequestId || receiptRequest || opts.taskRetryRequestId
+              || opts.queuedCommentInterruptId || opts.queuedCommentRequestId),
+          });
+          const holdUntil = wakeHoldKind && dependencies.wakeHoldSettings
+            ? wakeHoldUntil(wakeHoldKind, await dependencies.wakeHoldSettings.getGeneral()) : null;
+
           if (activeExecutionRun) {
             // The case ledger owns retry. Do not place its exact receipt in a
             // generic deferred queue that cannot retain handoff authority.
@@ -5063,7 +5071,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               wakeCommentId,
               forceFreshSession:
                 enrichedContextSnapshot.forceFreshSession === true,
-              contextSnapshot: enrichedContextSnapshot,
+              contextSnapshot: holdUntil ? enrichedContextSnapshot
+                : { ...enrichedContextSnapshot, [WAKE_HOLD_CONTEXT_KEY]: null, [WAKE_HOLD_KIND_CONTEXT_KEY]: null },
               source,
               triggerDetail,
               payload,
@@ -5275,11 +5284,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
 
           // Wake hold: a comment or background wake joins this agent's held
           // run for the task, or holds the new run before it may start.
-          const wakeHoldKind = isConversation(issue) || wakeHoldOffByEnv() ? null : classifyWakeHold({
-            source, triggerDetail, reason, issueId: issue.id, manualUserWake: opts.manualUserWake,
-            hasExactReceipt: Boolean(executionWaitRequestId || receiptRequest || opts.taskRetryRequestId
-              || opts.queuedCommentInterruptId || opts.queuedCommentRequestId),
-          });
           if (wakeHoldKind) {
             const joined = opts.allowRunCoalescing === false ? null : await joinHeldIssueRun(tx as unknown as Db, {
               companyId: agent.companyId, agentId, issueId: issue.id, contextSnapshot: enrichedContextSnapshot,
@@ -5287,8 +5291,6 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
                 requestedByActorId: opts.requestedByActorId ?? null, idempotencyKey: opts.idempotencyKey ?? null },
             });
             if (joined) return { kind: "coalesced" as const, run: joined };
-            const holdUntil = dependencies.wakeHoldSettings
-              ? wakeHoldUntil(wakeHoldKind, await dependencies.wakeHoldSettings.getGeneral()) : null;
             if (holdUntil) {
               enrichedContextSnapshot[WAKE_HOLD_CONTEXT_KEY] = holdUntil.toISOString();
               enrichedContextSnapshot[WAKE_HOLD_KIND_CONTEXT_KEY] = wakeHoldKind;
