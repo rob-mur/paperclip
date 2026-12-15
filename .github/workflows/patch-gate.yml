@@ -87,6 +87,9 @@ jobs:
       - name: Test the gate itself
         run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs
 
+      # The fork does not carry upstream's tags, so a new stable tag (the
+      # release track's base, or the newest tag in the stack's history) is
+      # missing from the checkout until we fetch it (MAC-1544).
       # An upstream port with no base is based on its merge-base with
       # upstream master. The fork's master can lag upstream, so fetch it.
       - name: Plan the trees
@@ -96,6 +99,7 @@ jobs:
           BASE: ${{ inputs.base }}
           UPSTREAM_PORT: ${{ inputs.upstream-port }}
         run: |
+          git fetch --no-tags --quiet https://github.com/paperclipai/paperclip.git '+refs/tags/v*:refs/tags/v*'
           args=(--stack HEAD --name "$STACK" --base "$BASE" --out ../plan.json)
           if [ "$UPSTREAM_PORT" = true ]; then
             args+=(--upstream-port)
