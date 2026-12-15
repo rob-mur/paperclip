@@ -251,7 +251,7 @@ describe("claude_local disposition after Paperclip's terminal-result cleanup", (
       exitCode: 255,
       signal: "SIGTERM",
       terminalResultCleanup: cleanupEvidence,
-    });
+    } as ReturnType<typeof buildProcResult>);
 
     const result = await execute(buildContext() as never);
 
