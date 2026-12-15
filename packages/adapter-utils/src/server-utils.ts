@@ -161,13 +161,15 @@ export async function stopRunningProcess(
   running: Pick<RunningProcess, "child" | "processGroupId" | "graceSec" | "remoteStop">,
   options: {
     signal?: NodeJS.Signals;
+    /** Signal for the remote process group. Defaults to `signal`. */
+    remoteSignal?: NodeJS.Signals;
     graceMs?: number;
     stopLocal?: (signal: NodeJS.Signals, graceMs: number) => Promise<void>;
   } = {},
 ): Promise<void> {
   const signal = options.signal ?? "SIGTERM";
   const graceMs = options.graceMs ?? Math.max(1, running.graceSec) * 1000;
-  if (running.remoteStop) await running.remoteStop(signal, graceMs).catch(() => false);
+  if (running.remoteStop) await running.remoteStop(options.remoteSignal ?? signal, graceMs).catch(() => false);
   if (options.stopLocal) await options.stopLocal(signal, graceMs);
   else signalRunningProcess(running, signal);
 }
