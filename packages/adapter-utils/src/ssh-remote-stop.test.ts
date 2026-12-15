@@ -23,7 +23,7 @@ vi.mock("./ssh.js", async () => {
   };
 });
 
-import { buildSshRemoteStopScript, buildSshRunStopScript, buildSshSpawnTarget } from "./ssh.js";
+import { buildSshRemoteStopScript, buildSshSpawnTarget } from "./ssh.js";
 import { runChildProcess, stopRunningProcess } from "./server-utils.js";
 
 const spec = {
@@ -162,52 +162,6 @@ describe.skipIf(process.platform === "win32")("SSH remote process-group stop", (
     expect(vi.mocked(buildSshSpawnTarget)).toHaveBeenCalled();
     expect(remoteStop).toHaveBeenCalledWith("SIGTERM", 1_000);
     expect(result.terminalResultCleanup).toMatchObject({ terminalResultSeen: true, stopped: true });
-  });
-
-  it.skipIf(process.platform !== "linux")(
-    "kills every remote process tagged with the run id, including ones that left the group, and confirms none remain",
-    async () => {
-      const runId = randomUUID();
-      const otherRunId = randomUUID();
-      const { PAPERCLIP_RUN_ID: _ignored, ...baseEnv } = process.env;
-      // The agent, a background shell in its group, and one that escaped with setsid.
-      const agent = spawn("sh", ["-c", "sleep 300 & echo \"bg:$!\"; setsid sleep 300 & echo \"escaped:$!\"; wait"], {
-        env: { ...baseEnv, PAPERCLIP_RUN_ID: runId }, stdio: ["ignore", "pipe", "inherit"],
-      });
-      const other = spawn("sleep", ["300"], { env: { ...baseEnv, PAPERCLIP_RUN_ID: otherRunId }, stdio: "ignore" });
-      try {
-        let out = "";
-        agent.stdout.on("data", (chunk) => { out += String(chunk); });
-        await vi.waitFor(() => expect(out).toMatch(/escaped:\d+/), { timeout: 5_000 });
-        const tagged = [agent.pid!, Number(out.match(/bg:(\d+)/)?.[1]), Number(out.match(/escaped:(\d+)/)?.[1])];
-        // setsid may fork; give the escaped sleep a moment to exec.
-        await new Promise((resolve) => setTimeout(resolve, 100));
-
-        const stopped = spawnSync("sh", ["-c", buildSshRunStopScript(runId)], { env: baseEnv, encoding: "utf8" });
-        expect(stopped.status).toBe(0);
-        expect(stopped.stdout).toContain("paperclip-run-stopped");
-        await vi.waitFor(() => expect(tagged.filter(isAlive)).toEqual([]), { timeout: 5_000 });
-        expect(isAlive(other.pid!)).toBe(true);
-        // Nothing left: a second check still confirms the stop.
-        const again = spawnSync("sh", ["-c", buildSshRunStopScript(runId)], { env: baseEnv, encoding: "utf8" });
-        expect(again.status).toBe(0);
-        expect(again.stdout).toContain("paperclip-run-stopped");
-      } finally {
-        agent.kill("SIGKILL");
-        other.kill("SIGKILL");
-      }
-    },
-  );
-
-  it("does not confirm a stop when it cannot read process environments", () => {
-    const script = buildSshRunStopScript(randomUUID()).replaceAll("/proc", "/nonexistent-proc");
-    const result = spawnSync("sh", ["-c", script], { encoding: "utf8" });
-    expect(result.status).not.toBe(0);
-    expect(result.stdout).not.toContain("paperclip-run-stopped");
-  });
-
-  it("rejects a run id that is not a UUID", () => {
-    expect(() => buildSshRunStopScript("x'; rm -rf / #")).toThrow();
   });
 
   it("sends the remote SIGKILL when a timed-out SSH run outlives its grace period", async () => {

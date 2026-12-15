@@ -1646,20 +1646,51 @@ export function buildSshRemoteStopScript(pidFile: string, signal: NodeJS.Signals
 // (no /proc) or when tagged processes survive.
 export const SSH_RUN_STOPPED_MARKER = "paperclip-run-stopped";
 
-export function buildSshRunStopScript(runId: string): string {
+export function buildSshRunStopScript(runId: string, runAgeSec: number): string {
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(runId)) {
     throw new Error(`Invalid run id: ${runId}`);
   }
+  if (!Number.isSafeInteger(runAgeSec) || runAgeSec < 0) throw new Error(`Invalid run age: ${runAgeSec}`);
   return [
     `paperclip_tag=${shellQuote(`PAPERCLIP_RUN_ID=${runId}`)}`,
     // Self-test: this shell's own environment must be readable, or a scan
     // that finds nothing would prove nothing.
     'tr "\\000" "\\n" < /proc/$$/environ 2>/dev/null | grep -q . || exit 3',
-    'paperclip_scan() { for d in /proc/[0-9]*; do p=${d#/proc/}; [ "$p" = "$$" ] && continue; tr "\\000" "\\n" < "$d/environ" 2>/dev/null | grep -qxF "$paperclip_tag" && printf "%s " "$p"; done; }',
+    "paperclip_uid=$(id -u)",
+    `paperclip_since=$(( $(date +%s) - ${runAgeSec} ))`,
+    "paperclip_btime=$(sed -n 's/^btime //p' /proc/stat)",
+    "paperclip_hz=$(getconf CLK_TCK 2>/dev/null || echo 100)",
+    'case "$paperclip_btime" in ""|*[!0-9]*) exit 3;; esac',
+    "paperclip_status() {",
+    "  paperclip_owner=; paperclip_ppid=",
+    '  { while read -r paperclip_key paperclip_value paperclip_rest; do case $paperclip_key in Uid:) paperclip_owner=$paperclip_value;; PPid:) paperclip_ppid=$paperclip_value;; esac; done < "/proc/$1/status"; } 2>/dev/null',
+    "}",
+    "paperclip_scan() {",
+    "  paperclip_pids=; paperclip_unknown=",
+    "  for paperclip_dir in /proc/[0-9]*; do",
+    '    paperclip_pid=${paperclip_dir#/proc/}',
+    '    paperclip_status "$paperclip_pid"',
+    '    [ "$paperclip_owner" = "$paperclip_uid" ] || continue',
+    '    grep -qzxF "$paperclip_tag" "$paperclip_dir/environ" 2>/dev/null',
+    "    case $? in",
+    '      0) paperclip_pids="$paperclip_pids $paperclip_pid"; continue;;',
+    "      1) continue;;",
+    "    esac",
+    '    if [ "$paperclip_ppid" != 1 ]; then paperclip_status "$paperclip_ppid"; [ "$paperclip_owner" = "$paperclip_uid" ] || continue; fi',
+    '    paperclip_stat=; { read -r paperclip_stat < "$paperclip_dir/stat"; } 2>/dev/null',
+    '    set -- ${paperclip_stat##*) }',
+    '    case "$1" in ""|Z|X) continue;; esac',
+    '    case "${20}" in ""|*[!0-9]*) ;; *) [ $((paperclip_btime + ${20} / paperclip_hz)) -lt "$paperclip_since" ] && continue;; esac',
+    '    paperclip_unknown="$paperclip_unknown $paperclip_pid"',
+    "  done",
+    "}",
     "paperclip_try=0",
     "while :; do",
-    '  paperclip_pids=$(paperclip_scan)',
-    `  if [ -z "$paperclip_pids" ]; then echo ${SSH_RUN_STOPPED_MARKER}; exit 0; fi`,
+    "  paperclip_scan",
+    '  if [ -z "$paperclip_pids" ]; then',
+    '    [ -n "$paperclip_unknown" ] && exit 5',
+    `    echo ${SSH_RUN_STOPPED_MARKER}; exit 0`,
+    "  fi",
     '  paperclip_try=$((paperclip_try + 1))',
     '  [ "$paperclip_try" -gt 10 ] && exit 4',
     '  kill -KILL $paperclip_pids 2>/dev/null',
@@ -1668,12 +1699,10 @@ export function buildSshRunStopScript(runId: string): string {
   ].join("\n");
 }
 
-/** Kills what is left of a run on the SSH host and confirms nothing remains.
- * Returns false when the stop cannot be confirmed. */
-export async function stopAndVerifySshRun(config: SshConnectionConfig, runId: string): Promise<boolean> {
+export async function stopAndVerifySshRun(config: SshConnectionConfig, runId: string, runAgeSec: number): Promise<boolean> {
   try {
-    const result = await runSshCommand(config, buildSshRunStopScript(runId), { timeoutMs: 30_000 });
-    return result.stdout.split("\n").some((line) => line.trim() === SSH_RUN_STOPPED_MARKER);
+    const result = await runSshCommand(config, buildSshRunStopScript(runId, runAgeSec), { timeoutMs: 30_000 });
+    return result.stdout.split("\n").includes(SSH_RUN_STOPPED_MARKER);
   } catch {
     return false;
   }
