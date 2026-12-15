@@ -23,12 +23,18 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
  * empty arrays and objects, and `updatedAt` when it equals `createdAt`.
  * Array items keep their positions.
  */
+const SAVED_VALUE_KEYS = new Set(["result", "decision"]);
+
 export function compactPromptData(value: unknown): unknown {
   if (Array.isArray(value)) return value.map((item) => compactPromptData(item));
   if (!isPlainObject(value)) return value;
   const compacted: Record<string, unknown> = {};
   for (const [key, raw] of Object.entries(value)) {
     if (key === "updatedAt" && raw === value.createdAt) continue;
+    if (SAVED_VALUE_KEYS.has(key)) {
+      if (raw !== undefined) compacted[key] = raw;
+      continue;
+    }
     const item = compactPromptData(raw);
     if (item === null || item === undefined || item === false || item === "") continue;
     if (Array.isArray(item) && item.length === 0) continue;
