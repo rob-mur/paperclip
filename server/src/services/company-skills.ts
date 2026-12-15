@@ -464,6 +464,12 @@ type SkillActor = {
   userId?: string | null;
 };
 
+// Shipped bundled skill directories and saved versions do not change while the
+// server runs, so their content hashes and "head stays" decisions are reused.
+const shippedBundledSkillHashes = new Map<string, string>();
+const bundledSkillVersionHashes = new Map<string, string>();
+const settledBundledSkillHeads = new Set<string>();
+
 type BundledSkillReleaseManifestEntry = {
   id: string;
   releaseName: string;
@@ -2698,6 +2704,21 @@ function normalizeSkillDirectory(skill: SkillSourceInfoTarget) {
   return resolved;
 }
 
+/**
+ * Whether a bundled template still needs upsertImportedSkills: the company has
+ * no versioned copy, or its head has not yet been checked against this build's
+ * shipped files. Reads only in-memory caches, so a warm list stays on its fast
+ * path.
+ */
+function bundledTemplateNeedsUpsert(template: ImportedSkill,
+  existing: { id: string; currentVersionId: string | null } | undefined) {
+  if (!existing?.currentVersionId) return true;
+  const shippedDir = normalizeSourceLocatorDirectory(template.sourceLocator);
+  if (!shippedDir) return false;
+  const shippedHash = shippedBundledSkillHashes.get(shippedDir);
+  return !shippedHash || !settledBundledSkillHeads.has(`${existing.id}:${existing.currentVersionId}:${shippedHash}`);
+}
+
 function normalizeSourceLocatorDirectory(sourceLocator: string | null) {
   if (!sourceLocator) return null;
   const resolved = path.resolve(sourceLocator);
@@ -3486,13 +3507,15 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
         .map((row) => [row.key, { id: row.id, currentVersionId: row.currentVersionId }]),
     );
     const missingOrUnversioned = templates.filter((template) => !existingByKey.get(template.key)?.currentVersionId);
-    if (missingOrUnversioned.length === 0) {
+    // A versioned head whose shipped files have not been checked yet may advance.
+    const toUpsert = templates.filter((template) => bundledTemplateNeedsUpsert(template, existingByKey.get(template.key)));
+    if (toUpsert.length === 0) {
       return {
         paperclipSkillId: existingByKey.get("paperclipai/paperclip/paperclip")?.id ?? null,
         mutated: false,
       };
     }
-    const existingUnversionedKeys = missingOrUnversioned
+    const existingUnversionedKeys = toUpsert
       .map((template) => template.key)
       .filter((key) => existingByKey.has(key));
     const bases = new Map<string, CompanySkill>();
@@ -3508,13 +3531,15 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
         bases.set(row.key, toCompanySkill(row));
       }
     }
-    const saved = await upsertImportedSkills(companyId, missingOrUnversioned, db, { includeFolderPath: false, bases });
+    const saved = await upsertImportedSkills(companyId, toUpsert, db, { includeFolderPath: false, bases });
+    const mutated = missingOrUnversioned.length > 0
+      || saved.some((skill) => skill.currentVersionId !== existingByKey.get(skill.key)?.currentVersionId);
     for (const skill of saved) {
       existingByKey.set(skill.key, { id: skill.id, currentVersionId: skill.currentVersionId });
     }
     return {
       paperclipSkillId: existingByKey.get("paperclipai/paperclip/paperclip")?.id ?? null,
-      mutated: true,
+      mutated,
     };
   }
 
@@ -3613,6 +3638,40 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     folder: SkillFolder, savedMarkdown: string | null = null, reading = readSkill("strict"),
   ): Promise<CompanySkillVersionFileInventoryEntry[]> {
     return readSkillInventory(folder, await collectLocalSkillInventory(folder, "full", reading), savedMarkdown, reading);
+  }
+
+  /**
+   * Whether this build's shipped copy of a bundled skill should become the
+   * company's new head. Only a head this server line published (system author,
+   * not a release snapshot, newest non-release revision) moves, so a user's
+   * choice stays. Shipped files that match any saved version never publish:
+   * an older build cannot put back content the company already moved past.
+   */
+  async function shippedBundledSkillAdvancesHead(companyId: string, existing: CompanySkill, shippedDir: string,
+    database: DbOrTransaction) {
+    let shippedHash = shippedBundledSkillHashes.get(shippedDir);
+    if (!shippedHash) {
+      shippedHash = skillSnapshotHash(await collectVersionFileInventoryFromDirectory({ directory: shippedDir, project: null }));
+      shippedBundledSkillHashes.set(shippedDir, shippedHash);
+    }
+    const settledKey = `${existing.id}:${existing.currentVersionId}:${shippedHash}`;
+    if (settledBundledSkillHeads.has(settledKey)) return false;
+    const versions = await database.select(skillVersionMetadataColumns).from(companySkillVersions)
+      .where(and(eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, existing.id)))
+      .orderBy(desc(companySkillVersions.revisionNumber));
+    const head = versions.find(version => version.id === existing.currentVersionId);
+    let advances = Boolean(head && !head.releaseId && !head.authorAgentId && !head.authorUserId
+      && versions.find(version => !version.releaseId) === head);
+    for (const version of advances ? versions : []) {
+      let hash = bundledSkillVersionHashes.get(version.id);
+      if (!hash) {
+        hash = skillSnapshotHash(await packages.versionFiles(version));
+        bundledSkillVersionHashes.set(version.id, hash);
+      }
+      if (hash === shippedHash) { advances = false; break; }
+    }
+    if (!advances) settledBundledSkillHeads.add(settledKey);
+    return advances;
   }
 
   async function ensureBundledSkillReleases(
@@ -4064,7 +4123,7 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     const folderCheck = bundledFolderAssignments(inventorySummary);
     const needsStructuralRepair =
       allSkillRows.length === 0
-      || templates.some((template) => !existingKeysWithVersion.get(template.key)?.currentVersionId)
+      || templates.some((template) => bundledTemplateNeedsUpsert(template, existingKeysWithVersion.get(template.key)))
       || folderSvc.bundledCategoriesNeedReconciliation(initialFolderViews, folderCheck.usedFolderIds, folderCheck.assignments);
     const inventoryFresh = isSkillInventoryFresh(db, companyId);
     const needsLocalSourceReconcile = !needsStructuralRepair && !inventoryFresh && hasExternalLocalPathSkills(inventorySummary);
@@ -7468,8 +7527,10 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       const incomingOwner = asString(incomingMeta.owner);
       const incomingRepo = asString(incomingMeta.repo);
       const incomingKind = asString(incomingMeta.sourceKind);
-      if (existing?.currentVersionId && incomingKind === "paperclip_bundled") {
-        out.push(existing);
+      const advancesBundledHead = Boolean(existing?.currentVersionId && incomingKind === "paperclip_bundled");
+      if (advancesBundledHead && !(skill.sourceLocator && await shippedBundledSkillAdvancesHead(
+        companyId, existing!, normalizeSourceLocatorDirectory(skill.sourceLocator)!, database))) {
+        out.push(existing!);
         continue;
       }
       if (
@@ -7530,16 +7591,19 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
         ? await collectVersionFileInventoryFromDirectory({ directory: normalizeSourceLocatorDirectory(skill.sourceLocator)!, project: null }) : undefined);
       if (files) {
         const candidate = await managedContent.prepare(companyId, files);
-        const publish = (database: DbOrTransaction, base: CompanySkill | null) => {
+        let publishedVersionId: string | null = null;
+        const publish = async (database: DbOrTransaction, base: CompanySkill | null) => {
           const content = database === db ? managedContent : managedSkillContent(database as Db, packageDb);
-          return base
+          const result = await (base
             ? content.publish(base, candidate, values, { type: "system" }, {
               ...options.publication, reuseCurrentVersion: true, validate: async tx => {
                 await visibility(tx).assertSkill(companyId, base.id);
                 await options.publication?.validate?.(tx);
               },
             })
-            : content.create(values, candidate, { type: "system" }, options.publication);
+            : content.create(values, candidate, { type: "system" }, options.publication));
+          publishedVersionId = result.version.id;
+          return result;
         };
         const saved = !existing && incomingKind === "paperclip_bundled"
           ? await database.transaction(async tx => {
@@ -7547,7 +7611,19 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
             const concurrent = await getByKey(companyId, skill.key, tx, options);
             return concurrent?.currentVersionId ? concurrent : toCompanySkill((await publish(tx, concurrent)).skill);
           })
-          : toCompanySkill((await publish(database, existing)).skill);
+          : advancesBundledHead
+            // Another request may publish the same upgrade first; keep its head.
+            ? await publish(database, existing).then(result => toCompanySkill(result.skill), async error => {
+              if (!(error instanceof HttpError && error.status === 409)) throw error;
+              return await getByKey(companyId, skill.key, database, options) ?? existing!;
+            })
+            : toCompanySkill((await publish(database, existing)).skill);
+        if (incomingKind === "paperclip_bundled" && skill.sourceLocator && saved.currentVersionId === publishedVersionId) {
+          // This head holds the shipped files, so later refreshes need no check.
+          shippedBundledSkillHashes.set(normalizeSourceLocatorDirectory(skill.sourceLocator)!, candidate.contentHash);
+          bundledSkillVersionHashes.set(saved.currentVersionId!, candidate.contentHash);
+          settledBundledSkillHeads.add(`${saved.id}:${saved.currentVersionId}:${candidate.contentHash}`);
+        }
         out.push(saved);
         continue;
       }
