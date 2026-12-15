@@ -121,6 +121,14 @@ describe("wake prompt shows each body once", () => {
     expect(wakePrompt).not.toContain("completedWorkInHandoff");
   });
 
+  it("refers to a run summary that the handoff shows without an ID", () => {
+    const ctx = context();
+    const continuation = { ...ctx.paperclipWake.executionContinuation, completedWork: RUN_SUMMARY };
+    const prompt = freshPrompt({ ...ctx, paperclipWake: { ...ctx.paperclipWake, executionContinuation: continuation } });
+    expect(shown(prompt, RUN_SUMMARY)).toBe(1);
+    expect(prompt).toContain('"completedWorkInHandoff":"entries[2]"');
+  });
+
   it("renders a continuation that has no messages array", () => {
     // Native-runtime wakes can carry only resumeDelta.messages.
     const ctx = context();

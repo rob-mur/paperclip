@@ -10,7 +10,7 @@ const HANDOFF_WAKE_REQUEST_NOTE =
   "Entries with bodyInWakeRequest: true are quoted in full, under the same message ID, in the wake's current request section.";
 
 export const CONTINUATION_HANDOFF_NOTE =
-  "Messages with bodyInHandoff: true have the same ID and body as an entry in the Fresh session handoff. completedWorkInHandoff names the handoff entry that holds the completed-work summary. resultInHumanResponses: true means the result is the one shown for that ID in humanResponses.";
+  "Messages with bodyInHandoff: true have the same ID and body as an entry in the Fresh session handoff. completedWorkInHandoff names the handoff entry that holds the completed-work summary: its ID, or entries[N] (its position in the handoff entries) when it has no ID. resultInHumanResponses: true means the result is the one shown for that ID in humanResponses.";
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   if (value === null || typeof value !== "object") return false;
@@ -100,12 +100,12 @@ export function freshSessionHandoffBodies(
   wakeRequestBodies: ReadonlyMap<string, string>,
 ): Map<string, { body: string; truncated: boolean }> {
   const bodies = new Map<string, { body: string; truncated: boolean }>();
-  for (const entry of parseHandoff(markdown)?.entries ?? []) {
+  for (const [index, entry] of (parseHandoff(markdown)?.entries ?? []).entries()) {
     const id = typeof entry.id === "string" ? entry.id : null;
     const body = bodyOf(entry);
-    if (!id || !body) continue;
-    if (entry.truncated !== true && wakeRequestBodies.get(id) === body) continue;
-    bodies.set(id, { body, truncated: entry.truncated === true });
+    if (!body) continue;
+    if (id && entry.truncated !== true && wakeRequestBodies.get(id) === body) continue;
+    bodies.set(id ?? `entries[${index}]`, { body, truncated: entry.truncated === true });
   }
   return bodies;
 }
