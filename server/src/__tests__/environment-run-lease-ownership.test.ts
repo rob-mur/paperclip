@@ -215,7 +215,9 @@ suite("environment_run_lease_active on the shared ownership path", () => {
       await db.insert(environmentLeases).values({ id, companyId, heartbeatRunId: runId, status: "active",
         leasePolicy: "ephemeral", environmentId: sshEnvironmentId, provider: "ssh",
         providerLeaseId: "ssh://dev@dev.example:22/home/dev/work",
-        metadata: { driver: "ssh", [ENVIRONMENT_LEASE_CONTROLLER_KEY]: await deadHolder() } });
+        // The SSH target the lease was acquired on, as acquireRunLease records it.
+        metadata: { driver: "ssh", host: "dev.example", port: 22, username: "dev",
+          [ENVIRONMENT_LEASE_CONTROLLER_KEY]: await deadHolder() } });
       return id;
     };
     // An earlier boot started both runs, then the server restarted under them.
@@ -240,7 +242,8 @@ suite("environment_run_lease_active on the shared ownership path", () => {
       const released = await row(id);
       expect(released).toMatchObject({ status: "expired", cleanupStatus: "success" });
       expect(released.releasedAt).not.toBeNull();
-      expect(sshHost.stopVerified).toHaveBeenCalledWith(expect.objectContaining({ host: "dev.example" }), runId);
+      expect(sshHost.stopVerified).toHaveBeenCalledWith(expect.objectContaining({ host: "dev.example" }), runId,
+        expect.any(Number));
     }
     await db.delete(heartbeatRunEvents);
     await db.delete(environmentLeases);

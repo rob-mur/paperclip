@@ -5,7 +5,9 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-const { remoteSignal } = vi.hoisted(() => ({ remoteSignal: vi.fn(async () => true) }));
+const { remoteStop } = vi.hoisted(() => ({
+  remoteStop: vi.fn(async (_signal: NodeJS.Signals, _graceMs: number) => true),
+}));
 
 vi.mock("./ssh.js", async () => {
   const actual = await vi.importActual<typeof import("./ssh.js")>("./ssh.js");
@@ -16,71 +18,134 @@ vi.mock("./ssh.js", async () => {
       args: [],
       stdinPrefix: "",
       cleanup: async () => {},
-      remoteSignal,
+      remoteStop,
     })),
   };
 });
 
-import { buildSshRemoteSignalScript, buildSshRunStopScript, buildSshSpawnTarget } from "./ssh.js";
-import { runChildProcess } from "./server-utils.js";
+import { buildSshRemoteStopScript, buildSshSpawnTarget } from "./ssh.js";
+import { runChildProcess, stopRunningProcess } from "./server-utils.js";
 
 const spec = {
   host: "ssh.example.test", port: 22, username: "ssh-user", remoteCwd: "/tmp", remoteWorkspacePath: "/tmp",
   privateKey: null, knownHosts: null, strictHostKeyChecking: true,
 };
 const SSH_STDIN_COMMAND = "IFS= read -r b64 || exit 125; cmd=$(printf '%s' \"$b64\" | base64 -d) || exit 125; eval \"$cmd\"";
+const FAKE_SSH = '#!/bin/sh\nfor a; do last=$a; done\nexec sh -c "$last"\n';
 
 function isAlive(pid: number) {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
 const tempDirs: string[] = [];
+const savedEnv = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR };
 afterEach(async () => {
-  remoteSignal.mockClear();
+  remoteStop.mockClear();
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
 });
 
+async function tempDir(prefix: string) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+async function startRemoteRun(home: string, script: string) {
+  const actual = await vi.importActual<typeof import("./ssh.js")>("./ssh.js");
+  const target = await actual.buildSshSpawnTarget({
+    spec: { ...spec, remoteCwd: home },
+    command: "sh",
+    args: ["-c", script],
+    env: { FOO: "bar" },
+  });
+  await target.cleanup();
+  const remoteScript = Buffer.from(target.stdinPrefix.trim(), "base64").toString("utf8");
+  const pidFile = remoteScript.match(/paperclip_pgid_file=("[^"]+")/)?.[1];
+  expect(pidFile).toMatch(/paperclip-run-[0-9a-f-]+\.pgid"$/);
+  expect(remoteScript).toContain("setsid");
+  const env = { ...process.env, HOME: home, TMPDIR: home };
+  const child = spawn("sh", ["-c", SSH_STDIN_COMMAND], { env, stdio: ["pipe", "pipe", "inherit"] });
+  let out = "";
+  child.stdout.on("data", (chunk) => { out += String(chunk); });
+  const exited = new Promise<number | null>((resolve) => child.on("exit", (code) => resolve(code)));
+  return {
+    target,
+    pidFile: pidFile!,
+    pidFilePath: pidFile!.slice(1, -1).replace("${TMPDIR:-/tmp}", home),
+    env,
+    child,
+    exited,
+    output: () => out,
+  };
+}
+
 describe.skipIf(process.platform === "win32")("SSH remote process-group stop", () => {
   it("runs the remote command in its own process group, keeps stdin, and stops the whole group", async () => {
-    const actual = await vi.importActual<typeof import("./ssh.js")>("./ssh.js");
-    const home = await mkdtemp(path.join(os.tmpdir(), "pc-ssh-stop-"));
-    tempDirs.push(home);
-    const target = await actual.buildSshSpawnTarget({
-      spec: { ...spec, remoteCwd: home },
-      command: "sh",
-      args: ["-c", "sleep 300 & echo \"bg:$!\"; read -r line; echo \"stdin:$line\"; wait"],
-      env: { FOO: "bar" },
-    });
-    await target.cleanup();
-    const script = Buffer.from(target.stdinPrefix.trim(), "base64").toString("utf8");
-    const pidFile = script.match(/paperclip_pgid_file=("[^"]+")/)?.[1];
-    expect(pidFile).toMatch(/paperclip-run-[0-9a-f-]+\.pgid"$/);
-    expect(script).toContain("setsid");
-
-    // Stand in for sshd: run the wrapper the way the remote `sh -c` does.
-    const env = { ...process.env, HOME: home, TMPDIR: home };
-    const child = spawn("sh", ["-c", SSH_STDIN_COMMAND], { env, stdio: ["pipe", "pipe", "inherit"] });
-    let out = "";
-    child.stdout.on("data", (chunk) => { out += String(chunk); });
-    child.stdin.end(`${target.stdinPrefix}hello from stdin\n`);
-    const exited = new Promise<number | null>((resolve) => child.on("close", (code) => resolve(code)));
-    await vi.waitFor(() => expect(out).toContain("stdin:hello from stdin"), { timeout: 5_000 });
-    const bgPid = Number(out.match(/bg:(\d+)/)?.[1]);
+    const home = await tempDir("pc-ssh-stop-");
+    const run = await startRemoteRun(home, "sleep 300 & echo \"bg:$!\"; read -r line; echo \"stdin:$line\"; wait");
+    run.child.stdin.end(`${run.target.stdinPrefix}hello from stdin\n`);
+    await vi.waitFor(() => expect(run.output()).toContain("stdin:hello from stdin"), { timeout: 5_000 });
+    const bgPid = Number(run.output().match(/bg:(\d+)/)?.[1]);
     expect(isAlive(bgPid)).toBe(true);
 
-    const stopped = spawnSync("sh", ["-c", buildSshRemoteSignalScript(pidFile!, "SIGTERM")], { env });
+    const stopped = spawnSync("sh", ["-c", buildSshRemoteStopScript(run.pidFile, "SIGTERM", 1_000)], { env: run.env });
     expect(stopped.status).toBe(0);
-    expect(await exited).toBe(143);
+    expect(await run.exited).toBe(143);
     await vi.waitFor(() => expect(isAlive(bgPid)).toBe(false), { timeout: 5_000 });
-    // The wrapper removed its pidfile; a second stop is a safe no-op.
-    await expect(stat(pidFile!.slice(1, -1).replace("${TMPDIR:-/tmp}", home))).rejects.toThrow();
-    expect(spawnSync("sh", ["-c", buildSshRemoteSignalScript(pidFile!, "SIGKILL")], { env }).status).toBe(0);
+    await expect(stat(run.pidFilePath)).rejects.toThrow();
+    expect(spawnSync("sh", ["-c", buildSshRemoteStopScript(run.pidFile, "SIGKILL", 0)], { env: run.env }).status).toBe(0);
+  });
+
+  it("keeps the group reachable after the main command exits and kills a background command that ignores SIGTERM, over ssh", async () => {
+    const home = await tempDir("pc-ssh-stop-");
+    const bin = await tempDir("pc-fake-ssh-");
+    await writeFile(path.join(bin, "ssh"), FAKE_SSH);
+    await chmod(path.join(bin, "ssh"), 0o755);
+    const run = await startRemoteRun(
+      home,
+      "(trap '' TERM; exec sleep 300) >/dev/null 2>&1 & echo \"bg:$!\"",
+    );
+    run.child.stdin.end(run.target.stdinPrefix);
+    expect(await run.exited).toBe(0);
+    const bgPid = Number(run.output().match(/bg:(\d+)/)?.[1]);
+    expect(isAlive(bgPid)).toBe(true);
+    await expect(stat(run.pidFilePath)).resolves.toBeTruthy();
+
+    process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+    process.env.HOME = home;
+    process.env.TMPDIR = home;
+    const startedAt = Date.now();
+    await expect(run.target.remoteStop("SIGTERM", 1_000)).resolves.toBe(true);
+    expect(Date.now() - startedAt).toBeGreaterThanOrEqual(900);
+    await vi.waitFor(() => expect(isAlive(bgPid)).toBe(false), { timeout: 5_000 });
+    await expect(stat(run.pidFilePath)).rejects.toThrow();
+  });
+
+  it("reports a failed remote stop and still signals the local ssh client", async () => {
+    const bin = await tempDir("pc-fake-ssh-");
+    await writeFile(path.join(bin, "ssh"), "#!/bin/sh\nexit 255\n");
+    await chmod(path.join(bin, "ssh"), 0o755);
+    process.env.PATH = `${bin}:${process.env.PATH ?? ""}`;
+    const actual = await vi.importActual<typeof import("./ssh.js")>("./ssh.js");
+    const target = await actual.buildSshSpawnTarget({ spec, command: "true", args: [], env: {} });
+    await target.cleanup();
+    await expect(target.remoteStop("SIGTERM", 1_000)).resolves.toBe(false);
+
+    const local = spawn("sleep", ["30"], { detached: true, stdio: "ignore" });
+    const exited = new Promise<NodeJS.Signals | null>((resolve) => local.on("exit", (_code, signal) => resolve(signal)));
+    await stopRunningProcess(
+      { child: local, processGroupId: local.pid!, graceSec: 1, remoteStop: target.remoteStop },
+      { signal: "SIGTERM" },
+    );
+    expect(await exited).toBe("SIGTERM");
   });
 
   it("signals the remote target when terminal-result cleanup stops an SSH run", async () => {
-    const bin = await mkdtemp(path.join(os.tmpdir(), "pc-fake-ssh-"));
-    tempDirs.push(bin);
-    // A fake `ssh` client that prints a terminal result and then lingers.
+    const bin = await tempDir("pc-fake-ssh-");
     await writeFile(path.join(bin, "ssh"), "#!/bin/sh\necho '{\"type\":\"result\"}'\nexec sleep 30\n");
     await chmod(path.join(bin, "ssh"), 0o755);
 
@@ -95,53 +160,25 @@ describe.skipIf(process.platform === "win32")("SSH remote process-group stop", (
     });
 
     expect(vi.mocked(buildSshSpawnTarget)).toHaveBeenCalled();
-    expect(remoteSignal).toHaveBeenCalledWith("SIGTERM");
+    expect(remoteStop).toHaveBeenCalledWith("SIGTERM", 1_000);
     expect(result.terminalResultCleanup).toMatchObject({ terminalResultSeen: true, stopped: true });
   });
 
-  it.skipIf(process.platform !== "linux")(
-    "kills every remote process tagged with the run id, including ones that left the group, and confirms none remain",
-    async () => {
-      const runId = randomUUID();
-      const otherRunId = randomUUID();
-      const { PAPERCLIP_RUN_ID: _ignored, ...baseEnv } = process.env;
-      // The agent, a background shell in its group, and one that escaped with setsid.
-      const agent = spawn("sh", ["-c", "sleep 300 & echo \"bg:$!\"; setsid sleep 300 & echo \"escaped:$!\"; wait"], {
-        env: { ...baseEnv, PAPERCLIP_RUN_ID: runId }, stdio: ["ignore", "pipe", "inherit"],
-      });
-      const other = spawn("sleep", ["300"], { env: { ...baseEnv, PAPERCLIP_RUN_ID: otherRunId }, stdio: "ignore" });
-      try {
-        let out = "";
-        agent.stdout.on("data", (chunk) => { out += String(chunk); });
-        await vi.waitFor(() => expect(out).toMatch(/escaped:\d+/), { timeout: 5_000 });
-        const tagged = [agent.pid!, Number(out.match(/bg:(\d+)/)?.[1]), Number(out.match(/escaped:(\d+)/)?.[1])];
-        // setsid may fork; give the escaped sleep a moment to exec.
-        await new Promise((resolve) => setTimeout(resolve, 100));
+  it("sends the remote SIGKILL when a timed-out SSH run outlives its grace period", async () => {
+    const bin = await tempDir("pc-fake-ssh-");
+    await writeFile(path.join(bin, "ssh"), "#!/bin/sh\ntrap '' TERM\nwhile :; do sleep 0.1; done\n");
+    await chmod(path.join(bin, "ssh"), 0o755);
 
-        const stopped = spawnSync("sh", ["-c", buildSshRunStopScript(runId)], { env: baseEnv, encoding: "utf8" });
-        expect(stopped.status).toBe(0);
-        expect(stopped.stdout).toContain("paperclip-run-stopped");
-        await vi.waitFor(() => expect(tagged.filter(isAlive)).toEqual([]), { timeout: 5_000 });
-        expect(isAlive(other.pid!)).toBe(true);
-        // Nothing left: a second check still confirms the stop.
-        const again = spawnSync("sh", ["-c", buildSshRunStopScript(runId)], { env: baseEnv, encoding: "utf8" });
-        expect(again.status).toBe(0);
-        expect(again.stdout).toContain("paperclip-run-stopped");
-      } finally {
-        agent.kill("SIGKILL");
-        other.kill("SIGKILL");
-      }
-    },
-  );
+    const result = await runChildProcess(randomUUID(), "claude", [], {
+      cwd: process.cwd(),
+      env: { PATH: `${bin}:${process.env.PATH ?? ""}` },
+      timeoutSec: 1,
+      graceSec: 1,
+      onLog: async () => {},
+      remoteExecution: spec,
+    });
 
-  it("does not confirm a stop when it cannot read process environments", () => {
-    const script = buildSshRunStopScript(randomUUID()).replaceAll("/proc", "/nonexistent-proc");
-    const result = spawnSync("sh", ["-c", script], { encoding: "utf8" });
-    expect(result.status).not.toBe(0);
-    expect(result.stdout).not.toContain("paperclip-run-stopped");
-  });
-
-  it("rejects a run id that is not a UUID", () => {
-    expect(() => buildSshRunStopScript("x'; rm -rf / #")).toThrow();
+    expect(result.timedOut).toBe(true);
+    expect(remoteStop.mock.calls.map(([signal]) => signal)).toEqual(["SIGTERM", "SIGKILL"]);
   });
 });
