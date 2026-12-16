@@ -2344,18 +2344,25 @@ export function selectPaperclipPromptSections(
   // guidance itself, or when the task markdown above carries it.
   const handoffInPrompt = options.resumedSession !== true &&
     (options.includeCommunicationGuidance === false || taskContextNote.length > 0);
+  const wakePrompt = renderPaperclipWakePrompt(context?.paperclipWake, {
+    resumedSession: options.resumedSession,
+    includeExecutionContract: options.includeExecutionContract,
+    nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
+    conversationMode: context?.conversationMode === true,
+    suppressIssueDescription: taskContextNote.length > 0,
+    freshSessionHandoffMarkdown: handoffInPrompt
+      ? asString(context?.paperclipFreshSessionHandoffMarkdown, "").trim()
+      : "",
+  });
+  // A resumed turn with a wake prompt skips the prompt template, which is where
+  // fresh turns get the connection block. The server sets the block only on wakes
+  // that may need it, so a resumed session that started on ordinary work gets it here.
+  const connectionGuidance = options.resumedSession && wakePrompt.length > 0
+    ? asString(context?.paperclipConnectionGuidance, "").trim()
+    : "";
   return {
     taskContextNote,
-    wakePrompt: renderPaperclipWakePrompt(context?.paperclipWake, {
-      resumedSession: options.resumedSession,
-      includeExecutionContract: options.includeExecutionContract,
-      nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
-      conversationMode: context?.conversationMode === true,
-      suppressIssueDescription: taskContextNote.length > 0,
-      freshSessionHandoffMarkdown: handoffInPrompt
-        ? asString(context?.paperclipFreshSessionHandoffMarkdown, "").trim()
-        : "",
-    }),
+    wakePrompt: joinPromptSections([wakePrompt, connectionGuidance]),
   };
 }
 
