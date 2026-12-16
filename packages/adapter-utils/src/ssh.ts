@@ -1613,7 +1613,7 @@ export function buildSshProcessGroupLauncher(pidFile: string, command: string): 
   return `{ ${[
     `paperclip_pgid_file=${pidFile}`,
     "if command -v setsid >/dev/null 2>&1; then paperclip_setsid=setsid; else paperclip_setsid=; fi",
-    `$paperclip_setsid sh -c ${shellQuote('echo "$$" > "$1"; shift; exec "$@"')} paperclip-run "$paperclip_pgid_file" ${command}`,
+    `$paperclip_setsid sh -c ${shellQuote('(set -C; echo "$$" > "$1") 2>/dev/null || { [ "$(cat "$1" 2>/dev/null)" = stopped ] && exit 143; }; shift; exec "$@"')} paperclip-run "$paperclip_pgid_file" ${command}`,
     "paperclip_status=$?",
     'paperclip_pgid=$(cat "$paperclip_pgid_file" 2>/dev/null)',
     'case "$paperclip_pgid" in ""|*[!0-9]*) rm -f "$paperclip_pgid_file";; *) kill -0 -"$paperclip_pgid" 2>/dev/null || rm -f "$paperclip_pgid_file";; esac',
@@ -1627,9 +1627,9 @@ export function buildSshRemoteStopScript(pidFile: string, signal: NodeJS.Signals
   const graceSec = sig === "KILL" ? 0 : Math.max(1, Math.ceil(graceMs / 1000));
   return [
     `f=${pidFile}`,
-    '[ -f "$f" ] || exit 0',
-    'p=$(cat "$f" 2>/dev/null)',
-    'case "$p" in ""|*[!0-9]*) rm -f "$f"; exit 0;; esac',
+    '(set -C; echo stopped > "$f") 2>/dev/null && exit 0',
+    'p=$(cat "$f" 2>/dev/null); [ -n "$p" ] || { sleep 1; p=$(cat "$f" 2>/dev/null); }',
+    'case "$p" in ""|*[!0-9]*) exit 0;; esac',
     'alive() { kill -0 -"$p" 2>/dev/null || kill -0 "$p" 2>/dev/null; }',
     `kill -${sig} -"$p" 2>/dev/null || kill -${sig} "$p" 2>/dev/null || true`,
     `i=0; while [ "$i" -lt ${graceSec} ] && alive; do sleep 1; i=$((i+1)); done`,
@@ -1641,7 +1641,9 @@ export function buildSshRemoteStopScript(pidFile: string, signal: NodeJS.Signals
 // Proves that nothing from one run still runs on the SSH host. Every process
 // the agent starts inherits PAPERCLIP_RUN_ID, including shells that left the
 // run's process group (for example with setsid), so the script kills each
-// process tagged with the run id until none remain. It prints the marker only
+// process tagged with the run id, or started by a tagged process, until none
+// remain. It freezes them with SIGSTOP and scans again before the kill, so a
+// child forked during the scan keeps its tagged parent. It prints the marker only
 // when a scan finds none; it fails when it cannot read process environments
 // (no /proc) or when tagged processes survive.
 export const SSH_RUN_STOPPED_MARKER = "paperclip-run-stopped";
@@ -1670,8 +1672,8 @@ export function buildSshRunStopScript(runId: string, runAgeSec: number): string 
     "  paperclip_class=other",
     '  paperclip_status "$1"',
     '  [ "$paperclip_owner" = "$paperclip_uid" ] || [ "$paperclip_uid" = 0 ] || return 0',
-    '  paperclip_tagged "$1"',
-    "  case $? in 0) paperclip_class=tagged; return 0;; 1) return 0;; esac",
+    '  paperclip_tagged "$1"; paperclip_seen=$?',
+    "  case $paperclip_seen in 0) paperclip_class=tagged; return 0;; esac",
     '  [ "$paperclip_owner" = "$paperclip_uid" ] || return 0',
     '  paperclip_stat=; { read -r paperclip_stat < "/proc/$1/stat"; } 2>/dev/null',
     '  set -- ${paperclip_stat##*) }',
@@ -1686,8 +1688,9 @@ export function buildSshRunStopScript(runId: string, runAgeSec: number): string 
     '    [ -z "$paperclip_owner" ] && break',
     '    [ "$paperclip_owner" = "$paperclip_uid" ] || return 0',
     '    paperclip_tagged "$paperclip_parent"',
-    "    case $? in 0) paperclip_class=tagged; return 0;; 1) return 0;; esac",
+    "    case $? in 0) paperclip_class=tagged; return 0;; 1) paperclip_seen=1;; esac",
     "  done",
+    '  [ "$paperclip_seen" = 1 ] && return 0',
     "  paperclip_class=unknown",
     "}",
     "paperclip_scan() {",
@@ -1710,7 +1713,13 @@ export function buildSshRunStopScript(runId: string, runAgeSec: number): string 
     "  fi",
     '  paperclip_try=$((paperclip_try + 1))',
     '  [ "$paperclip_try" -gt 10 ] && exit 4',
-    '  kill -KILL $paperclip_pids 2>/dev/null',
+    "  paperclip_held=",
+    '  while [ "$paperclip_pids" != "$paperclip_held" ] && [ "$paperclip_try" -le 10 ]; do',
+    '    paperclip_held=$paperclip_pids; paperclip_try=$((paperclip_try + 1))',
+    '    kill -STOP $paperclip_pids 2>/dev/null',
+    "    paperclip_scan",
+    "  done",
+    '  kill -KILL $paperclip_held $paperclip_pids 2>/dev/null',
     "  sleep 1",
     "done",
   ].join("\n");
