@@ -176,6 +176,10 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   // controller checks the run, the app grant and the approved file manifest.
   { method: "GET", path: /^\/api\/agents\/me\/mcp-skills\/[^/]+\/files$/ },
   { method: "GET", path: /^\/api\/projects\/[^/]+$/ },
+  // Add a workspace to an existing project (MAC-186, upstream #24296). The
+  // handler checks project workspace write access, so this entry is not the
+  // only check.
+  { method: "POST", path: /^\/api\/projects\/[^/]+\/workspaces$/ },
   { method: "GET", path: /^\/api\/goals\/[^/]+$/ },
 
   { method: "GET", path: /^\/api\/companies\/[^/]+\/heartbeat-runs$/ },
