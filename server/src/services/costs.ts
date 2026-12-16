@@ -12,6 +12,7 @@ import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
+import { apiEquivalentByAgent, apiEquivalentByProject, apiEquivalentForIssues, emptyApiEquivalent, sumApiEquivalents } from "./api-equivalent-costs.js";
 export type { CostDateRange } from "./cost-date-range.js";
 
 const METERED_BILLING_TYPE = "metered_api";
@@ -197,6 +198,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         spendCentsExact: normalizeCents(totalExact),
         budgetCents: company.budgetMonthlyCents,
         utilizationPercent: Number(utilization.toFixed(2)),
+        apiEquivalent: sumApiEquivalents((await apiEquivalentByAgent(db, companyId, range)).values()),
       };
     }),
 
@@ -296,7 +298,11 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       // Run cost-event aggregation and run-duration aggregation in parallel.
       // They're separate queries because cost_events fan out per-event and
       // joining heartbeat_runs through them would double-count run durations.
-      const [costRowResult, runRowResult] = await Promise.all([
+      const treeIssueIds = sql`
+        SELECT ${issues.id} FROM ${issues}
+        WHERE ${issues.companyId} = ${companyId} AND ${visibleIssueCondition()} AND ${issueTreeCondition}
+      `;
+      const [costRowResult, runRowResult, apiEquivalent] = await Promise.all([
         db
           .select({
             issueCount: sql<number>`count(distinct ${issues.id})::int`,
@@ -322,6 +328,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
             ),
           ),
         db.execute(runSummarySql),
+        apiEquivalentForIssues(db, companyId, treeIssueIds),
       ]);
 
       const costRow = costRowResult[0];
@@ -340,6 +347,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         outputTokens: Number(costRow?.outputTokens ?? 0),
         runCount: Number(runRow?.runCount ?? 0),
         runtimeMs: Number(runRow?.runtimeMs ?? 0),
+        apiEquivalent,
       };
     },
 
@@ -414,7 +422,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       return { activeUserCount, rows };
     }),
 
-    byAgent: async (companyId: string, range?: CostDateRange) => {
+    byAgent: async (companyId: string, range?: CostDateRange) => withAccountingReadSnapshot(db, companyId, async (db) => {
       range = resolveCostDateRange(range);
       const conditions: ReturnType<typeof eq>[] = [eq(costEvents.companyId, companyId)];
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
@@ -450,11 +458,13 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         .where(and(...conditions))
         .groupBy(costEvents.agentId, agents.name, agents.appearance, agents.status)
         .orderBy(desc(sumAsNumber(costEvents.costCents)));
+      const apiEquivalents = await apiEquivalentByAgent(db, companyId, range);
       return rows.map(row => {
         const appearance = row.agentId ? resolveAgentAppearance(row.agentAppearance, row.agentId) : null;
-        return { ...row, agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined };
+        return { ...row, agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined,
+          apiEquivalent: apiEquivalents.get(row.agentId) ?? emptyApiEquivalent() };
       });
-    },
+    }),
 
     byProvider: async (companyId: string, range?: CostDateRange) => {
       range = resolveCostDateRange(range);
@@ -665,7 +675,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
 
       const costCentsExpr = sumAsNumber(costEvents.costCents);
 
-      return db
+      const [rows, apiEquivalents] = await Promise.all([db
         .select({
           projectId: projects.id,
           projectName: projects.name,
@@ -683,7 +693,9 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         .leftJoin(projects, and(eq(projects.companyId, companyId), sql`${projects.id} = ${effectiveProjectId}`))
         .where(and(...conditions))
         .groupBy(projects.id, projects.name)
-        .orderBy(desc(costCentsExpr));
+        .orderBy(desc(costCentsExpr)),
+      apiEquivalentByProject(db, companyId, range)]);
+      return rows.map(row => ({ ...row, apiEquivalent: apiEquivalents.get(row.projectId) ?? emptyApiEquivalent() }));
     },
   };
 }
