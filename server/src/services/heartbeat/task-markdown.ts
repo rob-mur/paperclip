@@ -3,7 +3,7 @@ import { AGENT_CHAT_DIRECTIVE, CASES_CHAT_DIRECTIVE, CONFERENCE_ROOM_CHAT_DIRECT
 import { publicChatTaskUrl } from "../chat-task-url.js";
 import { slackChatAgentGuidance } from "../connectors/slack/agent-guidance.js";
 import type { ConversationConfirmationContext } from "../conversation-confirmation-context.js";
-import { TASK_QUESTION_GUIDANCE } from "../issue-question-context.js";
+import { TASK_QUESTION_GUIDANCE, TASK_QUESTION_GUIDANCE_POINTER } from "../issue-question-context.js";
 import { routineSuggestionAgentGuidance } from "@paperclipai/shared";
 import { ONBOARDING_CAPABILITIES_DIRECTIVE, ONBOARDING_CHAT_DIRECTIVE, ONBOARDING_CHAT_GREETING_DIRECTIVE } from "../onboarding-chat-prompt.js";
 
@@ -258,7 +258,8 @@ export function buildPaperclipTaskMarkdown(input: {
       );
     }
   } else if (issue) {
-    lines.push("", "Task question guidance:", TASK_QUESTION_GUIDANCE);
+    // Native runs do not load the paperclip skill, so they keep the full rule.
+    lines.push("", "Task question guidance:", input.nativeRunner ? TASK_QUESTION_GUIDANCE : TASK_QUESTION_GUIDANCE_POINTER);
     if (input.nativeRunner && !issue.conversationAgentId) {
       lines.push(
         "",
