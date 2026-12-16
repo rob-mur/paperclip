@@ -12,7 +12,7 @@ import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
-import { apiEquivalentByAgent, emptyApiEquivalent, sumApiEquivalents } from "./api-equivalent-costs.js";
+import { apiEquivalentByAgent, apiEquivalentByProject, apiEquivalentForIssues, emptyApiEquivalent, sumApiEquivalents } from "./api-equivalent-costs.js";
 export type { CostDateRange } from "./cost-date-range.js";
 
 const METERED_BILLING_TYPE = "metered_api";
@@ -206,7 +206,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       companyId: string,
       issueId: string,
       options: { excludeRoot?: boolean } = {},
-    ) => {
+    ) => withAccountingReadSnapshot(db, companyId, async (db) => {
       // Callers must resolve and authorize a visible root issue before invoking this.
       // The route does that so zero counts are not mistaken for a missing root.
       const childIssues = alias(issues, "child");
@@ -298,7 +298,11 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       // Run cost-event aggregation and run-duration aggregation in parallel.
       // They're separate queries because cost_events fan out per-event and
       // joining heartbeat_runs through them would double-count run durations.
-      const [costRowResult, runRowResult] = await Promise.all([
+      const treeIssueIds = sql`
+        SELECT ${issues.id} FROM ${issues}
+        WHERE ${issues.companyId} = ${companyId} AND ${visibleIssueCondition()} AND ${issueTreeCondition}
+      `;
+      const [costRowResult, runRowResult, apiEquivalent] = await Promise.all([
         db
           .select({
             issueCount: sql<number>`count(distinct ${issues.id})::int`,
@@ -324,6 +328,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
             ),
           ),
         db.execute(runSummarySql),
+        apiEquivalentForIssues(db, companyId, treeIssueIds),
       ]);
 
       const costRow = costRowResult[0];
@@ -342,8 +347,9 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         outputTokens: Number(costRow?.outputTokens ?? 0),
         runCount: Number(runRow?.runCount ?? 0),
         runtimeMs: Number(runRow?.runtimeMs ?? 0),
+        apiEquivalent,
       };
-    },
+    }),
 
     byUser: (companyId: string, range?: CostDateRange): Promise<CostByUserReport> => withAccountingReadSnapshot(db, companyId, async tx => {
       // Keep membership, identity and spend in one non-blocking read snapshot.
@@ -634,7 +640,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       });
     },
 
-    byProject: async (companyId: string, range?: CostDateRange) => {
+    byProject: async (companyId: string, range?: CostDateRange) => withAccountingReadSnapshot(db, companyId, async (db) => {
       const issueIdAsText = sql<string>`${issues.id}::text`;
       const runProjectLinks = db
         .select({
@@ -661,7 +667,10 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         .having(sql`count(distinct ${issues.projectId}) = 1`)
         .as("run_project_links");
 
-      const effectiveProjectId = sql<string | null>`coalesce(${costEvents.projectId}, case when ${costEvents.receiptHash} is null then ${runProjectLinks.projectId} end)`;
+      // The event's project, else its task's current project (read-time only:
+      // receipted cost events are never rewritten), else the run's one project.
+      const costIssues = alias(issues, "cost_issues");
+      const effectiveProjectId = sql<string | null>`coalesce(${costEvents.projectId}, ${costIssues.projectId}, case when ${costEvents.receiptHash} is null then ${runProjectLinks.projectId} end)`;
       range = resolveCostDateRange(range);
       const conditions: ReturnType<typeof eq>[] = [eq(costEvents.companyId, companyId)];
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
@@ -669,7 +678,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
 
       const costCentsExpr = sumAsNumber(costEvents.costCents);
 
-      return db
+      const [rows, apiEquivalents] = await Promise.all([db
         .select({
           projectId: projects.id,
           projectName: projects.name,
@@ -683,11 +692,14 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           outputTokens: sumAsNumber(costEvents.outputTokens),
         })
         .from(costEvents)
+        .leftJoin(costIssues, and(eq(costIssues.id, costEvents.issueId), eq(costIssues.companyId, companyId)))
         .leftJoin(runProjectLinks, eq(costEvents.heartbeatRunId, runProjectLinks.runId))
         .leftJoin(projects, and(eq(projects.companyId, companyId), sql`${projects.id} = ${effectiveProjectId}`))
         .where(and(...conditions))
         .groupBy(projects.id, projects.name)
-        .orderBy(desc(costCentsExpr));
-    },
+        .orderBy(desc(costCentsExpr)),
+      apiEquivalentByProject(db, companyId, range)]);
+      return rows.map(row => ({ ...row, apiEquivalent: apiEquivalents.get(row.projectId) ?? emptyApiEquivalent() }));
+    }),
   };
 }
