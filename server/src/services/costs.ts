@@ -667,7 +667,10 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         .having(sql`count(distinct ${issues.projectId}) = 1`)
         .as("run_project_links");
 
-      const effectiveProjectId = sql<string | null>`coalesce(${costEvents.projectId}, case when ${costEvents.receiptHash} is null then ${runProjectLinks.projectId} end)`;
+      // The event's project, else its task's current project (read-time only:
+      // receipted cost events are never rewritten), else the run's one project.
+      const costIssues = alias(issues, "cost_issues");
+      const effectiveProjectId = sql<string | null>`coalesce(${costEvents.projectId}, ${costIssues.projectId}, case when ${costEvents.receiptHash} is null then ${runProjectLinks.projectId} end)`;
       range = resolveCostDateRange(range);
       const conditions: ReturnType<typeof eq>[] = [eq(costEvents.companyId, companyId)];
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
@@ -689,6 +692,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           outputTokens: sumAsNumber(costEvents.outputTokens),
         })
         .from(costEvents)
+        .leftJoin(costIssues, and(eq(costIssues.id, costEvents.issueId), eq(costIssues.companyId, companyId)))
         .leftJoin(runProjectLinks, eq(costEvents.heartbeatRunId, runProjectLinks.runId))
         .leftJoin(projects, and(eq(projects.companyId, companyId), sql`${projects.id} = ${effectiveProjectId}`))
         .where(and(...conditions))

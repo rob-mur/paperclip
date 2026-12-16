@@ -201,6 +201,22 @@ describeEmbeddedPostgres("API-equivalent cost", () => {
     expect(rows.find(row => row.projectId === null)?.apiEquivalent).toMatchObject({ cents: 2000, listPriceCents: 2000 });
   });
 
+  it("attributes a receipted event without a project to its task's current project", async () => {
+    const { companyId, agentId } = await seed();
+    const projectId = randomUUID();
+    await db.insert(projects).values({ id: projectId, companyId, name: "Fork" });
+    const issueId = randomUUID();
+    await db.insert(issues).values({ id: issueId, companyId, projectId, title: "Task", status: "todo", priority: "medium",
+      issueNumber: 1, identifier: "T-1" });
+    await db.insert(costEvents).values(
+      event(companyId, agentId, { issueId, receiptHash: "receipt-1", outputTokens: MTOK, costCents: 7 }),
+    );
+    const rows = await costService(db).byProject(companyId);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ projectId, eventCount: 1, costCents: 7 });
+    expect(rows[0]?.apiEquivalent).toMatchObject({ cents: 2000, listPriceCents: 2000 });
+  });
+
   it("adds the figure to a task's cost summary, including its sub-tasks", async () => {
     const { companyId, agentId } = await seed();
     const parentId = randomUUID();
