@@ -199,8 +199,10 @@ Review: `baseline`.
 API: `present` — `GET /api/companies/{companyId}/agent-commentary` and
 `GET /api/companies/{companyId}/agent-commentary/{id}`.
 
-Agent access: `restricted` — the browsing API is board-only. Agent submission
-continues through the existing POST and native submit tools.
+Agent access: `restricted` — an agent reads its own entries, and every entry
+only with `commentary:view`; sandboxed runs reach both GET routes through the
+callback bridge. Agent submission continues through the existing POST and
+native submit tools.
 
 Policy: Company membership, `commentary:view`, and source-task visibility. All human company roles,
 including viewers, receive the permission by default, with an upgrade grant for existing active human members.
