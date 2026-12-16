@@ -43,6 +43,27 @@ export interface CostSummary {
   spendCentsExact?: string;
   budgetCents: number;
   utilizationPercent: number;
+  apiEquivalent?: ApiEquivalent;
+  /** Null when the price feed is off. */
+  modelPriceNotices?: ModelPriceNotices | null;
+}
+
+export interface ModelPriceNotices {
+  /** Models that keep their old price because the feed's price is very different. */
+  heldModels: string[];
+  /** New Claude and GPT models in the feed that the model dropdown does not have. */
+  unlistedModels: string[];
+}
+
+export interface ApiEquivalent {
+  cents: number;
+  reportedCents: number;
+  listPriceCents: number;
+  unpricedTokens: number;
+  unpricedEvents: number;
+  unpricedModels: string[];
+  /** Models without their own list price, priced as the newest listed version of their family. */
+  assumedPriceModels: string[];
 }
 
 export type CostDataQualityReason = "unknown_billing" | "missing_model" | "missing_price"
@@ -131,6 +152,7 @@ export interface CostByAgent {
   subscriptionCachedInputTokens: number;
   subscriptionInputTokens: number;
   subscriptionOutputTokens: number;
+  apiEquivalent?: ApiEquivalent;
 }
 
 export interface CostByProviderModel {

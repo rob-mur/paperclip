@@ -5,6 +5,7 @@ import { notFound } from "../errors.js";
 import { budgetService } from "./budgets.js";
 import { executionIssueCondition } from "./issue-visibility.js";
 import { retryIdempotentDatabaseOperation } from "../database-retry.js";
+import { apiEquivalentByAgent, sumApiEquivalents } from "./api-equivalent-costs.js";
 
 const DASHBOARD_RUN_ACTIVITY_DAYS = 14;
 
@@ -50,6 +51,7 @@ export function dashboardService(db: Db) {
         [{ monthSpend }],
         runActivityRows,
         budgetCounts,
+        monthApiEquivalent,
       ] = await Promise.all([
         retryIdempotentDatabaseOperation(() => db
           .select({ status: agents.status, count: sql<number>`count(*)` })
@@ -114,6 +116,7 @@ export function dashboardService(db: Db) {
           count: number | string;
         }>>,
         budgets.dashboardCounts(companyId),
+        retryIdempotentDatabaseOperation(() => apiEquivalentByAgent(db, companyId, { from: monthStart, to: now })),
       ]);
 
       const agentCounts: Record<string, number> = {
@@ -143,6 +146,7 @@ export function dashboardService(db: Db) {
       }
 
       const monthSpendCents = Number(monthSpend);
+      const { cents: monthApiEquivalentCents, unpricedTokens: monthApiEquivalentUnpricedTokens, unpricedEvents: monthApiEquivalentUnpricedEvents } = sumApiEquivalents(monthApiEquivalent.values());
 
       const runActivity = new Map(
         runActivityDays.map((date) => [
@@ -205,6 +209,9 @@ export function dashboardService(db: Db) {
           monthSpendCents,
           monthBudgetCents: company.budgetMonthlyCents,
           monthUtilizationPercent: Number(utilization.toFixed(2)),
+          monthApiEquivalentCents,
+          monthApiEquivalentUnpricedTokens,
+          monthApiEquivalentUnpricedEvents,
         },
         pendingApprovals,
         budgets: {
