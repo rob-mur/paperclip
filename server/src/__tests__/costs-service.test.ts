@@ -1592,6 +1592,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
       outputTokens: 12,
       runCount: 0,
       runtimeMs: 0,
+      apiEquivalent: expect.objectContaining({ cents: 600 }),
     });
   });
 
@@ -2241,6 +2242,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
           inputTokens: 40000,
           cachedInputTokens: 4000,
           outputTokens: 8000,
+          apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
         },
         {
           projectId: null,
@@ -2253,6 +2255,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
           inputTokens: 20000,
           cachedInputTokens: 2000,
           outputTokens: 4000,
+          apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
         },
       ]);
 
@@ -2282,6 +2285,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
           inputTokens: 80,
           cachedInputTokens: 20,
           outputTokens: 30,
+          apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
         },
         {
           projectId: projectB,
@@ -2294,6 +2298,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
           inputTokens: 40,
           cachedInputTokens: 5,
           outputTokens: 15,
+          apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
         },
         {
           projectId: null,
@@ -2306,6 +2311,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
           inputTokens: 50,
           cachedInputTokens: 0,
           outputTokens: 10,
+          apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
         },
       ]);
 

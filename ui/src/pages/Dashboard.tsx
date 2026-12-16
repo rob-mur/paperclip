@@ -44,6 +44,7 @@ import { InlineBanner } from "../components/InlineBanner";
 import type { Agent, CompactIssue, DashboardSummary, Issue, IssueSummary } from "@paperclipai/shared";
 import { PluginSlotOutlet } from "@/plugins/slots";
 import { ANALYTICS_WORK_CONTENT_CLASS } from "@/lib/analytics/privacy";
+import { ApiEquivalentTopPanel } from "../components/ApiEquivalentTopPanel";
 import { taskStatusIconProps } from "@/lib/task-status-presentation";
 
 const DASHBOARD_ACTIVITY_LIMIT = 10;
@@ -724,6 +725,8 @@ export function Dashboard() {
               <SuccessRateChart activity={data.runActivity} />
             </ChartCard>
           </div>
+
+          <ApiEquivalentTopPanel companyId={selectedCompanyId!} />
 
           <PluginSlotOutlet
             slotTypes={["dashboardWidget"]}

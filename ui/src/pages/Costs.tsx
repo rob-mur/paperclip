@@ -4,9 +4,10 @@ import { SubscriptionCostCard, SubscriptionTokenUsage } from "../components/Subs
 import { subscriptionsApi } from "../api/subscriptions";
 import { useSearchParams } from "@/lib/router";
 import { CostEstimateLabel } from "../components/CostEstimateLabel";
-import { ApiEquivalentAmount, API_EQUIVALENT_TOOLTIP, formatApiEquivalent, unpricedTokensNote } from "../components/ApiEquivalentAmount";
+import { ApiEquivalentAmount, API_EQUIVALENT_TOOLTIP, formatApiEquivalent, hasApiEquivalent, unpricedTokensNote } from "../components/ApiEquivalentAmount";
 import { CostAmount } from "../components/CostAmount";
 import { CostByUserTable } from "../components/CostByUserTable";
+import { CostSortToggle } from "../components/CostSortToggle";
 import { CostDataQualityNotice } from "../components/CostDataQualityNotice";
 import { AgentIdentity } from "@/components/AgentIdentity";
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -47,6 +48,7 @@ import { usePageContentReady } from "../hooks/usePageContentReady";
 import { costsByAgentModelQueryOptions, costsByAgentQueryOptions } from "../lib/costs-queries";
 import { retainQuotaWindows } from "../lib/quota-refresh";
 import { costReportQueryCompanyId, queryKeys } from "../lib/queryKeys";
+import { sortCostRows, type CostSortKey } from "../lib/cost-ranking";
 import { billingTypeDisplayName, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -387,6 +389,9 @@ export function Costs({
   });
 
   const [expandedAgents, setExpandedAgents] = useState<Set<string | null>>(new Set());
+  // Plan-billed spend is $0, so the API-equivalent figure ranks usage by default.
+  const [agentSort, setAgentSort] = useState<CostSortKey>("apiEquivalent");
+  const [projectSort, setProjectSort] = useState<CostSortKey>("apiEquivalent");
   useEffect(() => {
     setExpandedAgents(new Set());
   }, [companyId, preset, customFrom, customTo]);
@@ -432,6 +437,8 @@ export function Costs({
   const costOverviewLoading = byAgentQuery.isLoading || byProjectQuery.isLoading;
   const costOverviewPlaceholder = byAgentQuery.isPlaceholderData || byProjectQuery.isPlaceholderData;
   const costOverviewError = byAgentQuery.error ?? byProjectQuery.error;
+  const sortedAgents = useMemo(() => sortCostRows(costOverview?.byAgent ?? [], agentSort), [costOverview?.byAgent, agentSort]);
+  const sortedProjects = useMemo(() => sortCostRows(costOverview?.byProject ?? [], projectSort), [costOverview?.byProject, projectSort]);
 
   const overviewEventTotal = useMemo(
     () => (costOverview?.byAgent ?? []).reduce((sum, row) => sum + row.eventCount, 0),
@@ -1027,14 +1034,15 @@ export function Costs({
               <div className="grid min-w-0 gap-4 xl:grid-cols-(--gtc-32)">
                 <div className="min-w-0 max-w-full space-y-4">
                   <Card className="gap-3 py-4">
-                    <CardHeader className="gap-0 px-5">
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
                       <CardTitle className="text-base">By agent</CardTitle>
+                      <CostSortToggle label="Sort agents by" value={agentSort} onChange={setAgentSort} />
                     </CardHeader>
                     <CardContent className="space-y-2 px-5">
                       {(costOverview?.byAgent.length ?? 0) === 0 ? (
                         <p className="text-sm text-muted-foreground">No cost events yet.</p>
                       ) : (
-                        costOverview?.byAgent.map((row) => {
+                        sortedAgents.map((row) => {
                           const modelRows = agentModelRows.get(row.agentId) ?? [];
                           const isExpanded = expandedAgents.has(row.agentId);
                           const hasBreakdown = row.eventCount > 0 || modelRows.length > 0;
@@ -1142,20 +1150,28 @@ export function Costs({
 
                 <div className="min-w-0 max-w-full space-y-4">
                   <Card className="gap-3 py-4">
-                    <CardHeader className="gap-0 px-5">
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
                       <CardTitle className="text-base">By project</CardTitle>
+                      <CostSortToggle label="Sort projects by" value={projectSort} onChange={setProjectSort} />
                     </CardHeader>
                     <CardContent className="space-y-2 px-5">
                       {(costOverview?.byProject.length ?? 0) === 0 ? (
                         <p className="text-sm text-muted-foreground">No project-attributed run costs yet.</p>
                       ) : (
-                        costOverview?.byProject.map((row, index) => (
+                        sortedProjects.map((row, index) => (
                           <div
                             key={row.projectId ?? `unattributed-${index}`}
                             className="flex items-center justify-between gap-3 border border-border px-3 py-2 text-sm"
                           >
                             <span className="truncate">{row.projectName ?? row.projectId ?? "Unattributed"}</span>
-                            <CostAmount costCents={row.costCents} eventCount={row.eventCount} estimatedEventCount={row.estimatedEventCount} />
+                            <div className="text-right">
+                              <CostAmount costCents={row.costCents} eventCount={row.eventCount} estimatedEventCount={row.estimatedEventCount} />
+                              {hasApiEquivalent(row.apiEquivalent) ? (
+                                <div className="text-xs text-muted-foreground">
+                                  {"at API prices: "}<ApiEquivalentAmount value={row.apiEquivalent} />
+                                </div>
+                              ) : null}
+                            </div>
                           </div>
                         ))
                       )}

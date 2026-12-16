@@ -267,6 +267,7 @@ describeEmbeddedPostgres("costService.byProject generic plan and parity", () => 
         inputTokens: 80,
         cachedInputTokens: 20,
         outputTokens: 25,
+        apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
       },
       {
         projectId: null,
@@ -279,6 +280,7 @@ describeEmbeddedPostgres("costService.byProject generic plan and parity", () => 
         inputTokens: 140,
         cachedInputTokens: 5,
         outputTokens: 35,
+        apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
       },
       {
         projectId: fixture.projectA,
@@ -291,6 +293,7 @@ describeEmbeddedPostgres("costService.byProject generic plan and parity", () => 
         inputTokens: 90,
         cachedInputTokens: 10,
         outputTokens: 20,
+        apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
       },
     ]);
   });
@@ -391,6 +394,7 @@ describeEmbeddedPostgres("costService.byProject generic plan and parity", () => 
           inputTokens: 15000,
           cachedInputTokens: 0,
           outputTokens: 7500,
+          apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
         },
       ]);
 

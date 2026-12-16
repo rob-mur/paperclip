@@ -13,7 +13,7 @@ import { ensureCostSpendReadCacheHooks } from "./cost-spend-read-cache.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
-import { apiEquivalentByAgent, emptyApiEquivalent, sumApiEquivalents } from "./api-equivalent-costs.js";
+import { apiEquivalentByAgent, apiEquivalentByProject, apiEquivalentForIssues, emptyApiEquivalent, sumApiEquivalents } from "./api-equivalent-costs.js";
 export type { CostDateRange } from "./cost-date-range.js";
 
 const METERED_BILLING_TYPE = "metered_api";
@@ -250,7 +250,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       companyId: string,
       issueId: string,
       options: { excludeRoot?: boolean } = {},
-    ) => {
+    ) => withAccountingReadSnapshot(db, companyId, async (db) => {
       // Callers must resolve and authorize a visible root issue before invoking this.
       // The route does that so zero counts are not mistaken for a missing root.
       const childIssues = alias(issues, "child");
@@ -342,7 +342,11 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       // Run cost-event aggregation and run-duration aggregation in parallel.
       // They're separate queries because cost_events fan out per-event and
       // joining heartbeat_runs through them would double-count run durations.
-      const [costRowResult, runRowResult] = await Promise.all([
+      const treeIssueIds = sql`
+        SELECT ${issues.id} FROM ${issues}
+        WHERE ${issues.companyId} = ${companyId} AND ${visibleIssueCondition()} AND ${issueTreeCondition}
+      `;
+      const [costRowResult, runRowResult, apiEquivalent] = await Promise.all([
         db
           .select({
             issueCount: sql<number>`count(distinct ${issues.id})::int`,
@@ -368,6 +372,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
             ),
           ),
         db.execute(runSummarySql),
+        apiEquivalentForIssues(db, companyId, treeIssueIds),
       ]);
 
       const costRow = costRowResult[0];
@@ -386,8 +391,9 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         outputTokens: Number(costRow?.outputTokens ?? 0),
         runCount: Number(runRow?.runCount ?? 0),
         runtimeMs: Number(runRow?.runtimeMs ?? 0),
+        apiEquivalent,
       };
-    },
+    }),
 
     byUser: async (companyId: string, range?: CostDateRange): Promise<CostByUserReport> => {
       const bounds = resolveCostDateRange(range);
@@ -849,7 +855,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       });
     },
 
-    byProject: async (companyId: string, range?: CostDateRange) => {
+    byProject: async (companyId: string, range?: CostDateRange) => withAccountingReadSnapshot(db, companyId, async (db) => {
       const resolvedRange = resolveCostDateRange(range);
       const eventFrom = resolvedRange?.from
         ? sql`and ${costEvents.occurredAt} >= ${resolvedRange.from.toISOString()}::timestamptz`
@@ -859,8 +865,21 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         : sql``;
 
       const hasLegacyRunsInitPlanGuard = sql`EXISTS (SELECT 1 FROM legacy_run_ids)`;
+      // The event's project, else its task's current project (read-time only:
+      // receipted cost events are never rewritten). The task lookup is a lazy
+      // subquery, not a join, so issues is only read for events that have a
+      // task but no project.
+      const eventProjectId = sql`coalesce(
+              ${costEvents.projectId},
+              CASE WHEN ${costEvents.issueId} IS NOT NULL THEN (
+                SELECT cost_issues.project_id
+                FROM ${issues} AS cost_issues
+                WHERE cost_issues.id = ${costEvents.issueId}
+                  AND cost_issues.company_id = ${companyId}
+              ) END
+            )`;
 
-      const rows = await db.execute<{
+      const [rows, apiEquivalents] = await Promise.all([db.execute<{
         projectId: string | null;
         projectName: string | null;
         eventCount: number;
@@ -873,10 +892,12 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         outputTokens: number;
       }>(sql`
         WITH window_events AS MATERIALIZED (
+          -- eventProjectId, else the run's one project (legacy_run_id,
+          -- resolved below).
           SELECT
-            ${costEvents.projectId} AS project_id,
+            ${eventProjectId} AS project_id,
             CASE
-              WHEN ${costEvents.projectId} IS NULL AND ${costEvents.receiptHash} IS NULL
+              WHEN ${eventProjectId} IS NULL AND ${costEvents.receiptHash} IS NULL
               THEN ${costEvents.heartbeatRunId}
             END AS legacy_run_id,
             count(*)::int AS event_count,
@@ -893,12 +914,9 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           WHERE ${costEvents.companyId} = ${companyId}
             ${eventFrom}
             ${eventTo}
-          GROUP BY
-            ${costEvents.projectId},
-            CASE
-              WHEN ${costEvents.projectId} IS NULL AND ${costEvents.receiptHash} IS NULL
-              THEN ${costEvents.heartbeatRunId}
-            END
+          -- By position: a grouping expression that holds a subquery cannot
+          -- be matched against the select list by value.
+          GROUP BY 1, 2
         ),
         legacy_run_ids AS MATERIALIZED (
           SELECT DISTINCT we.legacy_run_id
@@ -964,7 +982,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           AND p.id = pr.effective_project_id
         GROUP BY p.id, p.name
         ORDER BY coalesce(sum(pr.cost_cents_numeric), 0)::double precision DESC
-      `);
+      `), apiEquivalentByProject(db, companyId, resolvedRange)]);
 
       return Array.from(rows).map((row) => ({
         projectId: row.projectId ?? null,
@@ -977,7 +995,8 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         inputTokens: Number(row.inputTokens),
         cachedInputTokens: Number(row.cachedInputTokens),
         outputTokens: Number(row.outputTokens),
+        apiEquivalent: apiEquivalents.get(row.projectId ?? null) ?? emptyApiEquivalent(),
       }));
-    },
+    }),
   };
 }
