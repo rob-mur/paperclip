@@ -9,6 +9,7 @@ import {
 } from "./cost-spend-read-cache.js";
 import { executionIssueCondition } from "./issue-visibility.js";
 import { retryIdempotentDatabaseWave } from "../database-retry.js";
+import { apiEquivalentByAgent, sumApiEquivalents } from "./api-equivalent-costs.js";
 
 const DASHBOARD_RUN_ACTIVITY_DAYS = 14;
 
@@ -51,6 +52,7 @@ export function dashboardService(db: Db) {
         monthSpendSettled,
         runActivitySettled,
         budgetCountsSettled,
+        monthApiEquivalentSettled,
       ] = await retryIdempotentDatabaseWave(
         [
           async () => {
@@ -121,6 +123,7 @@ export function dashboardService(db: Db) {
             count: number | string;
           }>>,
           () => budgets.dashboardCounts(companyId),
+          () => apiEquivalentByAgent(db, companyId, { from: monthStart, to: now }),
         ],
         {
           nonRetriedIndices: [6],
@@ -137,6 +140,7 @@ export function dashboardService(db: Db) {
       const monthSpend = unwrapSettled(monthSpendSettled);
       const runActivityRows = unwrapSettled(runActivitySettled);
       const budgetCounts = unwrapSettled(budgetCountsSettled);
+      const monthApiEquivalent = unwrapSettled(monthApiEquivalentSettled);
 
       const agentCounts: Record<string, number> = {
         active: 0,
@@ -169,6 +173,7 @@ export function dashboardService(db: Db) {
       }
 
       const monthSpendCents = Number(monthSpend);
+      const { cents: monthApiEquivalentCents, unpricedTokens: monthApiEquivalentUnpricedTokens, unpricedEvents: monthApiEquivalentUnpricedEvents } = sumApiEquivalents(monthApiEquivalent.values());
 
       const runActivity = new Map(
         runActivityDays.map((date) => [
@@ -232,6 +237,9 @@ export function dashboardService(db: Db) {
           monthSpendCents,
           monthBudgetCents: company.budgetMonthlyCents,
           monthUtilizationPercent: Number(utilization.toFixed(2)),
+          monthApiEquivalentCents,
+          monthApiEquivalentUnpricedTokens,
+          monthApiEquivalentUnpricedEvents,
         },
         pendingApprovals,
         budgets: {

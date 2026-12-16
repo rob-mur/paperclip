@@ -20,6 +20,21 @@ export function isPlanInspectionUtilityQuery(query: string): boolean {
   return /^\s*(?:prepare\s+plan_[0-9a-f]+\s+as\b|execute\s+plan_[0-9a-f]+\b|deallocate\s+plan_[0-9a-f]+\b|explain\s*\(|set\s+(?:local\s+)?(?:plan_cache_mode|enable_seqscan)\b|reset\s+(?:plan_cache_mode|enable_seqscan)\b)/i.test(query);
 }
 
+// The API-equivalent cost read (fork patch 40, MAC-1689) runs next to the
+// cost reports as its own statement. Plan tests inspect upstream's report
+// query, so they leave it out.
+export function isApiEquivalentCostQuery(query: string): boolean {
+  return /\bas final_receipt\b/i.test(query) && /\bfrom cost_events e\b/i.test(query);
+}
+
+// Patch 40 also reads each report and its API-equivalent figure in one
+// read-only snapshot (withAccountingReadSnapshot). Plan tests leave out the
+// snapshot's transaction statements and its company check.
+export function isApiEquivalentSnapshotQuery(query: string): boolean {
+  return /^\s*(?:begin\b|start transaction\b|set transaction\b|commit\b|rollback\b|savepoint\b|release savepoint\b)/i.test(query)
+    || /^\s*select "id" from "companies" where "companies"\."id" = \$1\s*$/i.test(query);
+}
+
 function captureUnsafeQueries(
   client: { unsafe: (...args: unknown[]) => unknown } | undefined,
   queries: CapturedQuery[],
@@ -28,7 +43,7 @@ function captureUnsafeQueries(
   const rawUnsafe = client.unsafe;
   const origUnsafe = rawUnsafe.bind(client);
   client.unsafe = (query: unknown, params?: unknown, opts?: unknown) => {
-    if (typeof query === "string" && !isPlanInspectionUtilityQuery(query)) {
+    if (typeof query === "string" && !isPlanInspectionUtilityQuery(query) && !isApiEquivalentCostQuery(query) && !isApiEquivalentSnapshotQuery(query)) {
       queries.push({ query, params: Array.isArray(params) ? params : [] });
     }
     return origUnsafe(query, params, opts);
@@ -43,12 +58,33 @@ export async function captureClientQueries<T>(
   fn: () => Promise<T>,
 ): Promise<{ result: T; queries: CapturedQuery[] }> {
   const queries: CapturedQuery[] = [];
-  const client = planDb.$client as unknown as { unsafe: (...args: unknown[]) => unknown };
+  const client = planDb.$client as unknown as { unsafe: (...args: unknown[]) => unknown; begin?: (...args: unknown[]) => unknown };
   const restore = captureUnsafeQueries(client, queries);
+  // Fork patch 40 (MAC-1689) reads cost reports inside a read-only snapshot
+  // transaction; capture the report statements run on its transaction client too.
+  const rawBegin = client.begin;
+  if (typeof rawBegin === "function") {
+    client.begin = (...args: unknown[]) => {
+      const cbIndex = args.findIndex((arg) => typeof arg === "function");
+      if (cbIndex >= 0) {
+        const cb = args[cbIndex] as (txSql: { unsafe: (...a: unknown[]) => unknown }) => unknown;
+        args[cbIndex] = async (txSql: { unsafe: (...a: unknown[]) => unknown }) => {
+          const restoreTx = captureUnsafeQueries(txSql, queries);
+          try {
+            return await cb(txSql);
+          } finally {
+            restoreTx();
+          }
+        };
+      }
+      return rawBegin.apply(client, args);
+    };
+  }
   try {
     return { result: await fn(), queries };
   } finally {
     restore();
+    if (typeof rawBegin === "function") client.begin = rawBegin;
   }
 }
 

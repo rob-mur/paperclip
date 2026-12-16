@@ -722,7 +722,9 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
       from: new Date("2026-06-01T00:00:00.000Z"),
       to: new Date("2026-06-30T23:59:59.999Z"),
     });
-    expect(executeCalls).toBe(1);
+    // One statement for the summary, one for the API-equivalent cost read
+    // (fork patch 40, MAC-1689).
+    expect(executeCalls).toBe(2);
     expect(transactionCalls).toBe(0);
     expect(windowed).toEqual({
       companyId,
@@ -736,6 +738,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
       spendCentsExact: "100.3333333",
       budgetCents: 300,
       utilizationPercent: 33.44,
+      apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
     });
 
     const allTime = await costs.summary(companyId, { allTime: true });
@@ -751,6 +754,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
       spendCentsExact: "150.3333333",
       budgetCents: 300,
       utilizationPercent: 50.11,
+      apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
     });
 
     const empty = await costs.summary(emptyCompanyId, { allTime: true });
@@ -766,6 +770,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
       spendCentsExact: "0.0000000",
       budgetCents: 0,
       utilizationPercent: 0,
+      apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
     });
 
     await expect(costs.summary(randomUUID(), { allTime: true })).rejects.toThrow("Company not found");
@@ -1135,6 +1140,7 @@ describeEmbeddedPostgres("cost and finance aggregate overflow handling", () => {
       inputTokens: 80,
       cachedInputTokens: 0,
       outputTokens: 12,
+      apiEquivalent: expect.anything(), // fork patch 40 (MAC-1689)
       apiRunCount: 0,
       subscriptionRunCount: 0,
       subscriptionInputTokens: 0,

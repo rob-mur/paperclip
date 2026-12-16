@@ -7,12 +7,13 @@ import { activityLog, agents, authUsers, companies, companyMemberships, costEven
 import { notFound, unprocessable, conflict } from "../errors.js";
 import type { BudgetServiceHooks } from "./budgets.js";
 import { logActivity, type LogActivityInput, type ActivityPublication } from "./activity-log.js";
-import { withOperationAccountingTransaction } from "./accounting-transaction.js";
+import { withAccountingReadSnapshot, withOperationAccountingTransaction } from "./accounting-transaction.js";
 import { queueBudgetEvaluation } from "./budget-evaluation-work.js";
 import { ensureCostSpendReadCacheHooks } from "./cost-spend-read-cache.js";
 import { visibleIssueCondition } from "./issue-visibility.js";
 
 import { resolveCostDateRange, type CostDateRange } from "./cost-date-range.js";
+import { apiEquivalentByAgent, emptyApiEquivalent, sumApiEquivalents } from "./api-equivalent-costs.js";
 export type { CostDateRange } from "./cost-date-range.js";
 
 const METERED_BILLING_TYPE = "metered_api";
@@ -241,6 +242,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
         spendCentsExact: normalizeCents(row.totalExact),
         budgetCents,
         utilizationPercent: Number(utilization.toFixed(2)),
+        apiEquivalent: sumApiEquivalents((await apiEquivalentByAgent(db, companyId, range)).values()),
       };
     },
 
@@ -549,7 +551,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
       return { activeUserCount, rows };
     },
 
-    byAgent: async (companyId: string, range?: CostDateRange) => {
+    byAgent: async (companyId: string, range?: CostDateRange) => withAccountingReadSnapshot(db, companyId, async (db) => {
       range = resolveCostDateRange(range);
       const conditions: ReturnType<typeof eq>[] = [eq(costEvents.companyId, companyId)];
       if (range?.from) conditions.push(gte(costEvents.occurredAt, range.from));
@@ -604,7 +606,7 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
 
       const costCentsExpr = sql<number>`${agg.costCentsNumeric}::double precision`;
 
-      const rows = await db
+      const [rows, apiEquivalents] = await Promise.all([db
         .select({
           agentId: agg.agentId,
           agentName: agents.name,
@@ -630,13 +632,14 @@ export function costService(db: Db, _budgetHooks: BudgetServiceHooks = {}) {
           sql`coalesce(${agg.agentId}::text, '') = coalesce(${runCounts.agentId}::text, '')`,
         )
         .leftJoin(agents, eq(agg.agentId, agents.id))
-        .orderBy(desc(costCentsExpr));
-
+        .orderBy(desc(costCentsExpr)),
+      apiEquivalentByAgent(db, companyId, range)]);
       return rows.map(row => {
         const appearance = row.agentId ? resolveAgentAppearance(row.agentAppearance, row.agentId) : null;
-        return { ...row, agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined };
+        return { ...row, agentAppearance: appearance, avatarUrl: appearance ? agentAvatarUrl(appearance, 512) : undefined,
+          apiEquivalent: apiEquivalents.get(row.agentId) ?? emptyApiEquivalent() };
       });
-    },
+    }),
 
     byProvider: async (companyId: string, range?: CostDateRange) => {
       range = resolveCostDateRange(range);

@@ -24,6 +24,7 @@ import {
   readCachedMonthlySpendByAgentIds,
 } from "../services/cost-spend-read-cache.js";
 import { costService } from "../services/costs.js";
+import { isApiEquivalentCostQuery } from "./helpers/query-plan.js";
 import { dashboardService, getUtcMonthStart } from "../services/dashboard.js";
 import {
   meterDatabaseStatements,
@@ -39,7 +40,8 @@ const support = await getEmbeddedPostgresTestSupport();
 const describeDatabase = support.supported ? describe : describe.skip;
 
 function countCostEventsStatements(statements: readonly MeteredStatement[]): number {
-  return statements.filter((entry) => /\bcost_events\b/i.test(entry.sql)).length;
+  // Fork patch 40 (MAC-1689): the dashboard's API-equivalent read is not cached; leave it out.
+  return statements.filter((entry) => /\bcost_events\b/i.test(entry.sql) && !isApiEquivalentCostQuery(entry.sql)).length;
 }
 
 describeDatabase("cost_events spend read cache", () => {
