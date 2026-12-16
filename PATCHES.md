@@ -215,7 +215,8 @@ MAC-490). Their `Upstream:` link changes to that PR when it is open.
 
 Planned at the next rebase (owner, 2026-12-09, MAC-357):
 
-- Rows 2 and 6 become one "bridge allowlist additions" commit.
+- Rows 2, 6 and 38 become one "bridge allowlist additions" commit (row 38
+  added 2026-12-16, MAC-186).
 - Row 12's commit gets its `Upstream:` and `Remove when:` trailers, and its
   empty-state text change on the Installed plugins tab comes out. That change
   is not a bug fix.
