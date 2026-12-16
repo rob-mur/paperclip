@@ -358,6 +358,27 @@ describe("paperclip skill utils", () => {
     for (const heading of movedHeadings) expect(pointers, heading).toContain(`**${heading}**`);
   });
 
+  it.each([
+    ["Generated Artifacts and Work Products", "references/artifacts.md"],
+    ["Task Documents and Deliverables", "references/issue-documents.md"],
+    ["Planning", "references/planning.md"],
+  ])("moves the %s section to %s and points to it from SKILL.md", async (heading, file) => {
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const referenceBody = await fs.readFile(path.resolve("skills/paperclip", file), "utf8");
+    const pointer = skillBody.split("\n").find((line) => line.includes(`**${heading}**`));
+
+    expect(skillBody).not.toMatch(new RegExp(`^#{2,3} ${heading}`, "m"));
+    expect(pointer, heading).toContain(`(${file})`);
+    expect(referenceBody).toMatch(new RegExp(`^#{1,3} ${heading}`, "m"));
+  });
+
+  it("keeps the task-document save rule at the top of SKILL.md", async () => {
+    const skillBody = await fs.readFile(path.resolve("skills/paperclip/SKILL.md"), "utf8");
+    const terminology = skillBody.match(/## Terminology(?<body>[\s\S]*?)\n## /)?.groups?.body;
+
+    expect(terminology).toContain("PUT /api/issues/{issueId}/documents/{key}");
+  });
+
   it("recovers a committed upload after its response is lost without uploading the file twice", async () => {
     const harness = await makeArtifactHelperHarness(cleanupDirs, {
       dropFirstUpload: true,
