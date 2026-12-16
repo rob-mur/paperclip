@@ -10727,9 +10727,11 @@ describeEmbeddedPostgres(`heartbeat orphaned process recovery (part ${part}/4)`,
 
     await heartbeatService(db).drainRunningRunsForShutdown("SIGTERM");
 
+    // Patch 4 stops the run through stopRunningProcess, which names the
+    // signal. It is the same SIGTERM that terminateLocalService defaulted to.
     expect(mockTerminateLocalService).toHaveBeenCalledWith(
       expect.objectContaining({ pid: 81_401, processGroupId: 81_402 }),
-      { forceAfterMs: 2000 },
+      { forceAfterMs: 2000, signal: "SIGTERM" },
     );
     expect(runningProcesses.has(runId)).toBe(false);
   });
