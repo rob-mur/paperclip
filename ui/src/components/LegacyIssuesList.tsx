@@ -71,6 +71,7 @@ import {
   issueTrailingColumns,
 } from "./IssueColumns";
 import { StatusIcon } from "./StatusIcon";
+import { ApiEquivalentAmount, hasApiEquivalent } from "./ApiEquivalentAmount";
 import { EmptyState } from "./EmptyState";
 import { TaskListPagination } from "./TaskListPagination";
 import { Identity } from "./Identity";
@@ -620,6 +621,11 @@ function SubIssueProgressSummaryStrip({
                 <span className="text-muted-foreground tabular-nums">
                   {formatDurationMs(costSummary.runtimeMs)} runtime
                 </span>
+                {hasApiEquivalent(costSummary.apiEquivalent) ? (
+                  <span className="text-muted-foreground tabular-nums">
+                    <ApiEquivalentAmount value={costSummary.apiEquivalent} /> at API prices
+                  </span>
+                ) : null}
               </>
             )}
           </div>
