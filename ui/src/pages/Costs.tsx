@@ -7,6 +7,7 @@ import { CostEstimateLabel } from "../components/CostEstimateLabel";
 import { ApiEquivalentAmount, API_EQUIVALENT_TOOLTIP, formatApiEquivalent, hasApiEquivalent, unpricedTokensNote } from "../components/ApiEquivalentAmount";
 import { CostAmount } from "../components/CostAmount";
 import { CostByUserTable } from "../components/CostByUserTable";
+import { CostSortToggle } from "../components/CostSortToggle";
 import { CostDataQualityNotice } from "../components/CostDataQualityNotice";
 import { AgentIdentity } from "@/components/AgentIdentity";
 import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
@@ -42,6 +43,7 @@ import { useCompany } from "../context/CompanyContext";
 import { useDateRange, PRESET_KEYS, PRESET_LABELS } from "../hooks/useDateRange";
 import { retainQuotaWindows } from "../lib/quota-refresh";
 import { queryKeys } from "../lib/queryKeys";
+import { sortCostRows, type CostSortKey } from "../lib/cost-ranking";
 import { billingTypeDisplayName, cn, formatCents, formatTokens, providerDisplayName } from "../lib/utils";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -338,6 +340,11 @@ export function Costs({
   });
 
   const [expandedAgents, setExpandedAgents] = useState<Set<string | null>>(new Set());
+  // Plan-billed spend is $0, so the API-equivalent figure ranks usage by default.
+  const [agentSort, setAgentSort] = useState<CostSortKey>("apiEquivalent");
+  const [projectSort, setProjectSort] = useState<CostSortKey>("apiEquivalent");
+  const sortedAgents = useMemo(() => sortCostRows(spendData?.byAgent ?? [], agentSort), [spendData?.byAgent, agentSort]);
+  const sortedProjects = useMemo(() => sortCostRows(spendData?.byProject ?? [], projectSort), [spendData?.byProject, projectSort]);
   useEffect(() => {
     setExpandedAgents(new Set());
   }, [companyId, preset, customFrom, customTo]);
@@ -776,14 +783,15 @@ export function Costs({
               <div className="grid min-w-0 gap-4 xl:grid-cols-(--gtc-32)">
                 <div className="min-w-0 max-w-full space-y-4">
                   <Card className="gap-3 py-4">
-                    <CardHeader className="gap-0 px-5">
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
                       <CardTitle className="text-base">By agent</CardTitle>
+                      <CostSortToggle label="Sort agents by" value={agentSort} onChange={setAgentSort} />
                     </CardHeader>
                     <CardContent className="space-y-2 px-5">
                       {(spendData?.byAgent.length ?? 0) === 0 ? (
                         <p className="text-sm text-muted-foreground">No cost events yet.</p>
                       ) : (
-                        spendData?.byAgent.map((row) => {
+                        sortedAgents.map((row) => {
                           const modelRows = agentModelRows.get(row.agentId) ?? [];
                           const isExpanded = expandedAgents.has(row.agentId);
                           const hasBreakdown = modelRows.length > 0;
@@ -878,14 +886,15 @@ export function Costs({
 
                 <div className="min-w-0 max-w-full space-y-4">
                   <Card className="gap-3 py-4">
-                    <CardHeader className="gap-0 px-5">
+                    <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-5">
                       <CardTitle className="text-base">By project</CardTitle>
+                      <CostSortToggle label="Sort projects by" value={projectSort} onChange={setProjectSort} />
                     </CardHeader>
                     <CardContent className="space-y-2 px-5">
                       {(spendData?.byProject.length ?? 0) === 0 ? (
                         <p className="text-sm text-muted-foreground">No project-attributed run costs yet.</p>
                       ) : (
-                        spendData?.byProject.map((row, index) => (
+                        sortedProjects.map((row, index) => (
                           <div
                             key={row.projectId ?? `unattributed-${index}`}
                             className="flex items-center justify-between gap-3 border border-border px-3 py-2 text-sm"
