@@ -4,7 +4,6 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants as fsConstants, promises as fs, type Dirent } from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { CONNECTION_INTENT_AGENT_GUIDANCE } from "@paperclipai/shared";
 import { sanitizeRemoteExecutionEnv } from "./remote-execution-env.js";
 import {
   buildLocalProcessSandboxSpawnTarget,
@@ -255,7 +254,9 @@ export function resolvePaperclipInstanceRootForAdapter(
 export const DEFAULT_PAPERCLIP_AGENT_PROMPT_TEMPLATE = [
   "You are agent {{agent.id}} ({{agent.name}}).",
   "",
-  CONNECTION_INTENT_AGENT_GUIDANCE,
+  // The server sets this only on wakes that may need connection tools
+  // (MAC-1680). A wake without it renders no connection block.
+  "{{context.paperclipConnectionGuidance}}",
 ].join("\n");
 
 // Task/chat modes arrive in server-owned context; operational procedures live
@@ -2386,6 +2387,20 @@ export function selectPaperclipTaskMarkdown(
   return compact || full;
 }
 
+// A resumed turn with a wake prompt skips the prompt template, which is where
+// fresh turns get the connection block. The server sets the block only on wakes
+// that may need it, so a resumed session that started on ordinary work gets it here.
+function withResumedConnectionGuidance(
+  context: Record<string, unknown> | null | undefined,
+  options: { resumedSession?: boolean },
+  wakePrompt: string,
+): string {
+  const connectionGuidance = options.resumedSession && wakePrompt.length > 0
+    ? asString(context?.paperclipConnectionGuidance, "").trim()
+    : "";
+  return joinPromptSections([wakePrompt, connectionGuidance]);
+}
+
 /**
  * Select Paperclip-owned sections together, at the actual provider attempt.
  * Assignment Markdown owns the brief; the wake renderer owns current events.
@@ -2413,7 +2428,7 @@ export function selectPaperclipPromptSections(
     (options.includeCommunicationGuidance === false || taskContextNote.length > 0);
   return {
     taskContextNote,
-    wakePrompt: renderPaperclipWakePrompt(context?.paperclipWake, {
+    wakePrompt: withResumedConnectionGuidance(context, options, renderPaperclipWakePrompt(context?.paperclipWake, {
       resumedSession: options.resumedSession,
       includeExecutionContract: options.includeExecutionContract,
       nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
@@ -2423,7 +2438,7 @@ export function selectPaperclipPromptSections(
       freshSessionHandoffMarkdown: handoffInPrompt
         ? asString(context?.paperclipFreshSessionHandoffMarkdown, "").trim()
         : "",
-    }),
+    })),
   };
 }
 
