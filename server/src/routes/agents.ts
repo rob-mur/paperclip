@@ -1329,7 +1329,12 @@ export function agentRoutes(
       ? await access.listPrincipalGrants(agent.companyId, "agent", agent.id)
       : [];
     const hasExplicitTaskAssignGrant = grants.some((grant) => grant.permissionKey === "tasks:assign");
-    const canInstallPlugins = grants.some((grant) => grant.permissionKey === "plugins:install");
+    // Report the grant as on only while the install route would accept it:
+    // the user who saved it must still be an instance admin.
+    const pluginInstallGrant = grants.find((grant) => grant.permissionKey === "plugins:install");
+    const canInstallPlugins = pluginInstallGrant
+      ? await access.isInstanceAdmin(pluginInstallGrant.grantedByUserId)
+      : false;
 
     if (agent.role === "ceo") {
       return {
