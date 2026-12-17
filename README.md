@@ -132,7 +132,9 @@ the verdict is `incomplete`. The gate does not pass.
 The quality gates judge each patch on its own: the lines it changes, against
 the tree before it (base + patches 1..k-1 for patch k). They are reported in
 their own job, `Quality report`, and artifact `patch-quality-report`. A
-quality finding does not change the regression verdict above.
+quality finding does not change the regression verdict above. A failed
+`Quality report` fails the gate's run, but the release and main tracks ship
+on the verdict alone (the gate's `verdict` output).
 
 | Gate | Pass when | Where |
 | --- | --- | --- |
@@ -250,7 +252,7 @@ of each run.
    file still stops the patch. On a conflict, it bisects the upstream
    first-parent range to find the upstream commit that broke the patch.
 4. **Gate.** It calls the patch gate on the candidate, with the tag as base.
-5. **Ship.** If the rebase is clean and the gate passes, it moves the stack to
+5. **Ship.** If the rebase is clean and the gate's regression verdict is `pass`, it moves the stack to
    the candidate (`--force-with-lease` on the SHA it started from) and pushes
    the annotated tag `v<version>-rob.<n>`. A dry run stops before this push.
 
@@ -307,7 +309,7 @@ a stable tag. The code is in `release-track/main.mjs` and
 3. **Gate.** If no patch conflicts, it pushes the candidate to
    `main-track/candidate` and calls the patch gate with the upstream commit as
    base.
-4. **Publish.** If the gate passes, it force-pushes the candidate to
+4. **Publish.** If the gate's regression verdict is `pass`, it force-pushes the candidate to
    `rob/patches-main` and pushes the annotated tag
    `v<version>-main.<short upstream sha>-rob.<n>`, for example
    `v2026.1211.0-main.1943c69-rob.1`. The version is that of the newest

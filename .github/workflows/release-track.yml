@@ -164,7 +164,9 @@ jobs:
   ship:
     name: Ship
     needs: [prepare, gate]
-    if: needs.prepare.outputs.rebase_ok == 'true' && needs.gate.result == 'success'
+    # The regression verdict decides, not the gate's overall result: a failed
+    # Quality report does not stop a release (README, "Quality gates").
+    if: ${{ always() && needs.prepare.outputs.rebase_ok == 'true' && needs.gate.outputs.verdict == 'pass' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
@@ -242,7 +244,7 @@ jobs:
 
       - name: Write the report
         env:
-          GATE: ${{ needs.gate.result }}
+          GATE: ${{ needs.gate.outputs.verdict == 'pass' && 'success' || needs.gate.result }}
           SHIPPED: ${{ needs.ship.outputs.shipped }}
           WOULD_SHIP: ${{ env.DRY_RUN == 'true' && needs.ship.outputs.tag || '' }}
         run: >-

@@ -33,6 +33,12 @@ on:
       upstream-port:
         type: boolean
         default: false
+    # The regression verdict (pass, fail or incomplete). A track ships on it,
+    # not on the gate's overall result: a failed Quality report fails the
+    # gate's run but does not change the verdict (README, "Quality gates").
+    outputs:
+      verdict:
+        value: ${{ jobs.compare.outputs.verdict }}
   push:
     branches: [ci/patch-gate]
 
@@ -329,6 +335,8 @@ jobs:
     if: ${{ always() && needs.plan.result == 'success' && needs.triage.result == 'success' && needs.bisect_plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
     steps:
       - name: Check out the gate
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -367,6 +375,13 @@ jobs:
           node patch-gate/compare.mjs --plan plan.json --results results --results base-results
           --confirm confirm --out patch-gate-report.json
           ${{ needs.plan.outputs.base_cached == 'true' && '--base-from-cache' || '' }}
+
+      - name: Record the verdict
+        id: verdict
+        if: always()
+        run: |
+          verdict=$(node -e 'try { console.log(JSON.parse(require("fs").readFileSync("patch-gate-report.json", "utf8")).verdict ?? "") } catch { console.log("") }')
+          echo "verdict=$verdict" >> "$GITHUB_OUTPUT"
 
       - name: Upload the report
         if: always()
