@@ -209,6 +209,7 @@ daily routine starts it once a day, after the release track.
 | 39 | Carried feature. The default agent prompt shows the "Connection tools:" block (about 2,460 characters, about 980 tokens) only when the wake may need it: the task has a `connection_intent` card, a connection card woke the agent, the task title, description or wake comments mention connecting, an integration, OAuth, credentials, secrets, API keys or access, or the wake has no task. The server sets `context.paperclipConnectionGuidance`, and the template renders it. "Task question guidance" in the task markdown is cut from about 1.1k characters to a short pointer to the paperclip skill's "Historical questions" rule, which now also has the rule on dismissed questions. On 14 Dec, 961 runs carried the block and 2 used it, both on connection tasks. Offline replay: about 1.0M weighted units a day, up to 1.5M with the guidance cut (MAC-1673 lever 1). Owner's word on 2026-12-16 (MAC-1673) | PR [#25535](https://github.com/paperclipai/paperclip/pull/25535), opened 2026-12-16 (MAC-1706); no upstream issue | Upstream leaves the connection block out of an ordinary wake prompt by default. Check by hand: render the default prompt template for a task wake with no connection card or connection text on the new tag without this commit |
 | 40 | Carried feature. Plan-billed runs are stored at $0, so the Costs page, each agent, the dashboard, each project and a task's cost summary also show an "API-equivalent" cost: the usage at API prices, from the price Claude Code reported for the run or a list-price table (Opus 5.5: $4 / $0.20 / $8 / $20 per million input / cached input / cache write / output tokens). Worked out at read time; spend, budgets and accounting do not change, and there is no migration (MAC-1689). A cost event without a project counts toward its task's current project, so usage moves out of "Unattributed" when the task gets a project later; the stored event does not change. The dashboard has a "This month at API prices" panel with the top projects and agents and their share, and the Costs page sorts its agent and project lists by API-equivalent cost first, with a toggle for spend or tokens. Port of upstream's open PR #22745 for agents, dashboard and total, plus our extension for projects, tasks, the dashboard panel and the sort. Owner's word on 2026-12-16 (MAC-1689) | PR [#22745](https://github.com/paperclipai/paperclip/pull/22745) by another contributor, open, not reviewed (agents, dashboard, total). Our extension: PR [#25518](https://github.com/paperclipai/paperclip/pull/25518), opened 2026-12-16, stacked on #22745 | Upstream merges #22745 and #25518 or an equal change, with the task-project fallback, the dashboard panel and the sort: `server/src/__tests__/api-equivalent-costs.test.ts`, `ui/src/lib/cost-ranking.test.ts` and `ui/src/components/ApiEquivalentTopPanel.test.tsx` pass on the tag without our commits |
 | 41 | Bug fix. Agent runs can read agent commentary through the bridge (`GET /api/companies/:id/agent-commentary` and `GET …/agent-commentary/:id`). The server still decides: an agent reads its own entries, and every entry only with `commentary:view`. Before this, no sandboxed agent could read commentary back, even with the grant (MAC-1708). Owner's word on 2026-12-16 (MAC-1708) | [#25536](https://github.com/paperclipai/paperclip/issues/25536), filed 2026-12-16 (MAC-1708) | Upstream bridge allowlist has both GET commentary routes: `sandbox-callback-bridge.test.ts` allows them on the new tag without this commit |
+| 43 | Bug fix. A provider usage limit on the host's own sign-in holds only runs on the same harness. Claude Code and Codex sign in to different accounts, so a Codex limit no longer cancels the agent's Claude runs with `provider_limit_wait`, and the reverse. Each limit or success row takes its harness from the adapter dispatch recorded when the run was claimed and, on the runner, the provider it ran (the same names as `aiRoutingHarness`). A row with no recorded harness applies to every harness, as before. Real case: a Codex limit held the Paperclip Maintainer's Claude runs for two hours on 2026-12-17 (MAC-1762, found on MAC-1699). Owner asked for the fix on 2026-12-17 (MAC-1699) | Issue [#25856](https://github.com/paperclipai/paperclip/issues/25856), filed 2026-12-17 (MAC-1762); owner's word 2026-12-17 (MAC-1762) | Upstream keys host-account limit evidence by harness: `provider-limit-harness.test.ts` passes on the new tag without this commit |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39 and 40) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -701,6 +702,18 @@ not twice.
         "packages/adapter-utils/src/sandbox-callback-bridge.test.ts"
       ],
       "name": "permits the documented heartbeat surface and denies unrelated routes"
+    }
+  },
+  {
+    "row": 43,
+    "subjects": [
+      "Hold provider limits per harness on the host's own sign-in"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/provider-limit-harness.test.ts"
+      ]
     }
   }
 ]
