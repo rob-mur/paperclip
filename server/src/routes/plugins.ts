@@ -771,6 +771,8 @@ export function pluginRoutes(
    * The grant counts only while the user who saved it is an instance admin,
    * because invite defaults and plugins can also save it. Only a standard
    * agent key can use it: skill_test and task_bridge keys cannot install.
+   * When the agent acts for a responsible user, that user must be an
+   * instance admin too.
    */
   async function assertCanInstallPlugins(req: Request): Promise<void> {
     if (req.actor.type !== "agent") {
@@ -795,6 +797,12 @@ export function pluginRoutes(
     const grantedByUserId = grants.find((grant) => grant.permissionKey === "plugins:install")?.grantedByUserId;
     if (!(await accessSvc.isInstanceAdmin(grantedByUserId))) {
       throw forbidden("The plugins:install grant must be saved by an instance admin");
+    }
+    // The agent cannot do more than the user it acts for: when the run or key
+    // has a responsible user, that user must be able to install plugins too.
+    const responsibleUserId = req.actor.onBehalfOfUserId?.trim();
+    if (responsibleUserId && !(await accessSvc.isInstanceAdmin(responsibleUserId))) {
+      throw forbidden("The responsible user for this agent cannot install plugins");
     }
   }
 
