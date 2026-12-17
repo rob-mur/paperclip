@@ -2840,18 +2840,54 @@ export function agentRoutes(
     allowPlainCredentials = false,
     harnessConfig = adapterConfig,
     allowHostCommands = false,
+    savedHostSettings: Record<string, unknown> = {},
   ) {
     if (allowHostCommands) return;
     if (req.actor.type !== "agent" || (!adapterType.endsWith("_local") && adapterType !== "paperclip_runner")) return;
     const harness = agentHarnessType(adapterType, harnessConfig);
     const changedKeys = LOCAL_ADAPTER_HOST_COMMAND_KEYS.filter((key) =>
       adapterConfig[key] !== undefined &&
+      !(hasOwn(savedHostSettings, key) && isDeepStrictEqual(adapterConfig[key], savedHostSettings[key])) &&
       (key !== "env" || !containsOnlyLocalAdapterCredentialRefs(harness, adapterConfig.env, allowPlainCredentials)),
     );
     if (changedKeys.length === 0) return;
     throw forbidden(
       `Agent keys cannot configure host-executed local adapter settings (${changedKeys.join(", ")}).`,
     );
+  }
+
+  // claude_local and codex_local both run on the agent's host. A switch between
+  // them keeps the env and cwd that already ran there, so the agent-key guard
+  // does not count them as new host settings. Launch args belong to one
+  // harness: they stay out of the other one, and on the way back they come
+  // back exactly from the agent's own saved configuration (MAC-1754).
+  const LOCAL_HARNESS_SWITCH_TYPES = new Set(["claude_local", "codex_local"]);
+  const LOCAL_HARNESS_CARRIED_HOST_KEYS = ["env", "cwd"] as const;
+
+  function isLocalHarnessSwitch(previousAdapterType: string, nextAdapterType: string): boolean {
+    return previousAdapterType !== nextAdapterType
+      && LOCAL_HARNESS_SWITCH_TYPES.has(previousAdapterType)
+      && LOCAL_HARNESS_SWITCH_TYPES.has(nextAdapterType);
+  }
+
+  // The launch args the agent last had on `adapterType`, from the newest
+  // configuration revision saved while it ran on that adapter.
+  async function savedLaunchArgsForAdapter(agentId: string, adapterType: string): Promise<string[] | undefined> {
+    for (const revision of await svc.listConfigRevisions(agentId)) {
+      const before = asRecord(revision.beforeConfig);
+      if (before?.adapterType !== adapterType) continue;
+      const extraArgs = asRecord(before.adapterConfig)?.extraArgs;
+      if (extraArgs === undefined) return undefined;
+      if (!Array.isArray(extraArgs)
+        || extraArgs.some(arg => typeof arg !== "string" || arg.includes(REDACTED_EVENT_VALUE))) {
+        throw unprocessable(
+          `This agent's saved ${adapterType} launch arguments are redacted in its configuration history, `
+          + "so they cannot be restored exactly. An operator must set extraArgs on this switch.",
+        );
+      }
+      return extraArgs as string[];
+    }
+    return undefined;
   }
 
   function summarizeAgentUpdateDetails(patch: Record<string, unknown>) {
@@ -5937,6 +5973,19 @@ export function agentRoutes(
           nextAdapterConfig: rawEffectiveAdapterConfig,
         });
       }
+      const savedHostSettings: Record<string, unknown> = {};
+      if (changingAdapterType && isLocalHarnessSwitch(existing.adapterType, requestedAdapterType)) {
+        for (const key of LOCAL_HARNESS_CARRIED_HOST_KEYS) {
+          if (existingAdapterConfig[key] !== undefined) savedHostSettings[key] = existingAdapterConfig[key];
+        }
+        if (!hasOwn(requestedAdapterConfig ?? {}, "extraArgs")) {
+          const savedLaunchArgs = await savedLaunchArgsForAdapter(existing.id, requestedAdapterType);
+          if (savedLaunchArgs !== undefined) {
+            rawEffectiveAdapterConfig = { ...rawEffectiveAdapterConfig, extraArgs: savedLaunchArgs };
+            savedHostSettings.extraArgs = savedLaunchArgs;
+          }
+        }
+      }
       if (requestedAdapterType === "paperclip_runner") {
         rawEffectiveAdapterConfig = normalizePaperclipRunnerAdapterConfig(requestedAdapterType, rawEffectiveAdapterConfig);
         if (agentHarnessType(requestedAdapterType, rawEffectiveAdapterConfig) === "claude_local") {
@@ -5955,6 +6004,7 @@ export function agentRoutes(
           false,
           rawEffectiveAdapterConfig,
           hostCommandsAllowed,
+          savedHostSettings,
         );
       }
       const existingRunnerProvider =
