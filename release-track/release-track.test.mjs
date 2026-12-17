@@ -269,3 +269,15 @@ test("a conflict in the SDK pins and another file still stops the replay", () =>
   assert.equal(result.ok, false);
   assert.deepEqual(result.conflict.files.sort(), ["a.txt", PINS].sort());
 });
+
+test("the tracks ship on the gate's regression verdict, not on its Quality report", async () => {
+  const { readFileSync } = await import("node:fs");
+  const read = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
+  assert.match(read("patch-gate.yml"), /outputs:\n\s+verdict:\n\s+value: \$\{\{ jobs\.compare\.outputs\.verdict \}\}/);
+  for (const [file, job] of [["release-track.yml", "ship"], ["main-track.yml", "publish"]]) {
+    const workflow = read(file);
+    const block = workflow.slice(workflow.indexOf(`\n  ${job}:\n`), workflow.indexOf("runs-on:", workflow.indexOf(`\n  ${job}:\n`)));
+    assert.match(block, /needs\.gate\.outputs\.verdict == 'pass'/, `${file} ${job}`);
+    assert.doesNotMatch(block, /needs\.gate\.result == 'success'/, `${file} ${job}`);
+  }
+});
