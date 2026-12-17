@@ -9,6 +9,7 @@ const mockAgentService = vi.hoisted(() => ({
   getById: vi.fn(),
   update: vi.fn(),
   resolveByReference: vi.fn(),
+  listConfigRevisions: vi.fn(),
 }));
 
 const mockBuiltInAgentService = vi.hoisted(() => ({
@@ -204,6 +205,7 @@ describe("agent instructions bundle routes", () => {
       explanation: "Allowed by test grant",
     });
     mockAgentService.getById.mockResolvedValue(makeAgent());
+    mockAgentService.listConfigRevisions.mockResolvedValue([]);
     mockAgentService.update.mockImplementation(async (_id: string, patch: Record<string, unknown>) => ({
       ...makeAgent(),
       adapterConfig: patch.adapterConfig ?? {},
