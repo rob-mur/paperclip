@@ -7,7 +7,7 @@ import { agentProviderLimitCooldown, planNativeStartupRetry } from "./native-sta
 
 const HOUR_MS = 60 * 60_000;
 /** These agents sign in with the host's own account. */
-const HOST = { kind: "host" } as const;
+const HOST = { kind: "host", harness: null } as const;
 const DAY_MS = 24 * HOUR_MS;
 
 /** Claude ACP wording for an exhausted weekly allowance, such as "resets Nov 10, 3pm (UTC)". */
