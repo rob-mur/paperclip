@@ -47,108 +47,90 @@
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:168",
+      "id": "skill:skills/paperclip/SKILL.md:205",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L168:generated-artifacts-and-work-products",
-      "heading": "Generated Artifacts and Work Products",
-      "primaryDisposition": "always_agent_tool",
-      "semanticOperation": "register_deliverable",
-      "expectedMockState": "operation_result"
-    },
-    {
-      "id": "skill:skills/paperclip/SKILL.md:214",
-      "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L214:status-quick-guide",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L205:status-quick-guide",
       "heading": "Status Quick Guide",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:224",
+      "id": "skill:skills/paperclip/SKILL.md:215",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L224:monitors-and-watchers-say-only-what-you-actually-scheduled",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L215:monitors-and-watchers-say-only-what-you-actually-scheduled",
       "heading": "Monitors and Watchers (say only what you actually scheduled)",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:245",
+      "id": "skill:skills/paperclip/SKILL.md:236",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L245:issue-dependencies-blockers",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L236:issue-dependencies-blockers",
       "heading": "Issue Dependencies (Blockers)",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:270",
+      "id": "skill:skills/paperclip/SKILL.md:261",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L270:issue-thread-interactions",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L261:issue-thread-interactions",
       "heading": "Issue-Thread Interactions",
       "primaryDisposition": "always_agent_tool",
       "semanticOperation": "request_human_input",
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:302",
+      "id": "skill:skills/paperclip/SKILL.md:293",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L302:critical-rules",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L293:critical-rules",
       "heading": "Critical Rules",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:323",
+      "id": "skill:skills/paperclip/SKILL.md:314",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L323:comment-style-required",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L314:comment-style-required",
       "heading": "Comment Style (Required)",
       "primaryDisposition": "always_agent_tool",
       "semanticOperation": "report_progress",
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:359",
+      "id": "skill:skills/paperclip/SKILL.md:350",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L359:update",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L350:update",
       "heading": "Update",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:369",
+      "id": "skill:skills/paperclip/SKILL.md:360",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L369:task-documents-and-deliverables",
-      "heading": "Task Documents and Deliverables",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L360:task-documents-and-plans",
+      "heading": "Task Documents and Plans",
       "primaryDisposition": "always_agent_tool",
       "semanticOperation": "write_document",
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:383",
+      "id": "skill:skills/paperclip/SKILL.md:365",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L383:planning-required-when-planning-requested",
-      "heading": "Planning (Required when planning requested)",
-      "primaryDisposition": "always_agent_tool",
-      "semanticOperation": "write_document",
-      "expectedMockState": "operation_result"
-    },
-    {
-      "id": "skill:skills/paperclip/SKILL.md:414",
-      "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L414:key-endpoints-hot-routes",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L365:key-endpoints-hot-routes",
       "heading": "Key Endpoints (Hot Routes)",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:444",
+      "id": "skill:skills/paperclip/SKILL.md:395",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L444:full-reference",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L395:full-reference",
       "heading": "Full Reference",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
@@ -848,9 +830,9 @@
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/references/artifacts.md:15",
+      "id": "skill:skills/paperclip/references/artifacts.md:19",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/references/artifacts.md#L15:workspace-only-file-references",
+      "sourceAnchor": "skills/paperclip/references/artifacts.md#L19:workspace-only-file-references",
       "heading": "Workspace-Only File References",
       "primaryDisposition": "optional_agent_tool",
       "semanticOperation": "scoped_discovery",
@@ -1352,6 +1334,15 @@
       "expectedMockState": "runtime_decision_record"
     },
     {
+      "id": "skill:skills/paperclip/references/issue-documents.md:60",
+      "kind": "skill_heading",
+      "sourceAnchor": "skills/paperclip/references/issue-documents.md#L60:task-documents-and-deliverables",
+      "heading": "Task Documents and Deliverables",
+      "primaryDisposition": "always_agent_tool",
+      "semanticOperation": "write_document",
+      "expectedMockState": "operation_result"
+    },
+    {
       "id": "skill:skills/paperclip/references/issue-workspaces.md:1",
       "kind": "skill_heading",
       "sourceAnchor": "skills/paperclip/references/issue-workspaces.md#L1:issue-workspace-runtime-controls",
@@ -1431,6 +1422,15 @@
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
+    },
+    {
+      "id": "skill:skills/paperclip/references/planning.md:1",
+      "kind": "skill_heading",
+      "sourceAnchor": "skills/paperclip/references/planning.md#L1:planning-required-when-planning-requested",
+      "heading": "Planning (Required when planning requested)",
+      "primaryDisposition": "always_agent_tool",
+      "semanticOperation": "write_document",
+      "expectedMockState": "operation_result"
     },
     {
       "id": "skill:skills/paperclip/references/routines.md:1",
