@@ -379,7 +379,7 @@ answer; verify the provider's gate and publish result before continuing.
 
 ## Checkbox and item-verdict examples
 
-These examples belong to **Issue-Thread Interactions** in `SKILL.md`.
+These examples belong to **Issue-Thread Interactions** in `interactions.md`.
 
 Create a `request_checkbox_confirmation` (the responder selects any subset, then confirms):
 
