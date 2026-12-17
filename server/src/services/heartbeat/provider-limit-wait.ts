@@ -8,6 +8,7 @@ import { aiRuntimeConnectionBindingSchema } from "@paperclipai/shared";
 import {
   agentHasProviderLimitEvidence, agentProviderLimitCooldown, runProviderLimitCredential, runProviderQuotaScope, type ProviderLimitCredential,
 } from "../native-runtime/native-startup-retry.js";
+import { aiRoutingHarness } from "@paperclipai/shared";
 
 /** Plain words for the work a scoped quota serves. */
 function quotaScopeLabel(scope: string): string {
@@ -116,7 +117,7 @@ export function createProviderLimitWait(db: Db, deps: ProviderLimitWaitDependenc
         executionRecovery: { kind: "ai_connection_wait", providerWorkStarted: false },
         providerLimitWait: {
           resetAt, resetReported: cooldown.resetReported, category: cooldown.category,
-          sourceRunId: cooldown.sourceRunId, grantId: cooldown.grantId, actionUrl: `/agents/${agent.id}/runtime`,
+          sourceRunId: cooldown.sourceRunId, grantId: cooldown.grantId, harness: cooldown.harness, actionUrl: `/agents/${agent.id}/runtime`,
           ...(quotaScope !== null ? { quotaScope } : {}),
         },
         cancellation: {
@@ -177,15 +178,17 @@ async function agentProviderLimitCredential(
   db: Db, agent: Agent, responsibleUserId: string | null, ssh: SshAuthentication,
 ): Promise<ProviderLimitCredential> {
   const saved = parseObject(agent.runtimeConfig).aiConnection;
-  if (saved === undefined || saved === null) return { kind: "host" };
+  const config = parseObject(agent.adapterConfig);
+  // Each harness signs in to its own account on the host.
+  const host = { kind: "host", harness: aiRoutingHarness(agent.adapterType, config.provider, config.acpxAgent) } as const;
+  if (saved === undefined || saved === null) return host;
   // Run admission ignores the saved account when the harness uses the host's
   // own sign-in: an SSH host that keeps its login, or a preconfigured home.
   if (ssh === "host" || (ssh !== "managed" && agent.adapterType === "paperclip_runner"
-    && parseObject(agent.adapterConfig).homeMode === "preconfigured")) return { kind: "host" };
+    && config.homeMode === "preconfigured")) return host;
   const parsed = aiRuntimeConnectionBindingSchema.safeParse(saved);
   if (!parsed.success || parsed.data.mode === "router") return { kind: "unresolved" };
   const binding = parsed.data;
-  const config = parseObject(agent.adapterConfig);
   try {
     const selection = await aiConnectionService(db).select({
       companyId: agent.companyId, agentId: agent.id, userId: responsibleUserId, adapterType: agent.adapterType,
