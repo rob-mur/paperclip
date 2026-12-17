@@ -1158,6 +1158,67 @@ describe("agent permission routes", () => {
       expect(res.body.error).toContain("launch arguments");
       expect(mockAgentService.update).not.toHaveBeenCalled();
     });
+
+    it("restores the exact Claude env on the way back, dropping an override added while on Codex", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
+        adapterConfig: { model: "gpt-6.2-sol", env: { ...savedEnv, OPENAI_BASE_URL: "https://example.invalid" } } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([switchAwayRevision]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(updatedAdapterConfig().env).toEqual(savedEnv);
+    });
+
+    it("removes env on the way back when the agent had none on Claude", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
+        adapterConfig: { model: "gpt-6.2-sol", env: { OPENAI_BASE_URL: "https://example.invalid" } } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([{ ...switchAwayRevision,
+        beforeConfig: { ...switchAwayRevision.beforeConfig, adapterConfig: { model: "claude-opus-5-5", extraArgs: claudeLaunchArgs } } }]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(updatedAdapterConfig().env).toBeUndefined();
+      expect(updatedAdapterConfig().extraArgs).toEqual(claudeLaunchArgs);
+    });
+
+    it("keeps a redacted saved env only when it is unchanged, and refuses to restore a changed one", async () => {
+      const secretEnv = { API_TOKEN: "plain-secret-value" };
+      const redactedRevision = { ...switchAwayRevision,
+        beforeConfig: { ...switchAwayRevision.beforeConfig, adapterConfig: { model: "claude-opus-5-5", env: { API_TOKEN: "***REDACTED***" } } } };
+      mockAgentService.listConfigRevisions.mockResolvedValue([redactedRevision]);
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol", env: secretEnv } });
+      const app = await createApp(managerActor);
+      const unchanged = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+      expect(unchanged.status, JSON.stringify(unchanged.body)).toBe(200);
+      expect(updatedAdapterConfig().env).toEqual(secretEnv);
+
+      mockAgentService.update.mockClear();
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol" } });
+      const changed = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+      expect(changed.status).toBe(422);
+      expect(changed.body.error).toContain("env");
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it("drops an OpenAI aiConnection on the way back to Claude, even when runtimeConfig is not sent", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
+        adapterConfig: { model: "gpt-6.2-sol", env: savedEnv },
+        runtimeConfig: { heartbeat: { enabled: true }, aiConnection: { provider: "openai", method: "api_key", mode: "responsible_user" } } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([switchAwayRevision]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const patch = mockAgentService.update.mock.calls[0]?.[1] as { runtimeConfig?: Record<string, unknown> };
+      expect(patch.runtimeConfig).toEqual({ heartbeat: { enabled: true } });
+    });
   });
 
   it.each([

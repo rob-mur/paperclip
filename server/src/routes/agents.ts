@@ -198,6 +198,7 @@ import {
   REDACTED_EVENT_VALUE,
   redactAgentAdapterConfig,
   redactEventPayload,
+  sanitizeRecord,
 } from "../redaction.js";
 import { redactCurrentUserValue } from "../log-redaction.js";
 import {
@@ -2870,22 +2871,38 @@ export function agentRoutes(
       && LOCAL_HARNESS_SWITCH_TYPES.has(nextAdapterType);
   }
 
-  // The launch args the agent last had on `adapterType`, from the newest
-  // configuration revision saved while it ran on that adapter.
-  async function savedLaunchArgsForAdapter(agentId: string, adapterType: string): Promise<string[] | undefined> {
+  // The launch args and env the agent last had on `adapterType`, from the
+  // newest configuration revision saved while it ran on that adapter. Revisions
+  // store redacted copies, so a redacted value comes back only when it is still
+  // the agent's current value; otherwise the switch is refused.
+  async function savedLocalHarnessSettings(
+    agentId: string,
+    adapterType: string,
+    currentAdapterConfig: Record<string, unknown>,
+  ): Promise<{ extraArgs: string[] | undefined; env: Record<string, unknown> | undefined } | undefined> {
     for (const revision of await svc.listConfigRevisions(agentId)) {
       const before = asRecord(revision.beforeConfig);
       if (before?.adapterType !== adapterType) continue;
-      const extraArgs = asRecord(before.adapterConfig)?.extraArgs;
-      if (extraArgs === undefined) return undefined;
-      if (!Array.isArray(extraArgs)
-        || extraArgs.some(arg => typeof arg !== "string" || arg.includes(REDACTED_EVENT_VALUE))) {
+      const saved = asRecord(before.adapterConfig) ?? {};
+      const extraArgs = saved.extraArgs;
+      if (extraArgs !== undefined && (!Array.isArray(extraArgs)
+        || extraArgs.some(arg => typeof arg !== "string" || arg.includes(REDACTED_EVENT_VALUE)))) {
         throw unprocessable(
           `This agent's saved ${adapterType} launch arguments are redacted in its configuration history, `
           + "so they cannot be restored exactly. An operator must set extraArgs on this switch.",
         );
       }
-      return extraArgs as string[];
+      let env = saved.env === undefined ? undefined : asRecord(saved.env) ?? undefined;
+      if (env && JSON.stringify(env).includes(REDACTED_EVENT_VALUE)) {
+        if (!isDeepStrictEqual(env, sanitizeRecord(currentAdapterConfig).env)) {
+          throw unprocessable(
+            `This agent's saved ${adapterType} env is redacted in its configuration history and differs from its `
+            + "current env, so it cannot be restored exactly. An operator must set env on this switch.",
+          );
+        }
+        env = asRecord(currentAdapterConfig.env) ?? undefined;
+      }
+      return { extraArgs: extraArgs as string[] | undefined, env };
     }
     return undefined;
   }
@@ -5978,11 +5995,25 @@ export function agentRoutes(
         for (const key of LOCAL_HARNESS_CARRIED_HOST_KEYS) {
           if (existingAdapterConfig[key] !== undefined) savedHostSettings[key] = existingAdapterConfig[key];
         }
-        if (!hasOwn(requestedAdapterConfig ?? {}, "extraArgs")) {
-          const savedLaunchArgs = await savedLaunchArgsForAdapter(existing.id, requestedAdapterType);
-          if (savedLaunchArgs !== undefined) {
-            rawEffectiveAdapterConfig = { ...rawEffectiveAdapterConfig, extraArgs: savedLaunchArgs };
-            savedHostSettings.extraArgs = savedLaunchArgs;
+        const saved = await savedLocalHarnessSettings(existing.id, requestedAdapterType, existingAdapterConfig);
+        if (saved) {
+          for (const key of ["extraArgs", "env"] as const) {
+            if (hasOwn(requestedAdapterConfig ?? {}, key)) continue;
+            const { [key]: _dropped, ...rest } = rawEffectiveAdapterConfig;
+            rawEffectiveAdapterConfig = saved[key] === undefined ? rest : { ...rest, [key]: saved[key] };
+            if (saved[key] === undefined) delete savedHostSettings[key];
+            else savedHostSettings[key] = saved[key];
+          }
+        }
+        // An AI account binding belongs to one harness. Drop one that does not
+        // fit the target, unless the request sets aiConnection itself.
+        if (!hasOwn(asRecord(patchData.runtimeConfig) ?? {}, "aiConnection")) {
+          const currentRuntime = requestedRuntimeConfig ?? asRecord(existing.runtimeConfig) ?? {};
+          const binding = aiRuntimeConnectionBindingSchema.safeParse(currentRuntime.aiConnection).data;
+          if (binding && binding.mode !== "router" && !isAiConnectionCompatible(binding, requestedAdapterType,
+            rawEffectiveAdapterConfig.model, rawEffectiveAdapterConfig.provider, rawEffectiveAdapterConfig.acpxAgent)) {
+            const { aiConnection: _dropped, ...rest } = currentRuntime;
+            requestedRuntimeConfig = rest;
           }
         }
       }
