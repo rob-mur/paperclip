@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, gte, inArray, ne, or, sql } from "drizzle-orm";
 import { connectionGrants, heartbeatRuns, type Db } from "@paperclipai/db";
-import { readProviderFailure, type ProviderFailure } from "@paperclipai/shared";
+import { aiRoutingHarness, readProviderFailure, type ProviderFailure } from "@paperclipai/shared";
 import { logger } from "../../middleware/logger.js";
 import { infrastructureRetryDelayMs, PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS } from "../system-recovery-state.js";
 import { isProviderQuotaActionRequired, parseProviderQuotaClockReset } from "../provider-quota-reset.js";
@@ -15,7 +15,9 @@ const PROVIDER_LIMIT_ERROR_CODES = ["native_provider_usage_limit", "provider_quo
 const NATIVE_PROVIDER_LIMIT_WINDOW_MS = 24 * 60 * 60_000;
 const LIMIT_EVIDENCE_ROWS = 20;
 
-type ProviderLimitEvidence = { resetAt: number; resetReported: boolean; category: string; sourceRunId: string | null; grantId?: string | null };
+type ProviderLimitEvidence = {
+  resetAt: number; resetReported: boolean; category: string; sourceRunId: string | null; grantId?: string | null; harness?: string | null;
+};
 
 function limitEvidence(failure: ProviderFailure | null, observedAt: Date, sourceRunId: string | null): ProviderLimitEvidence | null {
   if (!failure || !PROVIDER_LIMIT_CATEGORIES.includes(failure.category)) return null;
@@ -35,8 +37,12 @@ function limitEvidence(failure: ProviderFailure | null, observedAt: Date, source
  * from one that was revoked or removed, does not hold work.
  */
 export type ProviderLimitCredential =
-  /** No managed AI connection: the harness signs in with the host's own account. */
-  | { kind: "host" }
+  /**
+   * No managed AI connection: the harness signs in with the host's own account.
+   * Each harness has its own sign-in (Claude Code and Codex are different
+   * accounts), so `harness` names it; null when it is not known.
+   */
+  | { kind: "host"; harness: string | null }
   /** The managed connection grants the next run may use. */
   | { kind: "grants"; grantIds: readonly string[] }
   /** A managed connection whose account is chosen only when the run starts. */
@@ -80,10 +86,42 @@ function quotaScopeEvidenceFilter(scope: string | null) {
   return scope === null ? sql`${recorded} is null` : sql`${recorded} = ${scope}`;
 }
 
-/** The credential a run used, from the account it recorded when it started. */
-export function runProviderLimitCredential(contextSnapshot: unknown): ProviderLimitCredential {
+/**
+ * The harness a run used (the same names as aiRoutingHarness), from the adapter
+ * dispatch recorded when the run was claimed and, on the runner, the provider
+ * it executed. Null when the run recorded neither: such a row is not tied to
+ * one harness, so it applies to every harness, as all rows did before.
+ */
+export function runProviderLimitHarness(runnerProfileJson: unknown): string | null {
+  const record = (value: unknown) => value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const profile = record(runnerProfileJson);
+  const adapterType = record(profile.adapterDispatch).adapterType;
+  if (typeof adapterType !== "string" || adapterType === "") return null;
+  if (adapterType !== "paperclip_runner") return adapterType;
+  const provider = record(record(profile.nativeExecutionInput).provider);
+  return typeof provider.kind === "string" ? aiRoutingHarness(adapterType, provider.kind, provider.agent) : null;
+}
+
+/** runProviderLimitHarness in SQL, for the evidence read. Keep the two in step. */
+function harnessEvidenceColumn() {
+  const adapterType = sql`${heartbeatRuns.runnerProfileJson} #>> '{adapterDispatch,adapterType}'`;
+  const kind = sql`${heartbeatRuns.runnerProfileJson} #>> '{nativeExecutionInput,provider,kind}'`;
+  const agent = sql`${heartbeatRuns.runnerProfileJson} #>> '{nativeExecutionInput,provider,agent}'`;
+  return sql<string | null>`case
+    when coalesce(${adapterType}, '') = '' then null
+    when ${adapterType} <> 'paperclip_runner' then ${adapterType}
+    when jsonb_typeof(${heartbeatRuns.runnerProfileJson} #> '{nativeExecutionInput,provider,kind}') is distinct from 'string' then null
+    when ${kind} = 'acpx' and ${agent} = 'copilot' then 'copilot_runtime'
+    when ${kind} = 'acpx' and ${agent} = 'antigravity' then 'antigravity_runtime'
+    when ${kind} = 'acpx' and ${agent} in ('claude', 'grok', 'pi') then ${agent} || '_local'
+    when ${kind} in ('claude', 'codex', 'opencode', 'grok', 'pi') then ${kind} || '_local'
+    else 'unsupported' end`;
+}
+
+/** The credential a run used, from the account and harness it recorded when it started. */
+export function runProviderLimitCredential(contextSnapshot: unknown, runnerProfileJson?: unknown): ProviderLimitCredential {
   const grantId = recordedGrantId(contextSnapshot);
-  return grantId ? { kind: "grants", grantIds: [grantId] } : { kind: "host" };
+  return grantId ? { kind: "grants", grantIds: [grantId] } : { kind: "host", harness: runProviderLimitHarness(runnerProfileJson) };
 }
 
 function recordedGrantId(contextSnapshot: unknown): string | null {
@@ -97,8 +135,12 @@ function recordedGrantId(contextSnapshot: unknown): string | null {
  * Whether evidence recorded on `evidenceGrantId` (null: the host's account)
  * still describes the credential the agent would use now.
  */
-function evidenceApplies(evidenceGrantId: string | null, credential: ProviderLimitCredential, activeGrantIds: ReadonlySet<string>) {
-  if (evidenceGrantId === null) return credential.kind === "host";
+function evidenceApplies(
+  evidenceGrantId: string | null, evidenceHarness: string | null, credential: ProviderLimitCredential, activeGrantIds: ReadonlySet<string>,
+) {
+  if (evidenceGrantId === null) {
+    return credential.kind === "host" && (credential.harness === null || evidenceHarness === null || evidenceHarness === credential.harness);
+  }
   if (!activeGrantIds.has(evidenceGrantId)) return false;
   if (credential.kind === "grants") return credential.grantIds.includes(evidenceGrantId);
   return credential.kind === "unresolved";
@@ -107,7 +149,11 @@ function evidenceApplies(evidenceGrantId: string | null, credential: ProviderLim
 /** Narrows the evidence read to the checked credential, so other accounts never crowd it out. */
 function credentialEvidenceFilter(credential: ProviderLimitCredential) {
   const recorded = sql`${heartbeatRuns.contextSnapshot} -> 'aiConnection' ->> 'grantId'`;
-  if (credential.kind === "host") return [sql`${recorded} is null`];
+  if (credential.kind === "host") {
+    // Another harness's sign-in is another account. A row with no recorded harness applies to all.
+    const harness = harnessEvidenceColumn();
+    return [sql`${recorded} is null`, ...(credential.harness === null ? [] : [sql`(${harness} is null or ${harness} = ${credential.harness})`])];
+  }
   if (credential.kind === "grants") return [inArray(recorded, [...credential.grantIds])];
   return [];
 }
@@ -143,6 +189,8 @@ export type AgentProviderLimitCooldown = {
   sourceRunId: string | null;
   /** The connection grant the limit was reported on; null for the host's own account. */
   grantId: string | null;
+  /** The harness whose host sign-in the limit was reported on; null for a grant or an unknown harness. */
+  harness: string | null;
 };
 
 /**
@@ -175,6 +223,7 @@ export async function agentProviderLimitCooldown(db: Db, input: {
       providerFailure: sql<unknown>`${heartbeatRuns.resultJson} -> 'providerFailure'`,
       retryNotBefore: sql<string | null>`${heartbeatRuns.resultJson} ->> 'retryNotBefore'`,
       contextSnapshot: sql<unknown>`jsonb_build_object('aiConnection', ${heartbeatRuns.contextSnapshot} -> 'aiConnection')`,
+      harness: harnessEvidenceColumn(),
     })
     .from(heartbeatRuns)
     .where(and(
@@ -202,7 +251,7 @@ export async function agentProviderLimitCooldown(db: Db, input: {
     ))).map(row => row.id));
   for (const row of rows) {
     // Another credential's outcome says nothing about this one.
-    if (!evidenceApplies(recordedGrantId(row.contextSnapshot), input.credential, activeGrantIds)) continue;
+    if (!evidenceApplies(recordedGrantId(row.contextSnapshot), row.harness, input.credential, activeGrantIds)) continue;
     // The provider accepted work after this point, so its allowance was restored.
     if (row.status === "succeeded") break;
     const failure = readProviderFailure(row.providerFailure);
@@ -215,7 +264,10 @@ export async function agentProviderLimitCooldown(db: Db, input: {
         ? { resetAt: reset, resetReported: true, category: "quota_exhausted", sourceRunId: row.id }
         : { resetAt: row.observedAt.getTime() + PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS, resetReported: false, category: "quota_exhausted", sourceRunId: row.id };
     }
-    if (recorded) recorded.grantId = recordedGrantId(row.contextSnapshot);
+    if (recorded) {
+      recorded.grantId = recordedGrantId(row.contextSnapshot);
+      recorded.harness = recorded.grantId === null ? row.harness : null;
+    }
     if (recorded && (!latest || recorded.resetAt > latest.resetAt)) latest = recorded;
   }
   if (!latest || latest.resetAt <= now) return null;
@@ -226,6 +278,7 @@ export async function agentProviderLimitCooldown(db: Db, input: {
     sourceRunId: latest.sourceRunId,
     grantId: latest.grantId !== undefined ? latest.grantId
       : input.credential.kind === "grants" && input.credential.grantIds.length === 1 ? input.credential.grantIds[0] : null,
+    harness: latest.harness !== undefined ? latest.harness : input.credential.kind === "host" ? input.credential.harness : null,
   };
 }
 
@@ -255,7 +308,7 @@ export async function planNativeStartupRetry(input: {
       runId: input.binding.runId,
       failure: input.failure,
       // The failure was reported on the account this run started with.
-      credential: runProviderLimitCredential(run?.contextSnapshot),
+      credential: runProviderLimitCredential(run?.contextSnapshot, run?.runnerProfileJson),
       quotaScope: runProviderQuotaScope(run?.contextSnapshot, run?.runnerProfileJson),
       now: input.now,
     })).then((cooldown) => cooldown?.resetAt ?? null, (error: unknown) => {
