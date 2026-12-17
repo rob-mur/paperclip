@@ -62,13 +62,15 @@ export function apiEquivalentByAgent(db: Db, companyId: string, range?: CostDate
 }
 
 /**
- * Groups by the same project byProject uses: the event's project, or, for an
- * event without a receipt hash, the one project its run touched.
+ * Groups by the same project byProject uses: the event's project, else its
+ * task's current project, else, for an event without a receipt hash, the one
+ * project its run touched.
  */
 export function apiEquivalentByProject(db: Db, companyId: string, range?: CostDateRange): Promise<Map<string | null, ApiEquivalent>> {
   return apiEquivalentGrouped(db, companyId, range, {
-    key: sql`coalesce(e.project_id, case when e.receipt_hash is null then rpl.project_id end)`,
-    joins: sql`left join (
+    key: sql`coalesce(e.project_id, ei.project_id, case when e.receipt_hash is null then rpl.project_id end)`,
+    joins: sql`left join issues ei on ei.id = e.issue_id and ei.company_id = ${companyId}
+      left join (
         select a.run_id, min(i.project_id::text)::uuid as project_id
         from activity_log a
         join issues i on a.entity_type = 'issue' and a.entity_id = i.id::text
