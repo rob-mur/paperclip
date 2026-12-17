@@ -769,15 +769,19 @@ export function pluginRoutes(
    * `plugins:install` grant in its own company. No role or default grant set
    * includes it, so an operator must turn it on for each agent by name.
    * The grant counts only while the user who saved it is an instance admin,
-   * because invite defaults, company imports and plugins can also save it.
+   * because invite defaults and plugins can also save it. Only a standard
+   * agent key can use it: skill_test and task_bridge keys cannot install.
    */
   async function assertCanInstallPlugins(req: Request): Promise<void> {
     if (req.actor.type !== "agent") {
       assertInstanceAdmin(req);
       return;
     }
-    const { agentId, companyId } = req.actor;
+    const { agentId, companyId, keyScope } = req.actor;
     if (!agentId || !companyId) throw forbidden("Agent authentication required");
+    if (keyScope && keyScope.kind !== "standard") {
+      throw forbidden(`Scoped '${keyScope.kind}' agent keys cannot install plugins`);
+    }
     const decision = await authorizationService(db).decidePrincipalGrant({
       companyId,
       principalType: "agent",
