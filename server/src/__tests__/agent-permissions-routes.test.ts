@@ -1074,6 +1074,169 @@ describe("agent permission routes", () => {
     expect(mockAgentService.update).not.toHaveBeenCalled();
   });
 
+  describe("claude_local and codex_local switches by an agent key (MAC-1754)", () => {
+    const managerActor = { type: "agent", agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", companyId, source: "agent_key", runId: "run-1" };
+    const claudeLaunchArgs = ["--settings", "/home/rob/.claude/agent-settings.json"];
+    const savedEnv = { CLOUDSDK_CORE_ACCOUNT: "agent@example.com" };
+    const claudeConfig = {
+      model: "claude-opus-5-5",
+      extraArgs: claudeLaunchArgs,
+      env: savedEnv,
+      instructionsFilePath: "/agents/builder/AGENTS.md",
+    };
+    const switchAwayRevision = {
+      id: "44444444-4444-4444-8444-444444444444",
+      beforeConfig: { adapterType: "claude_local", adapterConfig: claudeConfig, runtimeConfig: {} },
+      afterConfig: { adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol", env: savedEnv }, runtimeConfig: {} },
+    };
+
+    function updatedAdapterConfig() {
+      return (mockAgentService.update.mock.calls[0]?.[1] as { adapterConfig: Record<string, unknown> }).adapterConfig;
+    }
+
+    it("moves a Claude agent with launch args and saved env to Codex, leaving the launch args out", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "claude_local", adapterConfig: claudeConfig });
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol", modelReasoningEffort: "low" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const saved = updatedAdapterConfig();
+      expect(saved.extraArgs).toBeUndefined();
+      expect(saved.env).toEqual(savedEnv);
+      expect(saved.instructionsFilePath).toBe("/agents/builder/AGENTS.md");
+      expect(saved.model).toBe("gpt-6.2-sol");
+    });
+
+    it("restores the exact Claude launch args from the agent's last Claude configuration on the way back", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
+        adapterConfig: { model: "gpt-6.2-sol", env: savedEnv, instructionsFilePath: "/agents/builder/AGENTS.md" } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([switchAwayRevision]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const saved = updatedAdapterConfig();
+      expect(saved.extraArgs).toEqual(claudeLaunchArgs);
+      expect(saved.env).toEqual(savedEnv);
+      expect(saved.instructionsFilePath).toBe("/agents/builder/AGENTS.md");
+    });
+
+    it("still refuses launch args that the agent supplies on the switch", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol" } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([switchAwayRevision]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5", extraArgs: ["--settings", "/tmp/untrusted.json"] } }));
+
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("host-executed local adapter settings (extraArgs)");
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it("still refuses an env change that the agent supplies on the switch", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "claude_local", adapterConfig: claudeConfig });
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol", env: { ...savedEnv, NODE_OPTIONS: "--require /tmp/x.js" } } }));
+
+      expect(res.status).toBe(403);
+      expect(res.body.error).toContain("host-executed local adapter settings (env)");
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it("refuses the way back when the saved launch args were redacted, instead of restoring a changed value", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol" } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([{ ...switchAwayRevision,
+        beforeConfig: { ...switchAwayRevision.beforeConfig, adapterConfig: { extraArgs: ["--api-key", "***REDACTED***"] } } }]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status).toBe(422);
+      expect(res.body.error).toContain("launch arguments");
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it("lets an operator set extraArgs and env on the way back when the saved copy is redacted (MAC-2552)", async () => {
+      const operatorArgs = ["--settings", '{"skillOverrides":{"aegis-token":"off"}}'];
+      const operatorEnv = { CLOUDSDK_CORE_ACCOUNT: "operator@example.com" };
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol" } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([{ ...switchAwayRevision,
+        beforeConfig: { ...switchAwayRevision.beforeConfig, adapterConfig: {
+          extraArgs: ["--settings", '{"skillOverrides":{"aegis-token":"***REDACTED***"}}'], env: { API_TOKEN: "***REDACTED***" } } } }]);
+      const app = await createApp({ type: "board", userId: "admin-user", source: "session", isInstanceAdmin: true, companyIds: [companyId] });
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5", extraArgs: operatorArgs, env: operatorEnv } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(updatedAdapterConfig().extraArgs).toEqual(operatorArgs);
+      expect(updatedAdapterConfig().env).toEqual(operatorEnv);
+    });
+
+    it("restores the exact Claude env on the way back, dropping an override added while on Codex", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
+        adapterConfig: { model: "gpt-6.2-sol", env: { ...savedEnv, OPENAI_BASE_URL: "https://example.invalid" } } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([switchAwayRevision]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(updatedAdapterConfig().env).toEqual(savedEnv);
+    });
+
+    it("removes env on the way back when the agent had none on Claude", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
+        adapterConfig: { model: "gpt-6.2-sol", env: { OPENAI_BASE_URL: "https://example.invalid" } } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([{ ...switchAwayRevision,
+        beforeConfig: { ...switchAwayRevision.beforeConfig, adapterConfig: { model: "claude-opus-5-5", extraArgs: claudeLaunchArgs } } }]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(updatedAdapterConfig().env).toBeUndefined();
+      expect(updatedAdapterConfig().extraArgs).toEqual(claudeLaunchArgs);
+    });
+
+    it("keeps a redacted saved env only when it is unchanged, and refuses to restore a changed one", async () => {
+      const secretEnv = { API_TOKEN: "plain-secret-value" };
+      const redactedRevision = { ...switchAwayRevision,
+        beforeConfig: { ...switchAwayRevision.beforeConfig, adapterConfig: { model: "claude-opus-5-5", env: { API_TOKEN: "***REDACTED***" } } } };
+      mockAgentService.listConfigRevisions.mockResolvedValue([redactedRevision]);
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol", env: secretEnv } });
+      const app = await createApp(managerActor);
+      const unchanged = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+      expect(unchanged.status, JSON.stringify(unchanged.body)).toBe(200);
+      expect(updatedAdapterConfig().env).toEqual(secretEnv);
+
+      mockAgentService.update.mockClear();
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol" } });
+      const changed = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+      expect(changed.status).toBe(422);
+      expect(changed.body.error).toContain("env");
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it("drops an OpenAI aiConnection on the way back to Claude, even when runtimeConfig is not sent", async () => {
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
+        adapterConfig: { model: "gpt-6.2-sol", env: savedEnv },
+        runtimeConfig: { heartbeat: { enabled: true }, aiConnection: { provider: "openai", method: "api_key", mode: "responsible_user" } } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([switchAwayRevision]);
+      const app = await createApp(managerActor);
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5" } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const patch = mockAgentService.update.mock.calls[0]?.[1] as { runtimeConfig?: Record<string, unknown> };
+      expect(patch.runtimeConfig).toEqual({ heartbeat: { enabled: true } });
+    });
+  });
+
   it.each([
     ["create", `/api/companies/${companyId}/agents`],
     ["hire", `/api/companies/${companyId}/agent-hires`],
