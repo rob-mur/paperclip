@@ -210,8 +210,11 @@ daily routine starts it once a day, after the release track.
 | 40 | Carried feature. Plan-billed runs are stored at $0, so the Costs page, each agent, the dashboard, each project and a task's cost summary also show an "API-equivalent" cost: the usage at API prices, from the price Claude Code reported for the run or a list-price table (Opus 5.5: $4 / $0.20 / $8 / $20 per million input / cached input / cache write / output tokens). Worked out at read time; spend, budgets and accounting do not change, and there is no migration (MAC-1689). A cost event without a project counts toward its task's current project, so usage moves out of "Unattributed" when the task gets a project later; the stored event does not change. The dashboard has a "This month at API prices" panel with the top projects and agents and their share, and the Costs page sorts its agent and project lists by API-equivalent cost first, with a toggle for spend or tokens. Port of upstream's open PR #22745 for agents, dashboard and total, plus our extension for projects, tasks, the dashboard panel and the sort. Owner's word on 2026-12-16 (MAC-1689) | PR [#22745](https://github.com/paperclipai/paperclip/pull/22745) by another contributor, open, not reviewed (agents, dashboard, total). Our extension: PR [#25518](https://github.com/paperclipai/paperclip/pull/25518), opened 2026-12-16, stacked on #22745 | Upstream merges #22745 and #25518 or an equal change, with the task-project fallback, the dashboard panel and the sort: `server/src/__tests__/api-equivalent-costs.test.ts`, `ui/src/lib/cost-ranking.test.ts` and `ui/src/components/ApiEquivalentTopPanel.test.tsx` pass on the tag without our commits |
 | 41 | Bug fix. Agent runs can read agent commentary through the bridge (`GET /api/companies/:id/agent-commentary` and `GET …/agent-commentary/:id`). The server still decides: an agent reads its own entries, and every entry only with `commentary:view`. Before this, no sandboxed agent could read commentary back, even with the grant (MAC-1708). Owner's word on 2026-12-16 (MAC-1708) | [#25536](https://github.com/paperclipai/paperclip/issues/25536), filed 2026-12-16 (MAC-1708) | Upstream bridge allowlist has both GET commentary routes: `sandbox-callback-bridge.test.ts` allows them on the new tag without this commit |
 | 43 | Bug fix. A provider usage limit on the host's own sign-in holds only runs on the same harness. Claude Code and Codex sign in to different accounts, so a Codex limit no longer cancels the agent's Claude runs with `provider_limit_wait`, and the reverse. Each limit or success row takes its harness from the adapter dispatch recorded when the run was claimed and, on the runner, the provider it ran (the same names as `aiRoutingHarness`). A row with no recorded harness applies to every harness, as before. Real case: a Codex limit held the Paperclip Maintainer's Claude runs for two hours on 2026-12-17 (MAC-1762, found on MAC-1699). Owner asked for the fix on 2026-12-17 (MAC-1699) | Issue [#25856](https://github.com/paperclipai/paperclip/issues/25856), filed 2026-12-17 (MAC-1762); owner's word 2026-12-17 (MAC-1762) | Upstream keys host-account limit evidence by harness: `provider-limit-harness.test.ts` passes on the new tag without this commit |
+| 44 | Backport, tests only. Backport of the test half of upstream's own fix: the raw peer in the remote HTTP test "gives up on a peer that dribbles response headers forever" waits for the request before it trickles header lines. Before, it wrote response bytes as soon as the client connected. Node 24.24.0 ([nodejs/node@0351773c63](https://github.com/nodejs/node/commit/0351773c63)) resets a client socket that gets response bytes before its request is sent, so on CI (Node 24.24.0 from `.nvmrc`) the test got `ECONNRESET` instead of `remote_http_response_timeout` and failed every fork PR's server shard 4/8. It passed on Node 24.22.3. The transport code is unchanged | [#24369](https://github.com/paperclipai/paperclip/pull/24369), merged 2026-12-09 | The new upstream stable tag contains `6e82fd20ac` (`git merge-base --is-ancestor 6e82fd20ac <tag>`); v2026.1214.0 does not |
+| 45 | Carried feature. Agent runs can update an agent through the bridge (`PATCH /api/agents/:id`). An agent that an instance admin gives "Can configure any agent, host commands included" (`agents:configure_host_commands`, flag `canConfigureAgentHostCommands`) can also change host-command settings (local adapter `extraArgs`, `command`, `args`, `cwd`, `env` and workspaceStrategy commands) on any agent in its company. On that route the grant also stands in for `agents:configure`. The same grant lets the agent save a company skill file through the bridge (`PATCH /api/companies/:id/skills/:id/files`) when the skill policy denies it by default. An explicit deny rule still wins. Same conditions as row 5: off by default, counts only while the user who saved it is an instance admin, a company import never saves it, only a standard key can use it, and a responsible user on the run must be an instance admin too. Other operator-only refusals stay (MAC-1782). Owner's word on 2026-12-18 (MAC-1772) | none yet; report drafted on MAC-1782 | Upstream lets an agent with an explicit grant PATCH another agent's adapterConfig host-command keys (extraArgs) and save a company skill file through the bridge |
+| 46 | Bug fix. An agent key can switch an agent between `claude_local` and `codex_local` when the agent has saved `env` or `cwd`. Both adapters run on the same host, so the guard no longer refuses the values the server carries across. Claude launch args (`extraArgs`) stay out of Codex. On each switch, `extraArgs` and `env` come back exactly from the agent's last configuration revision on the target adapter, so an `env` override added on Codex does not reach Claude; a redacted copy that differs from the current value refuses the switch. An `aiConnection` that does not fit the target adapter is dropped from `runtimeConfig` unless the request sets one. An agent key still cannot set new `extraArgs` or `env`, and a switch from `paperclip_runner` onto a local adapter keeps the full check (MAC-1754, MAC-1753). Owner's word on 2026-12-17 (MAC-1754) | [#25857](https://github.com/paperclipai/paperclip/issues/25857), filed 2026-12-17 (MAC-1754) | `agent-permissions-routes.test.ts` "claude_local and codex_local switches by an agent key (MAC-1754)" passes on the new tag without this commit |
 
-Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39 and 40) each get an upstream PR. The owner's
+Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40 and 45) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
 MAC-490). Their `Upstream:` link changes to that PR when it is open.
 
@@ -714,6 +717,39 @@ not twice.
       "files": [
         "server/src/__tests__/provider-limit-harness.test.ts"
       ]
+    }
+  },
+  {
+    "row": 44,
+    "subjects": [
+      "test(server): start the dribbling peer after the request (backport #24369)"
+    ],
+    "check": {
+      "kind": "ancestor",
+      "commit": "6e82fd20ac"
+    }
+  },
+  {
+    "row": 45,
+    "subjects": [
+      "Let an agent with an explicit grant configure any agent's host settings"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream lets an agent with an explicit grant PATCH another agent's extraArgs and save a company skill file through the bridge"
+    }
+  },
+  {
+    "row": 46,
+    "subjects": [
+      "Let an agent key switch an agent between claude_local and codex_local"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/agent-permissions-routes.test.ts"
+      ],
+      "name": "claude_local and codex_local switches by an agent key (MAC-1754)"
     }
   }
 ]
