@@ -173,7 +173,11 @@ By default an agent gets `403` from `PATCH /api/agents/{agentId}` when it sets h
 - The agent uses a standard key. `skill_test` and `task_bridge` keys get `403`.
 - If the run or key has a responsible user, that user is an instance admin.
 
-The grant does not replace the usual check to change another agent's settings (`agents:configure`). It does not let an agent change `homeMode`, external pairing keys, the budget, the status (pause, resume, terminate), permissions or an external instructions bundle, and it does not let an agent configure a `process` adapter. Create, hire and rollback routes do not use it. Company imports never save `agents:configure_host_commands`.
+On `PATCH /api/agents/{agentId}` the grant also counts in place of `agents:configure`, so the agent can update any agent in its company. Other routes that need `agents:configure` still need it.
+
+The grant also lets the agent save a company skill file with `PATCH /api/companies/{companyId}/skills/{skillId}/files` when the company skill policy denies the edit by default. It counts like `skills:create` there. An explicit deny rule in the skill policy still wins. Other skill routes do not use it.
+
+The grant does not let an agent change `homeMode`, external pairing keys, the budget, the status (pause, resume, terminate), permissions or an external instructions bundle, and it does not let an agent configure a `process` adapter. Create, hire and rollback routes do not use it. Company imports never save `agents:configure_host_commands`.
 
 ## Pause Agent
 

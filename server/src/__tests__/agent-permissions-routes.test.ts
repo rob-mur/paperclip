@@ -2641,6 +2641,60 @@ describe("agent permission routes", () => {
       expect(read.body.adapterConfig.extraArgs).toEqual(["--max-turns", "40"]);
     }, 15_000);
 
+    // Stands in for an agent with no agents:configure: the authorization
+    // service allows agent_config:update only on the PATCH route's grant flag.
+    const decideWithoutConfigureGrant = async (input: { action?: string; scope?: Record<string, unknown> }) => {
+      const allowed = input.action !== "agent_config:update" || input.scope?.agentPatchHostCommandGrant === true;
+      return { allowed, reason: allowed ? "allow_host_command_grant" : "deny_no_grant", explanation: allowed ? "Allowed by test" : "Missing permission: agents:configure or agents:suggest-changes." };
+    };
+
+    it("lets an agent with only the host-command grant, and no agents:configure, set a peer's extraArgs", async () => {
+      mockAccessService.decide.mockImplementation(decideWithoutConfigureGrant);
+      mockAccessService.listPrincipalGrants.mockResolvedValue([hostCommandGrant("admin-1")]);
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ adapterConfig: { extraArgs: ["--max-turns", "40"] } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(mockAccessService.decide).toHaveBeenCalledWith(expect.objectContaining({
+        action: "agent_config:update", scope: { agentPatchHostCommandGrant: true },
+      }));
+      const read = await requestApp(app, (baseUrl) => request(baseUrl).get(`/api/agents/${agentId}`));
+      expect(read.status).toBe(200);
+      expect(read.body.adapterConfig.extraArgs).toEqual(["--max-turns", "40"]);
+    }, 15_000);
+
+    it("refuses a peer update from an agent with neither grant", async () => {
+      mockAccessService.decide.mockImplementation(async (input: { action?: string }) => ({
+        allowed: input.action !== "agent_config:update",
+        reason: input.action !== "agent_config:update" ? "allow_explicit_grant" : "deny_no_grant",
+        explanation: "Missing permission: agents:configure or agents:suggest-changes.",
+      }));
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ adapterConfig: { extraArgs: ["--max-turns", "40"] } }));
+
+      expect(res.status).toBe(403);
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it("refuses a peer update from an agent with only a grant that a non-admin saved", async () => {
+      mockAccessService.decide.mockImplementation(decideWithoutConfigureGrant);
+      mockAccessService.listPrincipalGrants.mockResolvedValue([hostCommandGrant("member-1")]);
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ adapterConfig: { extraArgs: ["--max-turns", "40"] } }));
+
+      expect(res.status).toBe(403);
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
     it("lets the grant holder set a peer's workspace strategy commands", async () => {
       mockAccessService.listPrincipalGrants.mockResolvedValue([hostCommandGrant("admin-1")]);
       const app = createApp(granteeActor());

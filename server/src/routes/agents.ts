@@ -24,6 +24,11 @@ import { createAgentLifecycle } from "../services/agent-lifecycle.js";
 import { isAgentSetupDraft } from "../modules/agent-lifecycle/index.js";
 
 import { agentIdentityService } from "../services/agent-identity.js";
+import {
+  AGENT_HOST_COMMAND_GRANT_KEY,
+  AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG,
+  agentHostCommandGrantApplies,
+} from "../services/agent-host-command-grant.js";
 import { aiConnectionRouterService, poolMemberRuntimeConfig } from "../services/ai-connection-router.js";
 import { connectionIntentService } from "../services/connection-intents.js";
 import { isCloudManagedInstance } from "../services/cloud-instance.js";
@@ -529,8 +534,6 @@ async function withHireRunLock<T>(key: string, fn: () => Promise<T>): Promise<T>
     if (hireRunLocks.get(key) === chained) hireRunLocks.delete(key);
   }
 }
-
-const AGENT_HOST_COMMAND_GRANT_KEY = "agents:configure_host_commands" as const;
 
 export function agentRoutes(
   db: Db,
@@ -1882,7 +1885,9 @@ export function agentRoutes(
     throw forbidden(`Board access required: only a board user can terminate an agent. Ask a person with board access to open ${profile} and choose Terminate from its actions menu.`);
   }
 
-  async function assertCanUpdateAgent(req: Request, targetAgent: { id: string; companyId: string }) {
+  // agentPatch is true only for PATCH /agents/:id. It lets the authorization
+  // service accept the agents:configure_host_commands grant for this route.
+  async function assertCanUpdateAgent(req: Request, targetAgent: { id: string; companyId: string }, agentPatch = false) {
     if (!hasCompanyAccess(req, targetAgent.companyId)) {
       throw notFound("Agent not found");
     }
@@ -1891,6 +1896,7 @@ export function agentRoutes(
       actor: req.actor,
       action: "agent_config:update",
       resource: { type: "agent", companyId: targetAgent.companyId, agentId: targetAgent.id },
+      ...(agentPatch && req.actor.type === "agent" ? { scope: { [AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG]: true } } : {}),
     });
     if (decision.allowed) return;
     throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
@@ -1898,13 +1904,13 @@ export function agentRoutes(
 
   async function assertCanConfigureAgentSetup(req: Request, targetAgent: {
     id: string; companyId: string; createdByUserId?: string | null; lifecycleState?: string; pauseReason?: string | null;
-  }, allowCompleted = false) {
+  }, allowCompleted = false, agentPatch = false) {
     if (req.actor.type === "board" && req.actor.userId && targetAgent.createdByUserId === req.actor.userId
       && (allowCompleted || isAgentSetupDraft(targetAgent))) {
       await assertCanCreateAgentsForCompany(req, targetAgent.companyId);
       return;
     }
-    await assertCanUpdateAgent(req, targetAgent);
+    await assertCanUpdateAgent(req, targetAgent, agentPatch);
   }
 
   router.post("/agents/:id/qualify-runner", validate(qualifyAgentRunnerSchema), async (req, res) => {
@@ -2771,15 +2777,14 @@ export function agentRoutes(
    */
   async function agentMayConfigureHostCommands(req: Request, companyId: string): Promise<boolean> {
     if (req.actor.type !== "agent") return false;
-    const { agentId, keyScope } = req.actor;
+    const { agentId } = req.actor;
     if (!agentId || req.actor.companyId !== companyId) return false;
-    if (keyScope && keyScope.kind !== "standard") return false;
     const grants = await access.listPrincipalGrants(companyId, "agent", agentId);
-    const grant = grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY);
-    if (!grant || !(await access.isInstanceAdmin(grant.grantedByUserId))) return false;
-    const responsibleUserId = req.actor.onBehalfOfUserId?.trim();
-    if (responsibleUserId && !(await access.isInstanceAdmin(responsibleUserId))) return false;
-    return true;
+    return agentHostCommandGrantApplies({
+      actor: req.actor,
+      grant: grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY),
+      isInstanceAdmin: (userId) => access.isInstanceAdmin(userId),
+    });
   }
 
   function assertNoAgentProcessAdapterMutation(req: Request, adapterType: string, mutatesConfiguration: boolean) {
@@ -5779,7 +5784,7 @@ export function agentRoutes(
     }
 
     const runtimeSettings = req.body.runtimeSettings;
-    if (runtimeSettings) await assertCanConfigureAgentSetup(req, existing);
+    if (runtimeSettings) await assertCanConfigureAgentSetup(req, existing, false, true);
     const patchData = runtimeSettings
       ? prepareRuntimeSettingsPatch(existing, req.body)
       : { ...(req.body as Record<string, unknown>) };
@@ -5791,7 +5796,7 @@ export function agentRoutes(
       throw conflict("Agent configuration changed while you were editing. Reload the saved configuration and apply your changes again.");
     }
     if (expectedConfigurationRevision) {
-      await assertCanConfigureAgentSetup(req, existing);
+      await assertCanConfigureAgentSetup(req, existing, false, true);
       const displayed = redactAgentConfiguration(existing)!;
       for (const key of ["adapterConfig", "runtimeConfig", "metadata"] as const) {
         if (hasOwn(patchData, key)) {
@@ -5848,7 +5853,7 @@ export function agentRoutes(
       && [undefined, "acpx"].includes(requestedRunnerConfig.provider as string | undefined)
       && [undefined, "grok"].includes(requestedRunnerConfig.acpxAgent as string | undefined);
     if (runner !== undefined || convertingPi || convertingGrok) {
-      await assertCanConfigureAgentSetup(req, existing);
+      await assertCanConfigureAgentSetup(req, existing, false, true);
       const config = hasOwn(patchData, "adapterConfig") ? { ...(replaceAdapterConfig ? {} : existing.adapterConfig), ...asRecord(patchData.adapterConfig) } : existing.adapterConfig;
       Object.assign(patchData, await resolveNewAgentRunnerForCompany(db, existing.companyId, {
         adapterType: convertingPi || convertingGrok ? existing.adapterType : typeof patchData.adapterType === "string" ? patchData.adapterType : existing.adapterType,
@@ -6020,7 +6025,7 @@ export function agentRoutes(
     }
     const nextAiBinding = aiRuntimeConnectionBindingSchema.safeParse(requestedRuntimeConfig ? requestedRuntimeConfig.aiConnection : existing.runtimeConfig.aiConnection).data;
     if (nextAiBinding) {
-      await assertCanConfigureAgentSetup(req, existing);
+      await assertCanConfigureAgentSetup(req, existing, false, true);
       const changed = !isDeepStrictEqual(nextAiBinding, existing.runtimeConfig.aiConnection);
       if (changed && req.actor.type === "agent") {
         await connectionManagementService(db).authorize(req.actor, "connections:profiles", {
@@ -6076,7 +6081,7 @@ export function agentRoutes(
     if (profileOnlyChange) {
       await assertCanApplyAgentProfileChange(req, existing);
     } else {
-      await assertCanConfigureAgentSetup(req, existing);
+      await assertCanConfigureAgentSetup(req, existing, false, true);
     }
 
     const actor = getActorInfo(req);

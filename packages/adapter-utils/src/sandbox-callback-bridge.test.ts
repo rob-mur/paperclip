@@ -1613,6 +1613,8 @@ describe("sandbox callback bridge", () => {
       { method: "POST", path: "/api/companies/co-1/email/send" },
       // Create a company skill (MAC-89).
       { method: "POST", path: "/api/companies/co-1/skills" },
+      // Save a company skill file (MAC-1782).
+      { method: "PATCH", path: "/api/companies/co-1/skills/skill-1/files" },
       // Hire skill (paperclip-create-agent): discovery + submit + issue linking
       { method: "GET", path: "/llms/agent-configuration.txt" },
       { method: "GET", path: "/llms/agent-configuration/claude_local.txt" },
@@ -1699,6 +1701,10 @@ describe("sandbox callback bridge", () => {
       { method: "POST", path: "/api/companies/co-1/skills/skill-1" },
       { method: "PATCH", path: "/api/companies/co-1/skills/skill-1" },
       { method: "DELETE", path: "/api/companies/co-1/skills/skill-1" },
+      // Only the file save is allowed on the skill files route.
+      { method: "PUT", path: "/api/companies/co-1/skills/skill-1/files" },
+      { method: "DELETE", path: "/api/companies/co-1/skills/skill-1/files" },
+      { method: "PATCH", path: "/api/companies/co-1/skills/skill-1/files/extra" },
       // Workspace create is allowed; project edits and workspace sub-resources are not.
       { method: "PATCH", path: "/api/projects/proj-1" },
       { method: "PATCH", path: "/api/projects/proj-1/workspaces/ws-1" },
