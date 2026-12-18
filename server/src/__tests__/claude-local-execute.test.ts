@@ -189,9 +189,15 @@ afterEach(() => {
   resetClaudeCliCapabilitiesCacheForTests();
 });
 
+// The skill listing probe (patch MAC-1789) starts the CLI once before a fresh
+// session, with the API pointed at a closed port. Real Claude exits there
+// without a model call, so the fakes that log every call skip it too.
+const SKIP_SKILL_LISTING_PROBE = `if (process.env.ANTHROPIC_BASE_URL === "http://127.0.0.1:9") process.exit(0);`;
+
 async function writePoisonedMessageIdClaudeCommand(commandPath: string): Promise<void> {
   const script = `#!/usr/bin/env node
 if (process.argv.includes("--version")) { console.log("2.1.286 (Claude Code)"); process.exit(0); }
+${SKIP_SKILL_LISTING_PROBE}
 const fs = require("node:fs");
 
 const capturePath = process.env.PAPERCLIP_TEST_CAPTURE_PATH;
@@ -229,6 +235,7 @@ console.log(JSON.stringify({ type: "result", session_id: "bbbbbbbb-bbbb-4bbb-8bb
 async function writeAlwaysPoisonedMessageIdClaudeCommand(commandPath: string): Promise<void> {
   const script = `#!/usr/bin/env node
 if (process.argv.includes("--version")) { console.log("2.1.286 (Claude Code)"); process.exit(0); }
+${SKIP_SKILL_LISTING_PROBE}
 const fs = require("node:fs");
 
 const capturePath = process.env.PAPERCLIP_TEST_CAPTURE_PATH;
@@ -260,6 +267,7 @@ process.exit(1);
 async function writeRetryThenSucceedClaudeCommand(commandPath: string): Promise<void> {
   const script = `#!/usr/bin/env node
 if (process.argv.includes("--version")) { console.log("2.1.286 (Claude Code)"); process.exit(0); }
+${SKIP_SKILL_LISTING_PROBE}
 const fs = require("node:fs");
 
 const capturePath = process.env.PAPERCLIP_TEST_CAPTURE_PATH;
