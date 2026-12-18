@@ -38,6 +38,9 @@ export const LANES = [
 // files another tree ran in this lane. Files missing from this checkout (test
 // files the patches add) are dropped. Upstream checks the manifest against
 // HEAD and fails the lane if a file belongs to another lane.
+// `order` is the files in the order the other tree started them (its
+// `fileOrder`), with files it has no start time for last; null when the other
+// tree's result has no `fileOrder`.
 export function selectionManifest(lane, source, { head, exists }) {
   if (!lane.selection) throw new Error(`lane ${lane.id} has no test selection`);
   const ran = Object.keys(source.checks)
@@ -46,9 +49,11 @@ export function selectionManifest(lane, source, { head, exists }) {
     .sort();
   const files = ran.filter(exists);
   if (files.length === 0) throw new Error(`no ${lane.id} files of ${source.tree} exist here`);
+  const started = source.fileOrder ? source.fileOrder.filter((file) => files.includes(file)) : null;
   return {
     manifest: { version: 1, head, lanes: { [lane.selection.group]: { shards: [{ [lane.selection.project]: files }] } } },
     dropped: ran.filter((file) => !files.includes(file)),
+    order: started && [...started, ...files.filter((file) => !started.includes(file))],
   };
 }
 

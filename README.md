@@ -99,6 +99,19 @@ runs in stages. A green stack needs only 18 lane jobs (base comes from the cache
    files that only the stack has are left out. If the test fails in a base
    rerun too, its neighbours cause the failure: the summary lists it with 🔀
    and it does not count. It counts only if it passes in each base rerun.
+
+   The base rerun also starts the files in the order the stack lane started
+   them. Each task lane records that order in `fileOrder`, from upstream's
+   CI-profile records. Upstream's selected-files runner
+   (`scripts/ci/run-selected-vitest.mjs`) would otherwise run them in glob
+   order, while the stack lane's vitest sorts them by size. Some tests get
+   much slower late in a lane: `issues-checkout-run-and-queued-comment-query-plan.test.ts`
+   took 3 to 7 s early and timed out at 90 s late, so base passed it and the
+   stack did not (MAC-1783). `file-order-preload.mjs` sets the order. It is
+   loaded with `NODE_OPTIONS=--import` and replaces vitest's
+   `BaseSequencer.sort` only in the `run-selected-vitest.mjs` process, and
+   only when `PAPERCLIP_GATE_FILE_ORDER` names the order file. No upstream
+   file changes.
 4. **Bisect.** The `Bisect plan` job picks each lane that still has a
    regression. The `Bisect` job runs that lane once on every earlier prefix.
 5. **Attribution.** A regression belongs to the first prefix where it
@@ -142,8 +155,9 @@ the verdict is `incomplete`. The gate does not pass.
   and the `partition` list (failing on base too with the stack's shard files)
   with each base rerun's result in `baseAttempts`.
 - A base rerun with the stack's files uploads `confirm-base-<lane>-<n>`. Its
-  `result.json` has `filesFrom` (the stack tree, and the files it left out),
-  and the artifact has the `selection.json` manifest it ran.
+  `result.json` has `filesFrom` (the stack tree, the files it left out, and
+  `ordered`: whether it ran them in the stack's order), and the artifact has
+  the `selection.json` manifest and the `file-order.json` it ran.
 
 ## Quality gates
 

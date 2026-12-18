@@ -6,8 +6,9 @@ import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compareLane, compareStack, renderSummary } from "./compare-lib.mjs";
+import { orderSpecs } from "./file-order-preload.mjs";
 import { selectionManifest } from "./lanes.mjs";
-import { parseChangedLines, parsePolicyFindings, parseProfile, parseStalledFiles, parseTscErrors } from "./parse.mjs";
+import { parseChangedLines, parseFileOrder, parsePolicyFindings, parseProfile, parseStalledFiles, parseTscErrors } from "./parse.mjs";
 
 const lane = (tree, checks, findings = []) => ({ schema: "patch-gate.lane@1", lane: "server-1of8", tree, checks, findings });
 const untouched = { changedFiles: [], changedLines: {} };
@@ -542,6 +543,50 @@ test("the base rerun selects the stack lane's files that exist on base, as one s
     lanes: { "general-server-without-chat": { shards: [{ "@paperclipai/server": ["server/src/a.test.ts"] }] } },
   });
   assert.deepEqual(dropped, ["server/src/new.test.ts"]);
+});
+
+test("the base rerun runs the stack lane's files in the order the stack started them", () => {
+  const source = {
+    tree: "p2",
+    checks: { ...files("server/src/a.test.ts", "server/src/b.test.ts", "server/src/new.test.ts", "server/src/c.test.ts") },
+    fileOrder: ["server/src/c.test.ts", "server/src/new.test.ts", "server/src/a.test.ts"],
+  };
+  const { order } = selectionManifest(
+    { selection: { group: "general-server-without-chat", project: "@paperclipai/server" } },
+    source,
+    { head: "a".repeat(40), exists: (file) => file !== "server/src/new.test.ts" },
+  );
+  // b ran on the stack but has no start time: it goes last.
+  assert.deepEqual(order, ["server/src/c.test.ts", "server/src/a.test.ts", "server/src/b.test.ts"]);
+});
+
+test("a stack lane result without a file order gives the base rerun no order", () => {
+  const source = { tree: "p2", checks: files("server/src/a.test.ts") };
+  const { order } = selectionManifest(
+    { selection: { group: "g", project: "@paperclipai/server" } },
+    source,
+    { head: "a".repeat(40), exists: () => true },
+  );
+  assert.equal(order, null);
+});
+
+test("the file order is the vitest files by their first start time", () => {
+  const text = [
+    { framework: "vitest", kind: "file", file: "b.test.ts", start: 30, status: "passed" },
+    { framework: "vitest", kind: "test", file: "a.test.ts", name: "x", start: 25, status: "passed" },
+    { framework: "vitest", kind: "file", file: "a.test.ts", start: 20, status: "failed" },
+    { framework: "vitest", kind: "file", file: "c.test.ts", start: 10, status: "skipped" },
+    { framework: "node", kind: "file", file: "d.test.mjs", start: 1, status: "passed" },
+    { framework: "vitest", kind: "file", file: "e.test.ts", status: "passed" },
+  ].map((record) => JSON.stringify(record)).join("\n");
+  assert.deepEqual(parseFileOrder([text]), ["c.test.ts", "a.test.ts", "b.test.ts"]);
+});
+
+test("the preload orders vitest specifications by the stack's order and keeps the rest in place, last", () => {
+  const spec = (file) => ({ moduleId: `/repo/${file}` });
+  const specs = ["a.test.ts", "x.test.ts", "b.test.ts", "c.test.ts", "y.test.ts"].map(spec);
+  const ordered = orderSpecs(specs, ["c.test.ts", "a.test.ts", "b.test.ts"], "/repo");
+  assert.deepEqual(ordered.map((s) => s.moduleId), ["/repo/c.test.ts", "/repo/a.test.ts", "/repo/b.test.ts", "/repo/x.test.ts", "/repo/y.test.ts"]);
 });
 
 // plan.mjs on a scratch repo: tag v1.0.0, upstream master two commits past
