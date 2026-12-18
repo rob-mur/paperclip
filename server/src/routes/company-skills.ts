@@ -8,6 +8,7 @@ import { skillSourceService, type SkillSourceContext } from "../services/skill-s
 import { skillSourceGitHubReader } from "../services/skill-source-github-access.js";
 import { diffGitHubSkillUpdate } from "../services/skill-update-diff.js";
 import { toolAccessService } from "../services/tool-access.js";
+import { AGENT_HOST_COMMAND_GRANT_KEY, agentHostCommandGrantApplies } from "../services/agent-host-command-grant.js";
 import { skillSourceCreateSchema, skillSourceDiscoverySchema, skillSourcePreviewSchema, skillSourceSelectionSchema, skillSourceSettingsSchema, skillSourceBranchesQuerySchema, projectSkillSourceAdoptSchema, skillSourceDisconnectSchema } from "@paperclipai/shared";
 import type { ActivityPublication } from "../services/activity-log.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
@@ -235,6 +236,7 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
     action: SkillPolicyAction,
     resource: SkillPolicyResourceInput = {},
     database: Db = db,
+    options: { hostCommandGrant?: boolean } = {},
   ) {
     if (req.actor.type === "none") {
       throw unauthorized("Authentication required");
@@ -270,8 +272,26 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
       resource: resolvedResource,
     });
     if (!policyDecision.allowed) {
+      // Fork patch (MAC-1782): on the skill file save route only, a working
+      // agents:configure_host_commands grant counts like skills:create does
+      // under a default-deny policy. An explicit deny rule still wins.
+      if (options.hostCommandGrant && policyDecision.reason === "policy_default"
+        && await agentHoldsHostCommandGrant(req, companyId, database)) {
+        return;
+      }
       throw forbidden("Skill action denied by company policy", toSkillPolicyDenialResponse(policyDecision));
     }
+  }
+
+  async function agentHoldsHostCommandGrant(req: Request, companyId: string, database: Db) {
+    if (req.actor.type !== "agent" || !req.actor.agentId || req.actor.companyId !== companyId) return false;
+    const access = accessService(database);
+    const grants = await access.listPrincipalGrants(companyId, "agent", req.actor.agentId);
+    return agentHostCommandGrantApplies({
+      actor: req.actor,
+      grant: grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY),
+      isInstanceAdmin: (userId) => access.isInstanceAdmin(userId),
+    });
   }
 
   function publishCommittedActivity(publication: ActivityPublication) {
@@ -1400,7 +1420,8 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
     async (req, res) => {
       const companyId = req.params.companyId as string;
       const skillId = req.params.skillId as string;
-      await assertCanMutateCompanySkills(req, companyId, "skills.edit", () => skillPolicyResource({ companyId, skillId }));
+      await assertCanMutateCompanySkills(req, companyId, "skills.edit", () => skillPolicyResource({ companyId, skillId }), db,
+        { hostCommandGrant: true });
       const { idempotencyKey, expectedVersionId, ...input } = req.body;
       const installed = await svc.getById(companyId, skillId);
       if (installed?.sourceType === "managed") {
@@ -1436,7 +1457,8 @@ export function companySkillRoutes(db: Db, options: { pluginWorkerManager?: Plug
                 if (receipt) throw replayed;
               },
               validate: async tx => {
-                await assertCanMutateCompanySkills(req, companyId, "skills.edit", () => skillPolicyResource({ companyId, skillId }, tx as unknown as Db), tx as unknown as Db);
+                await assertCanMutateCompanySkills(req, companyId, "skills.edit", () => skillPolicyResource({ companyId, skillId }, tx as unknown as Db), tx as unknown as Db,
+                  { hostCommandGrant: true });
                 if (runContext) await projectToolContext(tx as unknown as Db, req.actor, true, "Skill");
               },
               afterPublish: async (tx, _skill, version) => {
