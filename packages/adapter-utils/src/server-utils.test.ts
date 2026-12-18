@@ -25,6 +25,7 @@ import {
   materializePaperclipSkillCopy,
   normalizePaperclipRunnerAdapterConfig,
   PAPERCLIP_OPERATIONAL_SKILL_KEY,
+  PAPERCLIP_ASK_SKILL_KEY,
   PAPERCLIP_FEEDBACK_SKILL_KEYS,
   refreshPaperclipWorkspaceEnvForExecution,
   renderPaperclipWakePrompt,
@@ -201,10 +202,10 @@ describe("legacy adapter skill selection", () => {
   });
 
   it("makes feedback available to existing legacy agents without opting native agents into API skills", () => {
-    const inventory = [operationalEntry, ...PAPERCLIP_FEEDBACK_SKILL_KEYS.map((key) => ({ key }))];
+    const inventory = [operationalEntry, ...[PAPERCLIP_ASK_SKILL_KEY, ...PAPERCLIP_FEEDBACK_SKILL_KEYS].map((key) => ({ key }))];
     for (const config of [{}, { paperclipSkillSync: { desiredSkills: [] } }]) {
       expect(resolveLegacyPaperclipDesiredSkillNames(config, inventory)).toEqual([
-        PAPERCLIP_OPERATIONAL_SKILL_KEY, ...PAPERCLIP_FEEDBACK_SKILL_KEYS,
+        PAPERCLIP_OPERATIONAL_SKILL_KEY, PAPERCLIP_ASK_SKILL_KEY, ...PAPERCLIP_FEEDBACK_SKILL_KEYS,
       ]);
       expect(resolvePaperclipDesiredSkillNames(config, inventory)).toEqual([]);
     }

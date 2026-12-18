@@ -65,7 +65,7 @@ describe("heartbeat task markdown rendering", () => {
     expect(markdown).toContain("an unanswered question is not consent");
     // Native runs do not load the paperclip skill, so they get the full rule.
     expect(markdown).toContain("A human-dismissed request is deferred to history");
-    expect(markdown).not.toContain("the paperclip skill's \"Historical questions\" rule");
+    expect(markdown).not.toContain("the paperclip-ask skill's \"Historical questions\" rule");
     expect(markdown).toContain("Do not invent material user intent or success criteria");
   });
 
@@ -73,7 +73,7 @@ describe("heartbeat task markdown rendering", () => {
     const markdown = buildPaperclipTaskMarkdown({ issue });
 
     expect(markdown).toContain("Dismissal never grants approval, permission or credentials");
-    expect(markdown).toContain("the paperclip skill's \"Historical questions\" rule");
+    expect(markdown).toContain("the paperclip-ask skill's \"Historical questions\" rule");
     expect(markdown).not.toContain("A human-dismissed request is deferred to history");
   });
 

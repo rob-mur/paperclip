@@ -1,9 +1,6 @@
 ---
 name: para-memory-files
-description: >
-  Use a file-based PARA memory system to store, retrieve, and organize durable
-  knowledge across sessions. Trigger on saving facts, daily notes, entity
-  records, weekly synthesis, recall, tacit user patterns, or plan memory.
+description: "Use to save or recall durable memory: facts, daily notes, entities, weekly synthesis, plan memory."
 ---
 
 # PARA Memory Files
