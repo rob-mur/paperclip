@@ -225,6 +225,10 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "PUT", path: /^\/api\/issues\/[^/]+\/documents\/[^/]+$/ },
   { method: "POST", path: /^\/api\/issues\/[^/]+\/checkout$/ },
   { method: "POST", path: /^\/api\/issues\/[^/]+\/release$/ },
+  // Press Retry on a stopped task. The server lets an agent through only with
+  // an unscoped tasks:retry grant a board user saved, and the Retry runs as
+  // that user (MAC-1782).
+  { method: "POST", path: /^\/api\/issues\/[^/]+\/retry$/ },
   { method: "PATCH", path: /^\/api\/issues\/[^/]+$/ },
   { method: "GET", path: /^\/api\/issues\/[^/]+\/approvals$/ },
 

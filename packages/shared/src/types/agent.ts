@@ -81,6 +81,7 @@ export interface AgentAccessState {
   taskAssignSource: "simple_default" | "explicit_grant" | "agent_creator" | "ceo_role" | "none";
   canInstallPlugins?: boolean;
   canConfigureAgentHostCommands?: boolean;
+  canRetryTasks?: boolean;
   membership: CompanyMembership | null;
   grants: PrincipalPermissionGrant[];
 }
