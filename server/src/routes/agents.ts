@@ -1346,6 +1346,14 @@ export function agentRoutes(
     const canConfigureAgentHostCommands = hostCommandGrant
       ? await access.isInstanceAdmin(hostCommandGrant.grantedByUserId)
       : false;
+    // The Retry grant counts only while it has no scope and the user who saved
+    // it is still an active member of the company (agentTaskRetryActor).
+    const retryGrant = grants.find((grant) => grant.permissionKey === "tasks:retry"
+      && (!grant.scope || Object.keys(grant.scope).length === 0));
+    const retryGrantor = retryGrant?.grantedByUserId
+      ? await access.getMembership(agent.companyId, "user", retryGrant.grantedByUserId)
+      : null;
+    const canRetryTasks = retryGrantor?.status === "active";
 
     if (agent.role === "ceo") {
       return {
@@ -1353,6 +1361,7 @@ export function agentRoutes(
         taskAssignSource: "ceo_role" as const,
         canInstallPlugins,
         canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1364,6 +1373,7 @@ export function agentRoutes(
         taskAssignSource: "agent_creator" as const,
         canInstallPlugins,
         canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1375,6 +1385,7 @@ export function agentRoutes(
         taskAssignSource: "explicit_grant" as const,
         canInstallPlugins,
         canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1386,6 +1397,7 @@ export function agentRoutes(
         taskAssignSource: "simple_default" as const,
         canInstallPlugins,
         canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1396,6 +1408,7 @@ export function agentRoutes(
       taskAssignSource: "none" as const,
       canInstallPlugins,
       canConfigureAgentHostCommands,
+      canRetryTasks,
       membership,
       grants,
     };
@@ -5293,6 +5306,9 @@ export function agentRoutes(
     // The host-command grant lets an agent set commands that run on the host
     // for any agent, so it is instance-admin-only too.
     if (typeof req.body.canConfigureAgentHostCommands === "boolean") assertInstanceAdmin(req);
+    // The Retry grant lets an agent press Retry as the user who saves it, so
+    // only a board user may save it, and the same instance-admin gate applies.
+    if (typeof req.body.canRetryTasks === "boolean") assertInstanceAdmin(req);
 
     if (req.actor.type === "agent") {
       const actorAgent = req.actor.agentId ? await svc.getById(req.actor.agentId) : null;
@@ -5326,9 +5342,10 @@ export function agentRoutes(
         } }
       : req.body;
     // canInstallPlugins is a grant, not a saved permissions field.
-    const { canInstallPlugins, canConfigureAgentHostCommands, ...storedPermissionsPatch } = permissionsPatch as typeof permissionsPatch & {
+    const { canInstallPlugins, canConfigureAgentHostCommands, canRetryTasks, ...storedPermissionsPatch } = permissionsPatch as typeof permissionsPatch & {
       canInstallPlugins?: boolean;
       canConfigureAgentHostCommands?: boolean;
+      canRetryTasks?: boolean;
     };
     const agent = await svc.updatePermissions(id, storedPermissionsPatch, { actorAgentId: req.actor.type === "agent" ? req.actor.agentId : null });
     if (!agent) {
@@ -5375,6 +5392,19 @@ export function agentRoutes(
       );
     }
 
+    // Saved unscoped, with the saving board user as grantor: the agent's
+    // Retry runs as that user (agentTaskRetryActor).
+    if (typeof canRetryTasks === "boolean") {
+      await access.setPrincipalPermission(
+        agent.companyId,
+        "agent",
+        agent.id,
+        "tasks:retry",
+        canRetryTasks,
+        req.actor.type === "board" ? (req.actor.userId ?? null) : null,
+      );
+    }
+
     const actor = getActorInfo(req);
     await logActivity(db, {
       companyId: agent.companyId,
@@ -5392,6 +5422,7 @@ export function agentRoutes(
         canAssignTasks: effectiveCanAssignTasks,
         ...(typeof canInstallPlugins === "boolean" ? { canInstallPlugins } : {}),
         ...(typeof canConfigureAgentHostCommands === "boolean" ? { canConfigureAgentHostCommands } : {}),
+        ...(typeof canRetryTasks === "boolean" ? { canRetryTasks } : {}),
         trustPreset: agent.permissions?.trustPreset ?? "standard",
       },
     });

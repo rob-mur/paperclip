@@ -1811,7 +1811,8 @@ task to read its screenshot. Use the skill files route with a `path` query
 parameter to read a referenced script or instruction file.
 
 The bridges also admit `PATCH /api/companies/{companyId}/skills/{skillId}/files`
-to save a skill file, and `PATCH /api/agents/{agentId}` to update an agent.
+to save a skill file, `PATCH /api/agents/{agentId}` to update an agent, and
+`POST /api/issues/{id}/retry` to press Retry with a `tasks:retry` grant.
 
 Bridge admission does not grant resource access. The controller rechecks company,
 task and skill visibility, and monitor-management permission. Under a deny

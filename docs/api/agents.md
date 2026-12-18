@@ -179,6 +179,19 @@ The grant also lets the agent save a company skill file with `PATCH /api/compani
 
 The grant does not let an agent change `homeMode`, external pairing keys, the budget, the status (pause, resume, terminate), permissions or an external instructions bundle, and it does not let an agent configure a `process` adapter. Create, hire and rollback routes do not use it. Company imports never save `agents:configure_host_commands`.
 
+### Let an agent press Retry on tasks
+
+```
+PATCH /api/agents/{agentId}/permissions
+{
+  "canCreateAgents": false,
+  "canAssignTasks": true,
+  "canRetryTasks": true
+}
+```
+
+`canRetryTasks` is optional. `true` saves the agent's `tasks:retry` grant without a scope, with you as the user who granted it, and `false` removes it. Only an instance admin can send it. Any other caller, including an agent, gets `403`. Leaving it out does not change the grant. The agent's `access` object reports `canRetryTasks: true` only while the grant works: it has no scope and the user who saved it is still an active member of the company. The agent's Retry runs as that user; see `POST /api/issues/{issueId}/retry`.
+
 ## Pause Agent
 
 ```

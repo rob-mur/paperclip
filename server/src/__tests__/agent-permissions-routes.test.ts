@@ -3016,6 +3016,75 @@ describe("agent permission routes", () => {
     }, 15_000);
   });
 
+  describe("task Retry grant (MAC-1782)", () => {
+    const adminApp = () => createApp({ type: "board", userId: "admin-1", source: "session", isInstanceAdmin: true, companyIds: [companyId] });
+    const retryCalls = () => mockAccessService.setPrincipalPermission.mock.calls.filter((call) => call[3] === "tasks:retry");
+
+    it("lets an instance admin save and remove an unscoped tasks:retry grant as the grantor", async () => {
+      const app = adminApp();
+      for (const enabled of [true, false]) {
+        mockAccessService.setPrincipalPermission.mockClear();
+        mockAgentService.updatePermissions.mockClear();
+        const res = await requestApp(app, (baseUrl) => request(baseUrl)
+          .patch(`/api/agents/${agentId}/permissions`)
+          .send({ canCreateAgents: false, canAssignTasks: true, canRetryTasks: enabled }));
+
+        expect(res.status, JSON.stringify(res.body)).toBe(200);
+        expect(retryCalls()).toEqual([[companyId, "agent", agentId, "tasks:retry", enabled, "admin-1"]]);
+        expect(mockAgentService.updatePermissions).toHaveBeenCalledWith(agentId, {
+          canCreateAgents: false,
+          canAssignTasks: true,
+        }, { actorAgentId: null });
+      }
+    });
+
+    it("leaves the grant alone when another switch is saved without canRetryTasks", async () => {
+      const res = await requestApp(adminApp(), (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}/permissions`)
+        .send({ canCreateAgents: false, canAssignTasks: false }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(retryCalls()).toEqual([]);
+    });
+
+    it("does not let a board user who is not an instance admin, or any agent, change the grant", async () => {
+      const boardApp = createApp({ type: "board", userId: "member-1", source: "session", isInstanceAdmin: false, companyIds: [companyId] });
+      const boardRes = await requestApp(boardApp, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}/permissions`)
+        .send({ canCreateAgents: false, canAssignTasks: true, canRetryTasks: true }));
+      expect(boardRes.status).toBe(403);
+
+      const agentApp = createApp({ type: "agent", agentId, companyId, source: "agent_jwt", runId: "run-1" });
+      const agentRes = await requestApp(agentApp, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}/permissions`)
+        .send({ canCreateAgents: false, canAssignTasks: true, canRetryTasks: true }));
+      expect(agentRes.status).toBe(403);
+      expect(mockAccessService.setPrincipalPermission).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["an active member saved it with no scope", "admin-1", null, "active", true],
+      ["it has a scope", "admin-1", { projectIds: ["p-1"] }, "active", false],
+      ["the member who saved it is no longer active", "admin-1", null, "suspended", false],
+      ["no board user saved it", null, null, "active", false],
+    ])("reports canRetryTasks as %s", async (_label, grantedByUserId, scope, memberStatus, expected) => {
+      mockAccessService.listPrincipalGrants.mockResolvedValue([{
+        id: "grant-retry", companyId, principalType: "agent", principalId: agentId, permissionKey: "tasks:retry",
+        scope, grantedByUserId, createdAt: new Date("2026-12-18T00:00:00.000Z"), updatedAt: new Date("2026-12-18T00:00:00.000Z"),
+      }]);
+      mockAccessService.getMembership.mockImplementation(async (_companyId: string, principalType: string, principalId: string) => ({
+        id: `membership-${principalId}`, companyId, principalType, principalId,
+        status: principalType === "user" ? memberStatus : "active", membershipRole: "member",
+        createdAt: new Date("2026-03-19T00:00:00.000Z"), updatedAt: new Date("2026-03-19T00:00:00.000Z"),
+      }));
+
+      const res = await requestApp(adminApp(), (baseUrl) => request(baseUrl).get(`/api/agents/${agentId}`));
+
+      expect(res.status).toBe(200);
+      expect(res.body.access.canRetryTasks).toBe(expected);
+    }, 15_000);
+  });
+
   describe("agent configuration read gate", () => {
     it.each(["configuration", "config-revisions", "config-revisions/55555555-5555-4555-8555-555555555555"])("allows self %s reads without peer configuration grants", async (suffix) => {
       const plaintext = "self-config-value-must-not-leak";
