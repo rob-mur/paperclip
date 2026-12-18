@@ -17,6 +17,10 @@ on:
         description: Commit of ci/patch-gate whose scripts run the lanes
         type: string
         required: true
+      node_version:
+        description: Exact Node version from the plan; base and patched trees must run on the same one
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -53,7 +57,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: 24
+          node-version: ${{ inputs.node_version }}
           package-manager-cache: false
 
       - name: Setup pnpm

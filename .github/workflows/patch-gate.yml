@@ -71,6 +71,7 @@ jobs:
     outputs:
       matrix: ${{ steps.matrix.outputs.matrix }}
       cache_key: ${{ steps.plan.outputs.cache_key }}
+      node_version: ${{ steps.plan.outputs.node_version }}
       base_sha: ${{ steps.plan.outputs.base_sha }}
       base_cached: ${{ steps.base_cache.outputs.cache-hit == 'true' }}
       quality_matrix: ${{ steps.quality.outputs.quality_matrix }}
@@ -89,6 +90,15 @@ jobs:
           ref: ${{ github.sha }}
           path: gate
           persist-credentials: false
+
+      # The plan runs on this Node, and every lane then uses the same exact
+      # version, so base and patched trees never run on different Nodes
+      # (MAC-1544).
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
 
       - name: Test the gate itself
         run: node --test gate/patch-gate/patch-gate.test.mjs gate/patch-gate/quality.test.mjs
@@ -155,6 +165,7 @@ jobs:
       matrix: ${{ needs.plan.outputs.matrix }}
       base_sha: ${{ needs.plan.outputs.base_sha }}
       gate_sha: ${{ github.sha }}
+      node_version: ${{ needs.plan.outputs.node_version }}
 
   quality:
     name: Quality
@@ -268,6 +279,7 @@ jobs:
       matrix: ${{ needs.triage.outputs.confirm_matrix }}
       base_sha: ${{ needs.plan.outputs.base_sha }}
       gate_sha: ${{ github.sha }}
+      node_version: ${{ needs.plan.outputs.node_version }}
 
   # Judges the reruns and picks the lanes with a real regression. Those lanes
   # run once on each earlier prefix, to find the patch that introduced it.
@@ -328,6 +340,7 @@ jobs:
       matrix: ${{ needs.bisect_plan.outputs.bisect_matrix }}
       base_sha: ${{ needs.plan.outputs.base_sha }}
       gate_sha: ${{ github.sha }}
+      node_version: ${{ needs.plan.outputs.node_version }}
 
   compare:
     name: Compare with base
