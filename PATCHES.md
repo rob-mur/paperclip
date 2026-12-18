@@ -284,6 +284,7 @@ not twice.
   { "row": 44, "subjects": ["test(server): start the dribbling peer after the request (backport #24369)"], "check": { "kind": "ancestor", "commit": "6e82fd20ac" } },
   { "row": 45, "subjects": ["Let an agent with an explicit grant configure any agent's host settings"], "check": { "kind": "manual", "note": "upstream lets an agent with an explicit grant PATCH another agent's extraArgs and save a company skill file through the bridge" } },
   { "row": 46, "subjects": ["Let an agent key switch an agent between claude_local and codex_local"], "check": { "kind": "test", "files": ["server/src/__tests__/agent-permissions-routes.test.ts"], "name": "claude_local and codex_local switches by an agent key (MAC-1754)" } },
+  { "row": 47, "subjects": ["Use the remote Codex login for SSH host authentication"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-project-env.test.ts"], "name": "defers Codex credential checks to the ssh target when it can supply its own login" } },
   { "row": 48, "subjects": ["Move the Claude skill listing into the cached system prompt"], "check": { "kind": "manual", "note": "upstream puts Claude Code's skill listing in the system prompt; checked at the weekly fork check" } }
 ]
 ```
