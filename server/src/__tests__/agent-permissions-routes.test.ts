@@ -2682,6 +2682,37 @@ describe("agent permission routes", () => {
       expect(mockAgentService.update).not.toHaveBeenCalled();
     });
 
+    it("lets an agent with only the admin-saved grant set a peer's max concurrent runs, and a GET reads it back", async () => {
+      mockAccessService.decide.mockImplementation(decideWithoutConfigureGrant);
+      mockAccessService.listPrincipalGrants.mockResolvedValue([hostCommandGrant("admin-1")]);
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      const read = await requestApp(app, (baseUrl) => request(baseUrl).get(`/api/agents/${agentId}`));
+      expect(read.status).toBe(200);
+      expect(read.body.runtimeConfig.heartbeat.maxConcurrentRuns).toBe(1);
+    }, 15_000);
+
+    it("refuses a peer's max concurrent runs from an agent with neither grant", async () => {
+      mockAccessService.decide.mockImplementation(async (input: { action?: string }) => ({
+        allowed: input.action !== "agent_config:update",
+        reason: input.action !== "agent_config:update" ? "allow_explicit_grant" : "deny_no_grant",
+        explanation: "Missing permission: agents:configure or agents:suggest-changes.",
+      }));
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ runtimeConfig: { heartbeat: { maxConcurrentRuns: 1 } } }));
+
+      expect(res.status).toBe(403);
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
     it("refuses a peer update from an agent with only a grant that a non-admin saved", async () => {
       mockAccessService.decide.mockImplementation(decideWithoutConfigureGrant);
       mockAccessService.listPrincipalGrants.mockResolvedValue([hostCommandGrant("member-1")]);
