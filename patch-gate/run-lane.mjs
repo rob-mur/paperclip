@@ -15,7 +15,7 @@ import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, wr
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { LANES, POLICY_CHECKS, selectionManifest } from "./lanes.mjs";
-import { parsePolicyFindings, parseProfile, parseTscErrors, stripAnsi } from "./parse.mjs";
+import { parsePolicyFindings, parseProfile, parseStalledFiles, parseTscErrors, stripAnsi } from "./parse.mjs";
 
 export const RESULT_SCHEMA = "patch-gate.lane@1";
 
@@ -51,6 +51,13 @@ const env = {
   GATE_BASE_SHA: values["base-sha"],
   GATE_TREE_SHA: values["tree-sha"],
   CI_NODE_TEST: existsSync("scripts/ci-profile/node-test.mjs") ? "scripts/ci-profile/node-test.mjs" : "--test",
+  // Upstream's stalled-file reporter stops a vitest run when a file makes no
+  // progress for 8 minutes. native-codex-runner.integration.test.ts compiles
+  // the Runner in its beforeAll (cargo timeout 600 s, hook timeout 660 s).
+  // On the gate's hosted runners that build took 6 to 8.5 minutes, so the
+  // reporter stopped runs the test itself would have let finish (MAC-1783).
+  // Above the hook timeout, the test's own limits decide.
+  PAPERCLIP_VITEST_FILE_STALL_MS: process.env.PAPERCLIP_VITEST_FILE_STALL_MS || String(12 * 60_000),
 };
 
 // Streams output to the job log and to lane.log, and returns it.
@@ -142,8 +149,9 @@ if (lane.kind === "policy") {
   env.CI_TASK = lane.task;
   env.CI_TASK_ARGS = JSON.stringify(args);
   env.CI_FORCE_TASKS = "true";
-  const { exitCode } = await run("node", ["scripts/ci/run-task.mjs"], `${lane.task} ${lane.args.join(" ")}`);
+  const { exitCode, output } = await run("node", ["scripts/ci/run-task.mjs"], `${lane.task} ${lane.args.join(" ")}`);
   result.exitCode = exitCode;
+  result.stalled = parseStalledFiles(output);
 } else {
   throw new Error(`unknown lane kind ${lane.kind}`);
 }

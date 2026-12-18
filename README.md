@@ -73,9 +73,19 @@ runs in stages. A green stack needs only 18 lane jobs (base comes from the cache
    file, policy step or typecheck task counts only if it failed in the first
    pass and in every rerun. If it passes once, it is flaky: the summary lists
    it with 🎲 and it does not count. A failed lane exit code counts if the lane
-   has a real failing test. It also counts if every rerun fails with no new
-   failing test (for example, a crash). Type errors and policy findings come
-   from static checks, so they are not rerun.
+   has a real failing test. It also counts if the first run and every rerun
+   fail for the same reason with no new failing test: a crash, or a stall in
+   the same files. A rerun that fails for another reason (another test, or a
+   stall in another file) does not confirm it (MAC-1783). The summary lists
+   each run's cause. Type errors and policy findings come from static
+   checks, so they are not rerun.
+
+   **Stalls.** Upstream's stalled-file reporter stops a vitest run when a file
+   makes no progress for 8 minutes, and names the file. The lane records it in
+   `stalled`. `native-codex-runner.integration.test.ts` compiles the Runner in
+   its `beforeAll` (6 to 8.5 minutes on hosted runners, limited by the test to
+   600 s for cargo and 660 s for the hook), so the gate sets the cutoff to 12
+   minutes (`PAPERCLIP_VITEST_FILE_STALL_MS`). The test's own limits decide.
 
    **Shard neighbours.** Upstream splits the server and serialized suites
    into shards by test file. A patch that adds a test file moves other files
@@ -94,6 +104,14 @@ runs in stages. A green stack needs only 18 lane jobs (base comes from the cache
 5. **Attribution.** A regression belongs to the first prefix where it
    appears. The summary names that patch. A lane exit code is blamed on a
    prefix only if a real failure in that lane appears there too.
+   A patch is not blamed when the tree before it passed the lane with the
+   same files and the patch changes only test files the lane does not run:
+   the lane ran the same code on both trees. The regression does not count,
+   and the summary lists it with 🎲 and the reason. A change to any other
+   file could be imported by the lane, so it keeps the blame. A run that a
+   stall or crash stopped early counts as the same files when every file it
+   ran also ran on the tree before, and the patch adds, removes and renames
+   no file (`patchMovedFiles` in the plan) (MAC-1783).
 
 Limit: a regression that one patch adds and a later patch removes is not
 seen, because the gate judges the stack we ship. Prefix trees that no

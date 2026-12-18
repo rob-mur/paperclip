@@ -96,3 +96,19 @@ export function parseChangedLines(diffText) {
   }
   return changed;
 }
+
+// Upstream's stalled-file reporter (scripts/ci/stalled-file-reporter.mjs)
+// stops a vitest run when a file makes no progress, and names the file in a
+// GitHub error annotation. Returns the named files, sorted.
+const STALL = /^::error file=([^,]+),title=Test file stopped making progress::/;
+const unescapeProperty = (value) =>
+  value.replaceAll("%2C", ",").replaceAll("%3A", ":").replaceAll("%0A", "\n").replaceAll("%0D", "\r").replaceAll("%25", "%");
+
+export function parseStalledFiles(log) {
+  const files = new Set();
+  for (const raw of stripAnsi(log).split("\n")) {
+    const match = STALL.exec(raw.trim());
+    if (match) files.add(unescapeProperty(match[1]));
+  }
+  return [...files].sort();
+}
