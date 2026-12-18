@@ -8,14 +8,16 @@
 //
 // --files-from: run only the vitest files that another tree's result of this
 // lane ran, as one shard, through upstream's test selection manifest. The
-// gate uses it to rerun a sharded lane on base with the stack's files.
+// gate uses it to rerun a sharded lane on base with the stack's files, in the
+// order the stack started them (file-order-preload.mjs).
 
 import { execFileSync, spawn } from "node:child_process";
 import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { LANES, POLICY_CHECKS, selectionManifest } from "./lanes.mjs";
-import { parsePolicyFindings, parseProfile, parseStalledFiles, parseTscErrors, stripAnsi } from "./parse.mjs";
+import { parseFileOrder, parsePolicyFindings, parseProfile, parseStalledFiles, parseTscErrors, stripAnsi } from "./parse.mjs";
 
 export const RESULT_SCHEMA = "patch-gate.lane@1";
 
@@ -137,14 +139,24 @@ if (lane.kind === "policy") {
   if (values["files-from"]) {
     const source = JSON.parse(readFileSync(values["files-from"], "utf8"));
     const head = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8" }).trim();
-    const { manifest, dropped } = selectionManifest(lane, source, { head, exists: existsSync });
+    const { manifest, dropped, order } = selectionManifest(lane, source, { head, exists: existsSync });
     const selectionFile = path.join(out, "selection.json");
     writeFileSync(selectionFile, `${JSON.stringify(manifest, null, 2)}\n`);
     env.PAPERCLIP_CI_TEST_SELECTION = selectionFile;
     args = ["--shard-index", "0", "--shard-count", "1"];
-    result.filesFrom = { tree: source.tree, dropped };
+    result.filesFrom = { tree: source.tree, dropped, ordered: Boolean(order) };
+    if (order) {
+      const orderFile = path.join(out, "file-order.json");
+      writeFileSync(orderFile, `${JSON.stringify(order, null, 2)}\n`);
+      env.PAPERCLIP_GATE_FILE_ORDER = orderFile;
+      const preload = fileURLToPath(new URL("./file-order-preload.mjs", import.meta.url));
+      env.NODE_OPTIONS = [env.NODE_OPTIONS, `--import=${pathToFileURL(preload).href}`].filter(Boolean).join(" ");
+    }
     const files = Object.values(manifest.lanes)[0].shards[0];
-    console.log(`patch-gate: ${lane.id} runs the ${Object.values(files)[0].length} files ${source.tree} ran there; not here: ${dropped.join(", ") || "none"}`);
+    console.log(
+      `patch-gate: ${lane.id} runs the ${Object.values(files)[0].length} files ${source.tree} ran there, ` +
+        `${order ? `in ${source.tree}'s order` : `in vitest's order (${source.tree} recorded none)`}; not here: ${dropped.join(", ") || "none"}`,
+    );
   }
   env.CI_TASK = lane.task;
   env.CI_TASK_ARGS = JSON.stringify(args);
@@ -158,9 +170,12 @@ if (lane.kind === "policy") {
 
 // Every lane can run tests. Upstream's reporters recorded each one.
 const profile = { tests: {}, files: {} };
-for (const name of readdirSync(profileDir)) {
-  if (name.endsWith(".ndjson")) parseProfile(readFileSync(path.join(profileDir, name), "utf8"), profile);
-}
+const profileTexts = readdirSync(profileDir)
+  .filter((name) => name.endsWith(".ndjson"))
+  .map((name) => readFileSync(path.join(profileDir, name), "utf8"));
+for (const text of profileTexts) parseProfile(text, profile);
+// The order the lane started its vitest files, for a rerun on base.
+if (lane.kind === "task") result.fileOrder = parseFileOrder(profileTexts);
 for (const [key, status] of Object.entries(profile.files)) result.checks[`file:${key}`] = status;
 for (const [key, status] of Object.entries(profile.tests)) result.checks[`test:${key}`] = status;
 result.checks[`lane:${lane.id}`] = result.exitCode === 0 ? "passed" : "failed";

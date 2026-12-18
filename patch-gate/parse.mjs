@@ -66,6 +66,22 @@ export function parseProfile(ndjsonText, into = { tests: {}, files: {} }) {
   return into;
 }
 
+// The vitest files of upstream's CI-profile records, in the order they
+// started. A rerun on base runs the files in this order (MAC-1783).
+export function parseFileOrder(ndjsonTexts) {
+  const starts = new Map();
+  for (const text of ndjsonTexts) {
+    for (const line of text.split("\n")) {
+      if (!line.trim()) continue;
+      let record;
+      try { record = JSON.parse(line); } catch { continue; }
+      if (record.kind !== "file" || record.framework !== "vitest" || !record.file || typeof record.start !== "number") continue;
+      starts.set(record.file, Math.min(record.start, starts.get(record.file) ?? Infinity));
+    }
+  }
+  return [...starts].sort((a, b) => a[1] - b[1] || (a[0] < b[0] ? -1 : 1)).map(([file]) => file);
+}
+
 function normalizeStatus(status) {
   if (status === "passed" || status === "pass") return "passed";
   if (status === "failed" || status === "fail") return "failed";
