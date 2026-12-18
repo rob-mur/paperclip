@@ -1,7 +1,8 @@
 import { resolveLoginEnvironmentTarget } from "../services/login-environment.js";
 import { supportsUnscopedHeartbeat } from "../services/heartbeat-policy.js";
 import { checkAgentProtectedEnvironmentKeys } from "../services/protected-environment-keys.js";
-import { assertProviderApiPlacementPolicy, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
+import { assertProviderApiPlacementPolicy, isProviderApiSetupDraft, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
+import { heartbeatExternalProvider } from "../services/heartbeat/external-provider.js";
 import { isObjectJournalBusyError } from "../services/object-byte-journal.js";
 import { readTaskPanelActivations } from "../services/plugin-task-panels.js";
 import { enqueueNativeRuntimeResponse } from "../services/native-runtime/native-runtime-response-delivery.js";
@@ -24,6 +25,12 @@ import { createAgentLifecycle } from "../services/agent-lifecycle.js";
 import { isAgentSetupDraft } from "../modules/agent-lifecycle/index.js";
 
 import { agentIdentityService } from "../services/agent-identity.js";
+import {
+  AGENT_HOST_COMMAND_GRANT_KEY,
+  AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG,
+  agentHostCommandGrantApplies,
+  hostCommandGrantInstanceAdminCheck,
+} from "../services/agent-host-command-grant.js";
 import { aiConnectionRouterService, poolMemberRuntimeConfig } from "../services/ai-connection-router.js";
 import { connectionIntentService } from "../services/connection-intents.js";
 import { isCloudManagedInstance } from "../services/cloud-instance.js";
@@ -1340,12 +1347,28 @@ export function agentRoutes(
     const canInstallPlugins = pluginInstallGrant
       ? await access.isInstanceAdmin(pluginInstallGrant.grantedByUserId)
       : false;
+    // Same rule for the host-command grant: on only while PATCH would accept it.
+    const hostCommandGrant = grants.find((grant) => grant.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY
+      && (!grant.scope || Object.keys(grant.scope).length === 0));
+    const canConfigureAgentHostCommands = hostCommandGrant?.grantedByUserId
+      ? await hostCommandGrantInstanceAdminCheck(db, (userId) => access.isInstanceAdmin(userId))(hostCommandGrant.grantedByUserId)
+      : false;
+    // The Retry grant counts only while it has no scope and the user who saved
+    // it is still an active member of the company (agentTaskRetryActor).
+    const retryGrant = grants.find((grant) => grant.permissionKey === "tasks:retry"
+      && (!grant.scope || Object.keys(grant.scope).length === 0));
+    const retryGrantor = retryGrant?.grantedByUserId
+      ? await access.getMembership(agent.companyId, "user", retryGrant.grantedByUserId)
+      : null;
+    const canRetryTasks = retryGrantor?.status === "active";
 
     if (agent.role === "ceo") {
       return {
         canAssignTasks: true,
         taskAssignSource: "ceo_role" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1356,6 +1379,8 @@ export function agentRoutes(
         canAssignTasks: true,
         taskAssignSource: "agent_creator" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1366,6 +1391,8 @@ export function agentRoutes(
         canAssignTasks: true,
         taskAssignSource: "explicit_grant" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1376,6 +1403,8 @@ export function agentRoutes(
         canAssignTasks: true,
         taskAssignSource: "simple_default" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
+        canRetryTasks,
         membership,
         grants,
       };
@@ -1385,6 +1414,8 @@ export function agentRoutes(
       canAssignTasks: false,
       taskAssignSource: "none" as const,
       canInstallPlugins,
+      canConfigureAgentHostCommands,
+      canRetryTasks,
       membership,
       grants,
     };
@@ -1875,6 +1906,10 @@ export function agentRoutes(
     throw forbidden(`User access required: only a user can terminate an agent. Ask a person with user access to open ${profile} and choose Terminate from its actions menu.`);
   }
 
+  // PATCH /agents/:id marks its requests here. Only for them does the
+  // authorization service accept the agents:configure_host_commands grant.
+  const agentPatchRequests = new WeakSet<Request>();
+
   async function assertCanUpdateAgent(req: Request, targetAgent: { id: string; companyId: string }) {
     if (!hasCompanyAccess(req, targetAgent.companyId)) {
       throw notFound("Agent not found");
@@ -1884,6 +1919,7 @@ export function agentRoutes(
       actor: req.actor,
       action: "agent_config:update",
       resource: { type: "agent", companyId: targetAgent.companyId, agentId: targetAgent.id },
+      ...(agentPatchRequests.has(req) && req.actor.type === "agent" ? { scope: { [AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG]: true } } : {}),
     });
     if (decision.allowed) return;
     throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
@@ -2661,12 +2697,16 @@ export function agentRoutes(
     req: Request,
     targetAgent: { id: string; companyId: string },
     targetKeys: string[],
+    agentPatch = false,
   ) {
     if (!hasCompanyAccess(req, targetAgent.companyId)) {
       throw notFound("Agent not found");
     }
     assertCompanyAccess(req, targetAgent.companyId);
-    const changeScope = { requiresChangeGrant: true };
+    const changeScope = {
+      requiresChangeGrant: true,
+      ...(agentPatch && req.actor.type === "agent" ? { [AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG]: true } : {}),
+    };
     const decision = await access.decide({
       actor: req.actor,
       action: "agent_config:update",
@@ -2718,11 +2758,13 @@ export function agentRoutes(
   async function assertCanApplyAgentProfileChange(
     req: Request,
     targetAgent: { id: string; companyId: string },
+    agentPatch = false,
   ) {
     await assertCanApplyProtectedAgentChange(
       req,
       targetAgent,
       [agentProfileChangeTargetKey(targetAgent.id)],
+      agentPatch,
     );
   }
 
@@ -2774,17 +2816,45 @@ export function agentRoutes(
     req: Request,
     adapterConfig: Record<string, unknown>,
     path = "adapterConfig",
+    allowHostCommands = false,
   ) {
     if (req.actor.type === "agent" && hasOwn(adapterConfig, "homeMode"))
       throw forbidden("Only an operator can configure Runner homeMode.");
     if (req.actor.type === "agent" && ["dotAttachmentAccess", "dotWorkspaceAccess", "dotBindingId", "externalBindingId", "museBindingId", "museGeneration", "museConnection"].some(key => hasOwn(adapterConfig, key)))
       throw forbidden("Only an operator can configure external-agent pairing, attachment access, or workspace access.");
     assertNoAgentInstructionsConfigMutation(req, adapterConfig, path);
+    if (allowHostCommands) return;
     assertNoAgentHostWorkspaceCommandMutation(
       req,
       collectAgentAdapterWorkspaceCommandPaths(adapterConfig, path),
     );
   }
+
+  /**
+   * True when the agent actor may set host-command settings (local adapter
+   * command, args, extraArgs, cwd, env and workspace strategy commands) on
+   * any agent in its company through PATCH /agents/:id. It needs all of:
+   * - an explicit agents:configure_host_commands grant. No role, default or
+   *   company import gives it;
+   * - the user who saved the grant is still an instance admin;
+   * - a standard agent key (skill_test and task_bridge keys never qualify);
+   * - when the run or key has a responsible user, that user is an instance
+   *   admin too.
+   * Otherwise the agent gets the same refusals as an agent without the grant.
+   */
+  async function agentMayConfigureHostCommands(req: Request, companyId: string): Promise<boolean> {
+    if (req.actor.type !== "agent") return false;
+    const { agentId } = req.actor;
+    if (!agentId || req.actor.companyId !== companyId) return false;
+    const grants = await access.listPrincipalGrants(companyId, "agent", agentId);
+    return agentHostCommandGrantApplies({
+      actor: req.actor,
+      grant: grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY),
+      isInstanceAdmin: hostCommandGrantInstanceAdminCheck(db, (userId) => access.isInstanceAdmin(userId)),
+    });
+  }
+
+  const OFF_HOST_ADAPTER_TYPES = new Set(["cursor_cloud", "openclaw_gateway", "headless", "http"]);
 
   function assertNoAgentProcessAdapterMutation(req: Request, adapterType: string, mutatesConfiguration: boolean) {
     if (req.actor.type !== "agent" || adapterType !== "process" || !mutatesConfiguration) return;
@@ -2842,7 +2912,9 @@ export function agentRoutes(
     adapterConfig: Record<string, unknown>,
     allowPlainCredentials = false,
     harnessConfig = adapterConfig,
+    allowHostCommands = false,
   ) {
+    if (allowHostCommands) return;
     if (req.actor.type !== "agent" || (!adapterType.endsWith("_local") && adapterType !== "paperclip_runner")) return;
     const harness = agentHarnessType(adapterType, harnessConfig);
     const changedKeys = LOCAL_ADAPTER_HOST_COMMAND_KEYS.filter((key) =>
@@ -5259,6 +5331,12 @@ export function agentRoutes(
     // Plugin install runs code on the host for the whole instance, so only an
     // instance admin may grant or remove it. No agent may, including the CEO.
     if (typeof req.body.canInstallPlugins === "boolean") assertInstanceAdmin(req);
+    // The host-command grant lets an agent set commands that run on the host
+    // for any agent, so it is instance-admin-only too.
+    if (typeof req.body.canConfigureAgentHostCommands === "boolean") assertInstanceAdmin(req);
+    // The Retry grant lets an agent press Retry as the user who saves it, so
+    // only a board user may save it, and the same instance-admin gate applies.
+    if (typeof req.body.canRetryTasks === "boolean") assertInstanceAdmin(req);
 
     if (req.actor.type === "agent") {
       const actorAgent = req.actor.agentId ? await svc.getById(req.actor.agentId) : null;
@@ -5292,7 +5370,11 @@ export function agentRoutes(
         } }
       : req.body;
     // canInstallPlugins is a grant, not a saved permissions field.
-    const { canInstallPlugins, ...storedPermissionsPatch } = permissionsPatch as typeof permissionsPatch & { canInstallPlugins?: boolean };
+    const { canInstallPlugins, canConfigureAgentHostCommands, canRetryTasks, ...storedPermissionsPatch } = permissionsPatch as typeof permissionsPatch & {
+      canInstallPlugins?: boolean;
+      canConfigureAgentHostCommands?: boolean;
+      canRetryTasks?: boolean;
+    };
     const agent = await svc.updatePermissions(id, storedPermissionsPatch, { actorAgentId: req.actor.type === "agent" ? req.actor.agentId : null });
     if (!agent) {
       res.status(404).json({ error: "Agent not found" });
@@ -5327,6 +5409,32 @@ export function agentRoutes(
       );
     }
 
+    if (typeof canConfigureAgentHostCommands === "boolean") {
+      await access.setPrincipalPermission(
+        agent.companyId,
+        "agent",
+        agent.id,
+        AGENT_HOST_COMMAND_GRANT_KEY,
+        canConfigureAgentHostCommands,
+        req.actor.type === "board" ? (req.actor.userId ?? null) : null,
+        null,
+      );
+    }
+
+    // Saved unscoped, with the saving board user as grantor: the agent's
+    // Retry runs as that user (agentTaskRetryActor).
+    if (typeof canRetryTasks === "boolean") {
+      await access.setPrincipalPermission(
+        agent.companyId,
+        "agent",
+        agent.id,
+        "tasks:retry",
+        canRetryTasks,
+        req.actor.type === "board" ? (req.actor.userId ?? null) : null,
+        null,
+      );
+    }
+
     const actor = getActorInfo(req);
     await logActivity(db, {
       companyId: agent.companyId,
@@ -5343,6 +5451,8 @@ export function agentRoutes(
         canCreateSkills: agent.permissions?.canCreateSkills ?? true,
         canAssignTasks: effectiveCanAssignTasks,
         ...(typeof canInstallPlugins === "boolean" ? { canInstallPlugins } : {}),
+        ...(typeof canConfigureAgentHostCommands === "boolean" ? { canConfigureAgentHostCommands } : {}),
+        ...(typeof canRetryTasks === "boolean" ? { canRetryTasks } : {}),
         trustPreset: agent.permissions?.trustPreset ?? "standard",
       },
     });
@@ -5768,6 +5878,7 @@ export function agentRoutes(
   });
 
   router.patch("/agents/:id", (req, _res, next) => {
+    agentPatchRequests.add(req);
     if (req.body?.permissions && typeof req.body.permissions === "object" && hasOwn(req.body.permissions, "interactions")) {
       throw unprocessable("Use /api/agents/:id/interaction-permissions to change interaction permissions");
     }
@@ -5828,13 +5939,17 @@ export function agentRoutes(
     // from the patch so it never reaches the update values.
     const applyStoredClaudeLogin = patchData.applyStoredClaudeLogin === true;
     delete patchData.applyStoredClaudeLogin;
+    // Runner selection below can fill in adapterType and adapterConfig, so a
+    // runner-only change needs the grant check too.
+    const hostCommandsAllowed = (hasOwn(patchData, "adapterConfig") || hasOwn(patchData, "adapterType") || runner !== undefined)
+      && await agentMayConfigureHostCommands(req, existing.companyId);
     if (hasOwn(patchData, "adapterConfig")) {
       const adapterConfig = asRecord(patchData.adapterConfig);
       if (!adapterConfig) {
         res.status(422).json({ error: "adapterConfig must be an object" });
         return;
       }
-      assertNoAgentAdapterConfigMutation(req, adapterConfig);
+      assertNoAgentAdapterConfigMutation(req, adapterConfig, "adapterConfig", hostCommandsAllowed);
       const changingInstructionsConfig = adapterConfigTouchesInstructionsConfig(adapterConfig);
       if (changingInstructionsConfig) {
         await assertCanManageInstructionsPath(req, existing);
@@ -5892,6 +6007,37 @@ export function agentRoutes(
       hasOwn(patchData, "adapterType") ||
       hasOwn(patchData, "adapterConfig");
     assertNoAgentProcessAdapterMutation(req, requestedAdapterType, touchesAdapterConfiguration);
+    // An agent runs in its own environment, or else in the instance default
+    // environment. With neither, or with a local one, it runs its commands on
+    // the Paperclip host. Moving an agent there from an isolated place (a
+    // sandbox, plugin or SSH environment, a provider API such as Cursor Cloud,
+    // an external bridge such as Dot, or an adapter that starts no host process)
+    // needs the host-command grant, so a sandboxed run cannot take an agent out
+    // of its sandbox. This tag has no adapterStartsNoHostProcess, so
+    // OFF_HOST_ADAPTER_TYPES lists the adapters upstream marks that way. Judge
+    // the adapter config the server will save, and run this before anything is
+    // saved or installed, so a refused PATCH leaves no
+    // secret or provider behind. An unknown environment is left to the
+    // selection checks.
+    const assertAgentMayLeaveSandbox = async (nextAdapterType: string, nextAdapterConfig: Record<string, unknown>) => {
+      if (req.actor.type !== "agent") return;
+      const runsOnHost = async (adapterType: string, adapterConfig: Record<string, unknown>, environmentId: string | null) => {
+        if (OFF_HOST_ADAPTER_TYPES.has(adapterType) || isProviderApiSetupDraft({ adapterType, adapterConfig })) return false;
+        // External bridges (Dot, Grok Bot, Muse) run no host command. Dot with
+        // workspace access runs workspace commands only inside bubblewrap.
+        if (heartbeatExternalProvider({ run: { runtimeMode: null, runnerProfileJson: null }, agent: { adapterType, adapterConfig } })) return false;
+        const effectiveId = environmentId ?? (await instanceSettings.get()).defaultEnvironmentId ?? null;
+        return effectiveId === null || (await environmentsSvc.getById(effectiveId))?.driver === "local";
+      };
+      const nextEnvironmentId = hasOwn(patchData, "defaultEnvironmentId")
+        ? (typeof patchData.defaultEnvironmentId === "string" ? patchData.defaultEnvironmentId : null)
+        : existing.defaultEnvironmentId ?? null;
+      if (await runsOnHost(nextAdapterType, nextAdapterConfig, nextEnvironmentId)
+        && !await runsOnHost(existing.adapterType, asRecord(existing.adapterConfig) ?? {}, existing.defaultEnvironmentId ?? null)
+        && !(hostCommandsAllowed || await agentMayConfigureHostCommands(req, existing.companyId))) {
+        throw forbidden(`Only an operator, or an agent with ${AGENT_HOST_COMMAND_GRANT_KEY}, can move an agent out of its sandbox onto the Paperclip host.`);
+      }
+    };
     if (touchesAdapterConfiguration) {
       assertExternalInstructionsAdmin(req, existing);
       const existingAdapterConfig = asRecord(existing.adapterConfig) ?? {};
@@ -5956,8 +6102,10 @@ export function agentRoutes(
           changingAdapterType ? rawEffectiveAdapterConfig : (requestedAdapterConfig ?? {}),
           false,
           rawEffectiveAdapterConfig,
+          hostCommandsAllowed,
         );
       }
+      await assertAgentMayLeaveSandbox(requestedAdapterType, rawEffectiveAdapterConfig);
       const existingRunnerProvider =
         existing.adapterType === "paperclip_runner"
           ? existingAdapterConfig.provider
@@ -6003,6 +6151,9 @@ export function agentRoutes(
       });
     }
     const nextAiConfig = (patchData.adapterConfig ?? existing.adapterConfig) as Record<string, unknown>;
+    if (!touchesAdapterConfiguration && hasOwn(patchData, "defaultEnvironmentId")) {
+      await assertAgentMayLeaveSandbox(requestedAdapterType, asRecord(existing.adapterConfig) ?? {});
+    }
     if (touchesAdapterConfiguration || hasOwn(patchData, "defaultEnvironmentId")) {
       await assertAntigravityCandidateCoversEnvironment(existing.companyId, requestedAdapterType, nextAiConfig,
         hasOwn(patchData, "defaultEnvironmentId") ? patchData.defaultEnvironmentId as string | null : existing.defaultEnvironmentId);
@@ -6080,7 +6231,7 @@ export function agentRoutes(
       (AGENT_PROFILE_CHANGE_CONSENT_FIELDS as readonly string[]).includes(key),
     );
     if (profileOnlyChange) {
-      await assertCanApplyAgentProfileChange(req, existing);
+      await assertCanApplyAgentProfileChange(req, existing, true);
     } else {
       await assertCanConfigureAgentSetup(req, existing);
     }

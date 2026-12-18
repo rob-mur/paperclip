@@ -2134,7 +2134,7 @@ describe("company portability", () => {
     );
   });
 
-  it("does not save a plugins:install grant from an imported package", async () => {
+  it("does not save a plugins:install or agents:configure_host_commands grant from an imported package", async () => {
     const portability = companyPortabilityService({} as any);
     agentSvc.list.mockResolvedValue([]);
     agentSvc.create.mockImplementation(async (_companyId: string, input: Record<string, unknown>) => ({
@@ -2161,6 +2161,7 @@ describe("company portability", () => {
             "      config: {}",
             "    permissionGrants:",
             "      - permissionKey: plugins:install",
+            "      - permissionKey: agents:configure_host_commands",
             "      - permissionKey: agents:suggest-changes",
             "",
           ].join("\n"),
@@ -2176,6 +2177,7 @@ describe("company portability", () => {
     );
     const savedKeys = accessSvc.setPrincipalPermission.mock.calls.map((call) => call[3]);
     expect(savedKeys).not.toContain("plugins:install");
+    expect(savedKeys).not.toContain("agents:configure_host_commands");
   });
 
   it("removes import secrets created before a later import failure", async () => {

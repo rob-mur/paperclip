@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
+  updateAgentPermissionGrantSchema,
   updateCompanyMemberWithPermissionsSchema,
+  updateMemberPermissionsSchema,
   updateCurrentUserProfileSchema,
 } from "@paperclipai/shared";
 
@@ -29,5 +31,13 @@ describe("access validators", () => {
     });
 
     expect(result.grants).toEqual([]);
+  });
+
+  it.each(["agents:configure_host_commands", "plugins:install"])("refuses the instance-admin-only key %s in the generic grant writers", (permissionKey) => {
+    const grants = [{ permissionKey, scope: null }];
+    expect(updateMemberPermissionsSchema.safeParse({ grants }).success).toBe(false);
+    expect(updateCompanyMemberWithPermissionsSchema.safeParse({ membershipRole: "operator", grants }).success).toBe(false);
+    expect(updateAgentPermissionGrantSchema.safeParse({ permissionKey, enabled: true }).success).toBe(false);
+    expect(updateAgentPermissionGrantSchema.safeParse({ permissionKey: "tasks:retry", enabled: true }).success).toBe(true);
   });
 });
