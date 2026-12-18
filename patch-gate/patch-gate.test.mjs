@@ -497,3 +497,16 @@ test("a stack with an empty base and no upstream port is still based on the newe
   assert.equal(run.plan.baseRef, "v1.0.0");
   assert.equal(run.plan.trees.length, 4);
 });
+
+// Base results from one Node version must not stand in for another: a runner
+// image with a newer Node 24 failed an upstream test on every patched tree
+// while the cached base, run on the older Node, passed (MAC-1544).
+test("the plan pins the Node version that ran it and keys the base cache on it", (t) => {
+  const repo = portRepo();
+  t.after(() => rmSync(repo.dir, { recursive: true, force: true }));
+  const run = runPlan(repo.dir);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(run.plan.nodeVersion, process.versions.node);
+  assert.match(run.plan.cacheKey, new RegExp(`-node${process.versions.node.replaceAll(".", "\\.")}-`));
+  assert.match(run.stdout, new RegExp(`^node_version=${process.versions.node.replaceAll(".", "\\.")}$`, "m"));
+});

@@ -183,8 +183,12 @@ the coverage run, then runs Stryker. The result lists them as
 ## Base cache
 
 Base results are cached once for each tag. The cache key is
-`patch-gate-base-v1-<base sha>-<hash of lanes.mjs, run-lane.mjs, parse.mjs>`.
+`patch-gate-base-v2-<base sha>-node<version>-<hash of lanes.mjs, run-lane.mjs, parse.mjs>`.
 A change to how lanes run or how results are read therefore runs base again.
+The plan job records the exact Node version it ran on, and every lane of
+that run installs the same version. Base and patched trees therefore always
+run on one Node, and a new runner image with a newer Node 24 runs base
+again instead of reusing old results.
 A base run is cached only when all of its lanes produced a result.
 
 ## Running it

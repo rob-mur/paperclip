@@ -6,7 +6,8 @@
 //     Finds the base and the patch commits, and writes plan.json. With no
 //     --base, the base is the newest stable tag in the stack's history, or for
 //     an upstream port the stack's merge-base with upstream master.
-//     Writes base_sha, cache_key and trees to $GITHUB_OUTPUT.
+//     Writes base_sha, cache_key, node_version and trees to $GITHUB_OUTPUT.
+//     node_version is the exact Node running this script; every lane uses it.
 //   node plan.mjs matrix --plan <plan.json> --base-cached <true|false>
 //     Writes the first-pass job matrix to $GITHUB_OUTPUT: every lane on base
 //     (unless cached) and on the whole stack. Prefix trees run later, only for
@@ -102,7 +103,11 @@ function plan({ stack, name = stack, base, upstreamPort = false, upstream, out }
 
   const resultHash = createHash("sha256");
   for (const file of RESULT_INPUTS) resultHash.update(readFileSync(path.join(here, file)));
-  const cacheKey = `patch-gate-base-v1-${baseSha}-${resultHash.digest("hex").slice(0, 16)}`;
+  // Every lane of a run uses the exact Node that ran the plan, and base
+  // results are only reused under that same Node: a newer Node 24 on a new
+  // runner image can fail a test that the older one passes (MAC-1544).
+  const nodeVersion = process.versions.node;
+  const cacheKey = `patch-gate-base-v2-${baseSha}-node${nodeVersion}-${resultHash.digest("hex").slice(0, 16)}`;
 
   const result = {
     schema: "patch-gate.plan@1",
@@ -110,6 +115,7 @@ function plan({ stack, name = stack, base, upstreamPort = false, upstream, out }
     stackSha,
     baseRef,
     baseSha,
+    nodeVersion,
     cacheKey,
     trailingDocsCommits: trailing,
     trees,
@@ -118,6 +124,7 @@ function plan({ stack, name = stack, base, upstreamPort = false, upstream, out }
   output("base_sha", baseSha);
   output("base_ref", baseRef);
   output("cache_key", cacheKey);
+  output("node_version", nodeVersion);
   console.log(`patch-gate: ${name} = ${baseRef} + ${trees.length - 1} patches (${commits.length} commits)`);
   for (const tree of trees) console.log(`  ${tree.id}  ${tree.sha.slice(0, 9)}  ${tree.subject ?? tree.label}`);
 }
