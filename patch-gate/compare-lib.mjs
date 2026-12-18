@@ -106,12 +106,32 @@ export const CONFIRM_MAX_JOBS = 256;
 
 const isLaneCheck = (regression) => regression.kind === "check" && regression.id.startsWith("lane:");
 
+// Why a lane run failed: the tests (or, with none, the test files) that fail
+// in it and not on base, and the files upstream's stalled-file reporter
+// stopped the run on.
+function laneCause(result, base) {
+  const failing = Object.entries(result?.checks ?? {})
+    .filter(([id, state]) => !id.startsWith("lane:") && state === "failed" && base.checks[id] !== "failed")
+    .map(([id]) => id);
+  const tests = failing.filter((id) => id.startsWith("test:"));
+  return { failing: (tests.length > 0 ? tests : failing).sort(), stalled: [...(result?.stalled ?? [])].sort() };
+}
+
+const causeName = (id) => id.replace(/^(test|file):[^|]*\|/, "").replaceAll("|", " › ");
+function describeCause({ failing, stalled }) {
+  const said = [];
+  if (failing.length > 0) said.push(`failed ${failing.map(causeName).join(", ")}`);
+  if (stalled.length > 0) said.push(`stalled in ${stalled.join(", ")}`);
+  return said.join(" and ") || "no test named";
+}
+
 // Decides whether a candidate regression is real, from the reruns of its lane
 // on the tree where it first appeared. Tests, test files, policy steps and
 // typecheck tasks are real only when they fail again in every rerun. A lane
-// exit code is real when a real test in that lane explains it, or when every
-// rerun fails with no new test failure to explain it (a crash).
-function judge(regression, attempts, { base, confirmedInLane }) {
+// exit code is real when a real test in that lane explains it, or when the
+// first run and every rerun fail for the same reason with no new test failure
+// to explain it: a crash, or a stall in the same files (MAC-1783).
+function judge(regression, attempts, { base, confirmedInLane, first }) {
   if (attempts.length < CONFIRM_ATTEMPTS) return { verdict: "unconfirmed", attempts: attempts.map(() => "missing") };
   if (!isLaneCheck(regression)) {
     const seen = attempts.map((attempt) => attempt.checks[regression.id] ?? "absent");
@@ -119,12 +139,47 @@ function judge(regression, attempts, { base, confirmedInLane }) {
   }
   const seen = attempts.map((attempt) => attempt.checks[regression.id] ?? "absent");
   if (confirmedInLane) return { verdict: "confirmed", attempts: seen };
-  const newTestFailure = (attempt) =>
-    Object.entries(attempt.checks).some(
-      ([id, state]) => !id.startsWith("lane:") && state === "failed" && base.checks[id] !== "failed",
-    );
-  const crash = seen.every((state) => state === "failed") && !attempts.some(newTestFailure);
-  return { verdict: crash ? "confirmed" : "flaky", attempts: seen };
+  const causes = [first, ...attempts].map((result) => laneCause(result, base));
+  const key = (cause) => JSON.stringify(cause);
+  const crash =
+    seen.every((state) => state === "failed") &&
+    causes[0].failing.length === 0 &&
+    causes.every((cause) => key(cause) === key(causes[0]));
+  return { verdict: crash ? "confirmed" : "flaky", attempts: seen, causes: causes.map(describeCause) };
+}
+
+// A test file is an entry point: no other file imports it.
+const TEST_FILE = /\.(?:test|spec)\.[cm]?[jt]sx?$/;
+
+// Why a check regression that first shows on `tree` is not that patch's
+// fault, or null. It is not when the tree before passed the lane with the
+// same files, and the patch changes only test files the lane does not run, so
+// the lane ran the same code on both trees (MAC-1783). A change to any other
+// file could be imported by the lane, so it keeps the blame.
+//
+// A run that a stall or crash stopped early records only the files it got
+// through. It still ran the same files when those all ran on the tree before
+// and the patch adds, removes and renames no file, so no test moved shards.
+function notThePatch(regression, tree, previous, results) {
+  if (regression.kind !== "check") return null;
+  const before = results[previous.id]?.[regression.lane];
+  const after = results[tree.id]?.[regression.lane];
+  if (!before || !after || before.checks[`lane:${regression.lane}`] !== "passed") return null;
+  const ranBefore = new Set(filesRan(before).map(checkFile));
+  const ranAfter = new Set([...filesRan(after).map(checkFile), ...(after.stalled ?? [])]);
+  const stoppedEarly =
+    after.checks[`lane:${regression.lane}`] === "failed" &&
+    Array.isArray(tree.patchMovedFiles) &&
+    tree.patchMovedFiles.length === 0 &&
+    [...ranAfter].every((file) => ranBefore.has(file));
+  if (!sameFiles(before, after) && !stoppedEarly) return null;
+  const files = tree.patchFiles ?? [];
+  const runs = (file) => ranBefore.has(file) || ranAfter.has(file);
+  if (files.length === 0 || !files.every((file) => TEST_FILE.test(file) && !runs(file))) return null;
+  return (
+    `patch ${tree.patchIndex} changes no file ${regression.lane} runs or imports, ` +
+    `and ${previous.label ?? previous.id} passed ${regression.lane} with the same files`
+  );
 }
 
 const laneOf = (regressions) => [...new Set(regressions.map((r) => r.lane))];
@@ -254,7 +309,8 @@ export function compareStack({
         if (judged.verdict !== "flaky" && judged.verdict !== "partition") confirmedInLane = true;
       }
       for (const r of candidates.filter(isLaneCheck)) {
-        verdicts.set(regressionKey(r), judge(r, attempts, { base: baseGroup.get(laneGroup(lane)), confirmedInLane }));
+        const first = results[whole.id]?.[lane];
+        verdicts.set(regressionKey(r), judge(r, attempts, { base: baseGroup.get(laneGroup(lane)), confirmedInLane, first }));
       }
     }
   }
@@ -263,7 +319,9 @@ export function compareStack({
   const wholePartition = [];
   for (const regression of wholePart.regressions) {
     const judged = verdicts.get(regressionKey(regression));
-    if (judged?.verdict === "flaky") wholeFlaky.push({ ...regression, attempts: judged.attempts });
+    if (judged?.verdict === "flaky") {
+      wholeFlaky.push({ ...regression, attempts: judged.attempts, ...(judged.causes ? { causes: judged.causes } : {}) });
+    }
     else if (judged?.verdict === "partition") {
       wholePartition.push({ ...regression, attempts: judged.attempts, baseAttempts: judged.baseAttempts });
     } else judgedRegressions.push(judged ? { ...regression, confirm: judged.verdict, attempts: judged.attempts } : regression);
@@ -283,8 +341,7 @@ export function compareStack({
   const earlier = prefixes.filter((tree) => tree !== whole);
   const toBisect = earlier.flatMap((tree) => bisectLanes.map((lane) => ({ tree: tree.id, sha: tree.sha, lane })));
 
-  const trees = [];
-  let previous = new Map();
+  const parts = [];
   for (const tree of prefixes) {
     let part;
     let regressions;
@@ -308,7 +365,35 @@ export function compareStack({
       // exit codes left on the whole stack are crashes.
       regressions = part.regressions.filter((r) => wholeKeys.has(regressionKey(r)));
     }
+    parts.push({ tree, part, regressions, flaky, partition, lanesRun });
+  }
 
+  // A regression that first shows on a patch that cannot have changed its
+  // lane is not blamed on that patch and does not count.
+  const unblamed = new Map();
+  if (phase === "final") {
+    let seenBefore = new Set();
+    parts.forEach(({ tree, regressions }, index) => {
+      const previous = index === 0 ? baseTree : prefixes[index - 1];
+      for (const r of regressions) {
+        const key = regressionKey(r);
+        const reason = seenBefore.has(key) ? null : notThePatch(r, tree, previous, results);
+        if (reason && !unblamed.has(key)) unblamed.set(key, reason);
+      }
+      seenBefore = new Set(regressions.map(regressionKey));
+    });
+  }
+
+  const trees = [];
+  let previous = new Map();
+  for (const { tree, part, flaky: treeFlaky, partition, lanesRun, ...rest } of parts) {
+    const regressions = rest.regressions.filter((r) => !unblamed.has(regressionKey(r)));
+    const flaky = [
+      ...treeFlaky,
+      ...(tree === whole
+        ? rest.regressions.filter((r) => unblamed.has(regressionKey(r))).map((r) => ({ ...r, reason: unblamed.get(regressionKey(r)) }))
+        : []),
+    ];
     const current = new Map(regressions.map((regression) => [regressionKey(regression), regression]));
     const introduced = [...current.keys()].filter((key) => !previous.has(key)).map((key) => current.get(key));
     const cleared = [...previous.keys()].filter((key) => !current.has(key)).map((key) => previous.get(key));
@@ -378,7 +463,10 @@ function describe(regression) {
   return `${regression.lane}: ${code(what)} ${regression.base} on base, ${regression.tree} with patches`;
 }
 
-const reruns = (regression) => (regression.attempts ? `; reruns: ${regression.attempts.join(", ")}` : "");
+const reruns = (regression) =>
+  (regression.attempts ? `; reruns: ${regression.attempts.join(", ")}` : "") +
+  (regression.causes ? `; causes: ${regression.causes.join("; ")}` : "") +
+  (regression.reason ? `; ${regression.reason}` : "");
 
 export function renderSummary(report, { skipped = [], runUrl } = {}) {
   const out = [];

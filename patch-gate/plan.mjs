@@ -74,7 +74,9 @@ function plan({ stack, name = stack, base, upstreamPort = false, upstream, out }
   }));
   if (commits.length === 0) throw new Error(`${stack} has no commits on top of ${baseRef}`);
 
-  const trees = [{ id: "base", kind: "base", sha: baseSha, label: `base ${baseRef}`, commits: [], changedFiles: [], changedLines: {} }];
+  const trees = [
+    { id: "base", kind: "base", sha: baseSha, label: `base ${baseRef}`, commits: [], changedFiles: [], patchFiles: [], patchMovedFiles: [], changedLines: {} },
+  ];
   let folded = [];
   for (const commit of commits) {
     const docsOnly = commit.files.length > 0 && commit.files.every((file) => DOCS_ONLY.has(file));
@@ -90,6 +92,10 @@ function plan({ stack, name = stack, base, upstreamPort = false, upstream, out }
       label: `base + patches 1..${index}`,
       commits: folded,
       changedFiles: lines(git("diff", "--name-only", baseSha, commit.sha)),
+      // The files this patch changes, against the tree before it.
+      patchFiles: lines(git("diff", "--name-only", trees.at(-1).sha, commit.sha)),
+      // The files it adds, removes or renames: these can move tests between shards.
+      patchMovedFiles: lines(git("diff", "--name-only", "--diff-filter=ADRC", trees.at(-1).sha, commit.sha)),
       changedLines: parseChangedLines(git("diff", "-U0", "--no-color", "--no-ext-diff", baseSha, commit.sha)),
     });
     folded = [];

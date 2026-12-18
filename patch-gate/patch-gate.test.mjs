@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { compareLane, compareStack, renderSummary } from "./compare-lib.mjs";
 import { selectionManifest } from "./lanes.mjs";
-import { parseChangedLines, parsePolicyFindings, parseProfile, parseTscErrors } from "./parse.mjs";
+import { parseChangedLines, parsePolicyFindings, parseProfile, parseStalledFiles, parseTscErrors } from "./parse.mjs";
 
 const lane = (tree, checks, findings = []) => ({ schema: "patch-gate.lane@1", lane: "server-1of8", tree, checks, findings });
 const untouched = { changedFiles: [], changedLines: {} };
@@ -261,6 +261,117 @@ test("a lane that crashes in every rerun with no test to blame is a regression",
   assert.deepEqual(report.culprits.map((c) => c.patchIndex), [1]);
 });
 
+// A lane exit code counts on its own only when every run failed for the same
+// reason (MAC-1783): a test that failed once and a rerun that stalled in
+// another file are two flukes, not one regression.
+const stalledIn = (tree, file, checks = { "lane:server-1of8": "failed" }) => ({ ...lane(tree, checks), stalled: [file] });
+
+test("a lane exit failure is not confirmed by reruns that fail for another reason", () => {
+  const y = "test:vitest|b.test.ts|y";
+  const results = {
+    base: { "server-1of8": lane("base", { ...okChecks, [y]: "passed" }) },
+    p2: { "server-1of8": lane("p2", { ...okChecks, [y]: "failed", "lane:server-1of8": "failed" }) },
+  };
+  const rerun = { ...okChecks, [y]: "passed", "lane:server-1of8": "failed" };
+  const report = compareStack({
+    plan: rerunPlan, lanes: ["server-1of8"], results,
+    confirmations: { p2: { "server-1of8": [stalledIn("p2", "slow.test.ts", rerun), stalledIn("p2", "slow.test.ts", rerun)] } },
+  });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.toBisect, []);
+  const exit = report.trees[1].flaky.find((r) => r.id === "lane:server-1of8");
+  assert.deepEqual(exit.causes, ["failed b.test.ts › y", "stalled in slow.test.ts", "stalled in slow.test.ts"]);
+  assert.match(renderSummary(report), /flaky, not counted: server-1of8: `lane:server-1of8`.*causes: failed b\.test\.ts › y; stalled in slow\.test\.ts/);
+});
+
+test("a lane that stalls in the same file in every run is a regression", () => {
+  const results = { base: firstPass.base, p1: { "server-1of8": lane("p1", okChecks) }, p2: { "server-1of8": stalledIn("p2", "slow.test.ts") } };
+  const report = compareStack({
+    plan: rerunPlan, lanes: ["server-1of8"], results,
+    confirmations: { p2: { "server-1of8": [stalledIn("p2", "slow.test.ts"), stalledIn("p2", "slow.test.ts")] } },
+  });
+  assert.equal(report.verdict, "regressed");
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [2]);
+});
+
+test("a lane that stalls in another file in a rerun is flaky", () => {
+  const results = { base: firstPass.base, p2: { "server-1of8": stalledIn("p2", "slow.test.ts") } };
+  const report = compareStack({
+    plan: rerunPlan, lanes: ["server-1of8"], results,
+    confirmations: { p2: { "server-1of8": [stalledIn("p2", "slow.test.ts"), stalledIn("p2", "other.test.ts")] } },
+  });
+  assert.equal(report.ok, true);
+});
+
+// A patch that changes only test files the lane does not run cannot change
+// what the lane does. If the tree before it passed the lane with the same
+// files, a lane failure that first shows on it is not its fault (MAC-1783).
+const lanePlan = (patchFiles) => ({
+  ...rerunPlan,
+  trees: rerunPlan.trees.map((tree) =>
+    tree.id === "p2" ? { ...tree, patchFiles } : tree.id === "p1" ? { ...tree, label: "base + patches 1..1" } : tree,
+  ),
+});
+const ran = { "file:vitest|a.test.ts": "passed" };
+const laneStall = () => {
+  const stalled = { ...ran, "lane:server-1of8": "failed" };
+  return {
+    results: {
+      base: { "server-1of8": lane("base", { ...okChecks, ...ran }) },
+      p1: { "server-1of8": lane("p1", { ...okChecks, ...ran }) },
+      p2: { "server-1of8": stalledIn("p2", "a.test.ts", stalled) },
+    },
+    confirmations: { p2: { "server-1of8": [stalledIn("p2", "a.test.ts", stalled), stalledIn("p2", "a.test.ts", stalled)] } },
+  };
+};
+
+test("a lane failure is not blamed on a patch that changes only test files the lane does not run", () => {
+  const report = compareStack({ plan: lanePlan(["other.test.ts"]), lanes: ["server-1of8"], ...laneStall() });
+  assert.equal(report.ok, true);
+  assert.deepEqual(report.culprits, []);
+  assert.deepEqual(report.trees.map((t) => t.status), ["pass", "pass"]);
+  const exit = report.trees[1].flaky.find((r) => r.id === "lane:server-1of8");
+  assert.match(exit.reason, /patch 2 changes no file .* patches 1\.\.1 passed/);
+});
+
+test("a lane failure is still blamed on a patch that changes a file the lane runs or may import", () => {
+  for (const patchFiles of [["a.test.ts"], ["src/a.ts"], ["other.test.ts", "src/a.ts"]]) {
+    const report = compareStack({ plan: lanePlan(patchFiles), lanes: ["server-1of8"], ...laneStall() });
+    assert.deepEqual(report.culprits.map((c) => c.patchIndex), [2], patchFiles.join(","));
+  }
+});
+
+test("a lane failure is still blamed when the tree before ran other files in the lane", () => {
+  const { results, confirmations } = laneStall();
+  results.p1 = { "server-1of8": lane("p1", { ...okChecks, ...ran, "file:vitest|moved.test.ts": "passed" }) };
+  const report = compareStack({ plan: lanePlan(["other.test.ts"]), lanes: ["server-1of8"], results, confirmations });
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [2]);
+});
+
+test("a stall that stopped the run early is not blamed on a patch that only edits a test file the lane does not run", () => {
+  const { results, confirmations } = laneStall();
+  const before = { ...okChecks, ...ran, "file:vitest|later.test.ts": "passed" };
+  results.p1 = { "server-1of8": lane("p1", before) };
+  const plan = (moved) => ({
+    ...lanePlan(["other.test.ts"]),
+    trees: lanePlan(["other.test.ts"]).trees.map((tree) => (tree.id === "p2" ? { ...tree, patchMovedFiles: moved } : tree)),
+  });
+  assert.equal(compareStack({ plan: plan([]), lanes: ["server-1of8"], results, confirmations }).ok, true);
+  // A new or removed test file can move other files to this shard.
+  const moved = compareStack({ plan: plan(["other.test.ts"]), lanes: ["server-1of8"], results, confirmations });
+  assert.deepEqual(moved.culprits.map((c) => c.patchIndex), [2]);
+});
+
+test("parses upstream's stalled-file annotations", () => {
+  const log = [
+    "::error file=server/src/a%2Cb.test.ts,title=Test file stopped making progress::server/src/a,b.test.ts made no progress for 8.1 min",
+    "::error::something else",
+    "\x1b[31m::error file=server/c.test.ts,title=Test file stopped making progress::c\x1b[39m",
+    "::error file=server/c.test.ts,title=Test file stopped making progress::again",
+  ].join("\n");
+  assert.deepEqual(parseStalledFiles(log), ["server/c.test.ts", "server/src/a,b.test.ts"]);
+});
+
 test("missing reruns keep the regression and make the gate incomplete", () => {
   const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, confirmations: {}, phase: "bisect" });
   assert.equal(report.ok, false);
@@ -496,6 +607,8 @@ test("a stack with an empty base and no upstream port is still based on the newe
   assert.equal(run.status, 0, run.stderr);
   assert.equal(run.plan.baseRef, "v1.0.0");
   assert.equal(run.plan.trees.length, 4);
+  assert.deepEqual(run.plan.trees.map((tree) => tree.patchFiles), [[], ["b.ts"], ["c.ts"], ["d.ts"]]);
+  assert.deepEqual(run.plan.trees.map((tree) => tree.patchMovedFiles), [[], ["b.ts"], ["c.ts"], ["d.ts"]]);
 });
 
 // Base results from one Node version must not stand in for another: a runner
