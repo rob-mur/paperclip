@@ -1698,12 +1698,14 @@ export function ConfigurationTab({
   const canCreateSkills = agent.permissions?.canCreateSkills !== false;
   const canAssignTasks = Boolean(agent.access?.canAssignTasks);
   const canInstallPlugins = Boolean(agent.access?.canInstallPlugins);
+  const canConfigureAgentHostCommands = Boolean(agent.access?.canConfigureAgentHostCommands);
+  const canRetryTasks = Boolean(agent.access?.canRetryTasks);
   const { data: boardAccess } = useQuery({
     queryKey: queryKeys.access.currentBoardAccess,
     queryFn: () => accessApi.getCurrentBoardAccess(),
   });
-  // Only an instance admin can change the plugin-install grant; the server
-  // refuses the change from anyone else.
+  // Only an instance admin can change the plugin-install, host-command and Retry
+  // grants; the server refuses the change from anyone else.
   const canManagePluginInstall =
     boardAccess?.source === "local_implicit" || boardAccess?.isInstanceAdmin === true;
   const taskAssignSource = agent.access?.taskAssignSource ?? "none";
@@ -1845,6 +1847,51 @@ export function ConfigurationTab({
                   canCreateSkills,
                   canAssignTasks,
                   canInstallPlugins: !canInstallPlugins,
+                })
+              }
+              disabled={updatePermissions.isPending || !canManagePluginInstall}
+            />
+          </div>
+          <div className="flex min-h-11 items-center justify-between gap-4 px-(--agent-detail-module-inset) py-2 text-sm">
+            <div className="space-y-1">
+              <div>Can configure any agent, host commands included</div>
+              <p className="text-xs text-muted-foreground">
+                {canManagePluginInstall
+                  ? "Lets this agent change any agent's settings in this company, including commands, arguments, environment and workspace commands that run on the server. Off unless you turn it on here."
+                  : "Lets this agent change any agent's settings, including commands that run on the server. Only an instance admin can change this."}
+              </p>
+            </div>
+            <ToggleSwitch
+              checked={canConfigureAgentHostCommands}
+              onCheckedChange={() =>
+                updatePermissions.mutate({
+                  canCreateAgents,
+                  canCreateSkills,
+                  canAssignTasks,
+                  canConfigureAgentHostCommands: !canConfigureAgentHostCommands,
+                })
+              }
+              disabled={updatePermissions.isPending || !canManagePluginInstall}
+            />
+          </div>
+          <div className="flex min-h-11 items-center justify-between gap-4 px-(--agent-detail-module-inset) py-2 text-sm">
+            <div className="space-y-1">
+              <div>Can press Retry on tasks</div>
+              <p className="text-xs text-muted-foreground">
+                {canManagePluginInstall
+                  ? "Lets this agent press Retry on a stopped task, as you. Your access applies, at most 3 times per task a day. Chat tasks stay yours."
+                  : "Lets this agent press Retry on a stopped task, as the person who turned this on. Only an instance admin can change this."}
+              </p>
+            </div>
+            <ToggleSwitch
+              aria-label="Can press Retry on tasks"
+              checked={canRetryTasks}
+              onCheckedChange={() =>
+                updatePermissions.mutate({
+                  canCreateAgents,
+                  canCreateSkills,
+                  canAssignTasks,
+                  canRetryTasks: !canRetryTasks,
                 })
               }
               disabled={updatePermissions.isPending || !canManagePluginInstall}
