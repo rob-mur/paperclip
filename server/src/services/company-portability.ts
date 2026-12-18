@@ -3580,6 +3580,8 @@ export function parseGitHubSourceUrl(rawUrl: string) {
 }
 
 
+const ADMIN_ONLY_AGENT_GRANT_KEYS: ReadonlySet<string> = new Set(["plugins:install", "agents:configure_host_commands"]);
+
 export function companyPortabilityService(db: Db, storage?: StorageService) {
   const companies = companyService(db);
   const agents = agentService(db);
@@ -3602,10 +3604,11 @@ export function companyPortabilityService(db: Db, storage?: StorageService) {
     permissionGrants: PortableAgentPermissionGrant[],
     grantedByUserId: string | null,
   ) {
-    // An instance admin must turn on plugins:install for each agent by name.
-    // An import saves grants with the importer's user ID, so an admin's import
-    // would otherwise turn it on for every agent in the package.
-    const importable = permissionGrants.filter((grant) => grant.permissionKey !== "plugins:install");
+    // An instance admin must turn on plugins:install and
+    // agents:configure_host_commands for each agent by name. An import saves
+    // grants with the importer's user ID, so an admin's import would otherwise
+    // turn them on for every agent in the package.
+    const importable = permissionGrants.filter((grant) => !ADMIN_ONLY_AGENT_GRANT_KEYS.has(grant.permissionKey));
     if (importable.length === 0) return;
     await access.ensureMembership(companyId, "agent", agentId, "member", "active");
     for (const grant of importable) {

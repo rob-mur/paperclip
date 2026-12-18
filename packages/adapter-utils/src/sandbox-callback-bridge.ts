@@ -148,6 +148,10 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "GET", path: /^\/api\/agents\/[^/]+\/skills$/ },
   { method: "POST", path: /^\/api\/agents\/[^/]+\/skills\/sync$/ },
   { method: "PATCH", path: /^\/api\/agents\/[^/]+\/instructions-path$/ },
+  // Update an agent's config. The server's permission checks decide what an
+  // agent may change: host-command settings need an explicit
+  // agents:configure_host_commands grant, which no agent holds by default.
+  { method: "PATCH", path: /^\/api\/agents\/[^/]+$/ },
   // Instruction files. The controller checks agent read access, and saves need
   // agent_instructions:update plus the protected-change consent gate.
   { method: "GET", path: /^\/api\/agents\/[^/]+\/instructions-bundle$/ },

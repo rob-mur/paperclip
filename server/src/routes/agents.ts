@@ -530,6 +530,8 @@ async function withHireRunLock<T>(key: string, fn: () => Promise<T>): Promise<T>
   }
 }
 
+const AGENT_HOST_COMMAND_GRANT_KEY = "agents:configure_host_commands" as const;
+
 export function agentRoutes(
   db: Db,
   options: {
@@ -1335,12 +1337,18 @@ export function agentRoutes(
     const canInstallPlugins = pluginInstallGrant
       ? await access.isInstanceAdmin(pluginInstallGrant.grantedByUserId)
       : false;
+    // Same rule for the host-command grant: on only while PATCH would accept it.
+    const hostCommandGrant = grants.find((grant) => grant.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY);
+    const canConfigureAgentHostCommands = hostCommandGrant
+      ? await access.isInstanceAdmin(hostCommandGrant.grantedByUserId)
+      : false;
 
     if (agent.role === "ceo") {
       return {
         canAssignTasks: true,
         taskAssignSource: "ceo_role" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
         membership,
         grants,
       };
@@ -1351,6 +1359,7 @@ export function agentRoutes(
         canAssignTasks: true,
         taskAssignSource: "agent_creator" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
         membership,
         grants,
       };
@@ -1361,6 +1370,7 @@ export function agentRoutes(
         canAssignTasks: true,
         taskAssignSource: "explicit_grant" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
         membership,
         grants,
       };
@@ -1371,6 +1381,7 @@ export function agentRoutes(
         canAssignTasks: true,
         taskAssignSource: "simple_default" as const,
         canInstallPlugins,
+        canConfigureAgentHostCommands,
         membership,
         grants,
       };
@@ -1380,6 +1391,7 @@ export function agentRoutes(
       canAssignTasks: false,
       taskAssignSource: "none" as const,
       canInstallPlugins,
+      canConfigureAgentHostCommands,
       membership,
       grants,
     };
@@ -2731,16 +2743,43 @@ export function agentRoutes(
     req: Request,
     adapterConfig: Record<string, unknown>,
     path = "adapterConfig",
+    allowHostCommands = false,
   ) {
     if (req.actor.type === "agent" && hasOwn(adapterConfig, "homeMode"))
       throw forbidden("Only an operator can configure Runner homeMode.");
     if (req.actor.type === "agent" && ["dotAttachmentAccess", "dotWorkspaceAccess", "dotBindingId", "externalBindingId", "museBindingId", "museGeneration", "museConnection"].some(key => hasOwn(adapterConfig, key)))
       throw forbidden("Only an operator can configure external-agent pairing, attachment access, or workspace access.");
     assertNoAgentInstructionsConfigMutation(req, adapterConfig, path);
+    if (allowHostCommands) return;
     assertNoAgentHostWorkspaceCommandMutation(
       req,
       collectAgentAdapterWorkspaceCommandPaths(adapterConfig, path),
     );
+  }
+
+  /**
+   * True when the agent actor may set host-command settings (local adapter
+   * command, args, extraArgs, cwd, env and workspace strategy commands) on
+   * any agent in its company through PATCH /agents/:id. It needs all of:
+   * - an explicit agents:configure_host_commands grant. No role, default or
+   *   company import gives it;
+   * - the user who saved the grant is still an instance admin;
+   * - a standard agent key (skill_test and task_bridge keys never qualify);
+   * - when the run or key has a responsible user, that user is an instance
+   *   admin too.
+   * Otherwise the agent gets the same refusals as an agent without the grant.
+   */
+  async function agentMayConfigureHostCommands(req: Request, companyId: string): Promise<boolean> {
+    if (req.actor.type !== "agent") return false;
+    const { agentId, keyScope } = req.actor;
+    if (!agentId || req.actor.companyId !== companyId) return false;
+    if (keyScope && keyScope.kind !== "standard") return false;
+    const grants = await access.listPrincipalGrants(companyId, "agent", agentId);
+    const grant = grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY);
+    if (!grant || !(await access.isInstanceAdmin(grant.grantedByUserId))) return false;
+    const responsibleUserId = req.actor.onBehalfOfUserId?.trim();
+    if (responsibleUserId && !(await access.isInstanceAdmin(responsibleUserId))) return false;
+    return true;
   }
 
   function assertNoAgentProcessAdapterMutation(req: Request, adapterType: string, mutatesConfiguration: boolean) {
@@ -2795,7 +2834,9 @@ export function agentRoutes(
     adapterConfig: Record<string, unknown>,
     allowPlainCredentials = false,
     harnessConfig = adapterConfig,
+    allowHostCommands = false,
   ) {
+    if (allowHostCommands) return;
     if (req.actor.type !== "agent" || (!adapterType.endsWith("_local") && adapterType !== "paperclip_runner")) return;
     const harness = agentHarnessType(adapterType, harnessConfig);
     const changedKeys = LOCAL_ADAPTER_HOST_COMMAND_KEYS.filter((key) =>
@@ -5191,6 +5232,9 @@ export function agentRoutes(
     // Plugin install runs code on the host for the whole instance, so only an
     // instance admin may grant or remove it. No agent may, including the CEO.
     if (typeof req.body.canInstallPlugins === "boolean") assertInstanceAdmin(req);
+    // The host-command grant lets an agent set commands that run on the host
+    // for any agent, so it is instance-admin-only too.
+    if (typeof req.body.canConfigureAgentHostCommands === "boolean") assertInstanceAdmin(req);
 
     if (req.actor.type === "agent") {
       const actorAgent = req.actor.agentId ? await svc.getById(req.actor.agentId) : null;
@@ -5224,7 +5268,10 @@ export function agentRoutes(
         } }
       : req.body;
     // canInstallPlugins is a grant, not a saved permissions field.
-    const { canInstallPlugins, ...storedPermissionsPatch } = permissionsPatch as typeof permissionsPatch & { canInstallPlugins?: boolean };
+    const { canInstallPlugins, canConfigureAgentHostCommands, ...storedPermissionsPatch } = permissionsPatch as typeof permissionsPatch & {
+      canInstallPlugins?: boolean;
+      canConfigureAgentHostCommands?: boolean;
+    };
     const agent = await svc.updatePermissions(id, storedPermissionsPatch, { actorAgentId: req.actor.type === "agent" ? req.actor.agentId : null });
     if (!agent) {
       res.status(404).json({ error: "Agent not found" });
@@ -5259,6 +5306,17 @@ export function agentRoutes(
       );
     }
 
+    if (typeof canConfigureAgentHostCommands === "boolean") {
+      await access.setPrincipalPermission(
+        agent.companyId,
+        "agent",
+        agent.id,
+        AGENT_HOST_COMMAND_GRANT_KEY,
+        canConfigureAgentHostCommands,
+        req.actor.type === "board" ? (req.actor.userId ?? null) : null,
+      );
+    }
+
     const actor = getActorInfo(req);
     await logActivity(db, {
       companyId: agent.companyId,
@@ -5275,6 +5333,7 @@ export function agentRoutes(
         canCreateSkills: agent.permissions?.canCreateSkills ?? true,
         canAssignTasks: effectiveCanAssignTasks,
         ...(typeof canInstallPlugins === "boolean" ? { canInstallPlugins } : {}),
+        ...(typeof canConfigureAgentHostCommands === "boolean" ? { canConfigureAgentHostCommands } : {}),
         trustPreset: agent.permissions?.trustPreset ?? "standard",
       },
     });
@@ -5760,13 +5819,15 @@ export function agentRoutes(
     // from the patch so it never reaches the update values.
     const applyStoredClaudeLogin = patchData.applyStoredClaudeLogin === true;
     delete patchData.applyStoredClaudeLogin;
+    const hostCommandsAllowed = (hasOwn(patchData, "adapterConfig") || hasOwn(patchData, "adapterType"))
+      && await agentMayConfigureHostCommands(req, existing.companyId);
     if (hasOwn(patchData, "adapterConfig")) {
       const adapterConfig = asRecord(patchData.adapterConfig);
       if (!adapterConfig) {
         res.status(422).json({ error: "adapterConfig must be an object" });
         return;
       }
-      assertNoAgentAdapterConfigMutation(req, adapterConfig);
+      assertNoAgentAdapterConfigMutation(req, adapterConfig, "adapterConfig", hostCommandsAllowed);
       const changingInstructionsConfig = adapterConfigTouchesInstructionsConfig(adapterConfig);
       if (changingInstructionsConfig) {
         await assertCanManageInstructionsPath(req, existing);
@@ -5888,6 +5949,7 @@ export function agentRoutes(
           changingAdapterType ? rawEffectiveAdapterConfig : (requestedAdapterConfig ?? {}),
           false,
           rawEffectiveAdapterConfig,
+          hostCommandsAllowed,
         );
       }
       const existingRunnerProvider =

@@ -1590,6 +1590,7 @@ describe("sandbox callback bridge", () => {
       { method: "GET", path: "/api/agents/agent-1/skills" },
       { method: "POST", path: "/api/agents/agent-1/skills/sync" },
       { method: "PATCH", path: "/api/agents/agent-1/instructions-path" },
+      { method: "PATCH", path: "/api/agents/agent-1" },
       { method: "GET", path: "/api/agents/agent-1/instructions-bundle" },
       { method: "GET", path: "/api/agents/agent-1/instructions-bundle/file" },
       { method: "PUT", path: "/api/agents/agent-1/instructions-bundle/file" },
@@ -1690,8 +1691,11 @@ describe("sandbox callback bridge", () => {
       // grows new actions later.
       { method: "POST", path: "/api/execution-workspaces/ws-1/runtime-services/delete" },
       { method: "POST", path: "/api/companies/co-1/agents" },
-      // Skill create is allowed; agent edits and skill sub-resources are not.
-      { method: "PATCH", path: "/api/agents/agent-1" },
+      // Skill create is allowed; skill sub-resources are not. Agent config
+      // edits are allowed only on the bare agent route.
+      { method: "PATCH", path: "/api/agents/agent-1/extra" },
+      { method: "PUT", path: "/api/agents/agent-1" },
+      { method: "DELETE", path: "/api/agents/agent-1" },
       { method: "POST", path: "/api/companies/co-1/skills/skill-1" },
       { method: "PATCH", path: "/api/companies/co-1/skills/skill-1" },
       { method: "DELETE", path: "/api/companies/co-1/skills/skill-1" },
