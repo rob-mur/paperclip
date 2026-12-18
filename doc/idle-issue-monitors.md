@@ -76,7 +76,9 @@ timeout and never follows a redirect.
 The server reads the targets of all due monitors before it dispatches them, at
 most 4 monitors at a time. The reads share one 30 second limit. A read that has
 not finished, or has not started, at that limit fails. A slow forge therefore
-delays a tick by at most 30 seconds.
+delays a tick by at most 30 seconds. In one tick the server reads each
+`{forge, repo, pr}` only once. Monitors that list the same target, or a monitor
+that lists it twice, share that one read.
 
 ### When a check is skipped
 
@@ -128,6 +130,17 @@ The fingerprints from the last wake are stored in
 | `PAPERCLIP_MONITOR_GITHUB_TOKEN` | GitHub token, sent as `Authorization: Bearer` |
 | `PAPERCLIP_MONITOR_GITLAB_TOKEN` | GitLab token, sent as `PRIVATE-TOKEN` |
 | `PAPERCLIP_MONITOR_FORGEJO_TOKEN` | Forgejo token, sent as `Authorization: token` |
+| `PAPERCLIP_MONITOR_GITHUB_REPOS` | GitHub repos the server may read |
+| `PAPERCLIP_MONITOR_GITLAB_REPOS` | GitLab projects the server may read |
+| `PAPERCLIP_MONITOR_FORGEJO_REPOS` | Forgejo repos the server may read |
 
 A base URL must use `http` or `https` and must not contain credentials, a query
 or a fragment. A forge with no token set is read unauthenticated.
+
+A repo list holds entries separated by commas or spaces. An entry is a full
+repo path (`acme/app`) or a namespace followed by `/*` (`acme/*`, which also
+covers `acme/sub/app`). Matching ignores case. The server reads a target only
+when its repo matches an entry for its forge. For any other target it sends no
+request, and the check wakes the agent. With no list set, every target of that
+forge wakes the agent. So a person or agent who can edit a task cannot use the
+server's forge token to read a repo that the operator did not list.
