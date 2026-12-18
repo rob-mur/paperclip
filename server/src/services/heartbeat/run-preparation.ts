@@ -306,6 +306,7 @@ function assertLowTrustEnvConfigAllowed(envValue: unknown, source: string) {
 export async function resolveExecutionRunAdapterConfig(input: {
   db?: Db;
   managedAiCredentials?: boolean;
+  useSshHostAuth?: boolean;
   companyId: string;
   agentId?: string | null;
   adapterType?: string | null;
@@ -615,9 +616,12 @@ export async function resolveExecutionRunAdapterConfig(input: {
   // adapter can probe once the sandbox is up — and on managed cloud hosts a
   // host-side login never exists at all. The adapter's execute-time gate
   // remains the authority there; it probes the sandbox before failing.
+  // With SSH host authentication, the adapter checks the remote Codex home
+  // when it prepares the run. The controller's Codex login is irrelevant.
   if (
     !input.managedAiCredentials && (input.adapterType ?? null) === "codex_local" &&
-    (input.environmentDriver ?? null) !== "sandbox"
+    (input.environmentDriver ?? null) !== "sandbox" &&
+    !(input.environmentDriver === "ssh" && input.useSshHostAuth)
   ) {
     const resolvedEnv = parseObject(resolvedConfig.env);
     const readiness = await evaluateCodexCredentialReadiness({
