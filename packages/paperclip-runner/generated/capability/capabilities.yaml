@@ -2,135 +2,117 @@
   "schemaVersion": 1,
   "rows": [
     {
-      "id": "skill:skills/paperclip/SKILL.md:10",
+      "id": "skill:skills/paperclip/SKILL.md:6",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L10:paperclip-skill",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L6:paperclip-skill",
       "heading": "Paperclip Skill",
       "primaryDisposition": "optional_agent_tool",
       "semanticOperation": "scoped_discovery",
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:14",
+      "id": "skill:skills/paperclip/SKILL.md:10",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L14:terminology",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L10:terminology",
       "heading": "Terminology",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:20",
+      "id": "skill:skills/paperclip/SKILL.md:16",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L20:authentication",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L16:authentication",
       "heading": "Authentication",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:32",
+      "id": "skill:skills/paperclip/SKILL.md:28",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L32:less-common-workflows",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L28:less-common-workflows",
       "heading": "Less Common Workflows",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:54",
+      "id": "skill:skills/paperclip/SKILL.md:50",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L54:the-heartbeat-procedure",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L50:the-heartbeat-procedure",
       "heading": "The Heartbeat Procedure",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:205",
+      "id": "skill:skills/paperclip/SKILL.md:63",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L205:status-quick-guide",
-      "heading": "Status Quick Guide",
-      "primaryDisposition": "control_plane_owned",
-      "semanticOperation": "runtime_reconciliation",
-      "expectedMockState": "runtime_decision_record"
-    },
-    {
-      "id": "skill:skills/paperclip/SKILL.md:215",
-      "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L215:monitors-and-watchers-say-only-what-you-actually-scheduled",
-      "heading": "Monitors and Watchers (say only what you actually scheduled)",
-      "primaryDisposition": "control_plane_owned",
-      "semanticOperation": "runtime_reconciliation",
-      "expectedMockState": "runtime_decision_record"
-    },
-    {
-      "id": "skill:skills/paperclip/SKILL.md:236",
-      "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L236:issue-dependencies-blockers",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L63:issue-dependencies-blockers",
       "heading": "Issue Dependencies (Blockers)",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:261",
+      "id": "skill:skills/paperclip/SKILL.md:88",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L261:issue-thread-interactions",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L88:issue-thread-interactions",
       "heading": "Issue-Thread Interactions",
       "primaryDisposition": "always_agent_tool",
       "semanticOperation": "request_human_input",
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:293",
+      "id": "skill:skills/paperclip/SKILL.md:92",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L293:critical-rules",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L92:critical-rules",
       "heading": "Critical Rules",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:314",
+      "id": "skill:skills/paperclip/SKILL.md:113",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L314:comment-style-required",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L113:comment-style-required",
       "heading": "Comment Style (Required)",
       "primaryDisposition": "always_agent_tool",
       "semanticOperation": "report_progress",
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:350",
+      "id": "skill:skills/paperclip/SKILL.md:149",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L350:update",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L149:update",
       "heading": "Update",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:360",
+      "id": "skill:skills/paperclip/SKILL.md:159",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L360:task-documents-and-plans",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L159:task-documents-and-plans",
       "heading": "Task Documents and Plans",
       "primaryDisposition": "always_agent_tool",
       "semanticOperation": "write_document",
       "expectedMockState": "operation_result"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:365",
+      "id": "skill:skills/paperclip/SKILL.md:164",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L365:key-endpoints-hot-routes",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L164:key-endpoints-hot-routes",
       "heading": "Key Endpoints (Hot Routes)",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
       "expectedMockState": "runtime_decision_record"
     },
     {
-      "id": "skill:skills/paperclip/SKILL.md:395",
+      "id": "skill:skills/paperclip/SKILL.md:194",
       "kind": "skill_heading",
-      "sourceAnchor": "skills/paperclip/SKILL.md#L395:full-reference",
+      "sourceAnchor": "skills/paperclip/SKILL.md#L194:full-reference",
       "heading": "Full Reference",
       "primaryDisposition": "control_plane_owned",
       "semanticOperation": "runtime_reconciliation",
@@ -1307,6 +1289,33 @@
       "expectedMockState": "runtime_decision_record"
     },
     {
+      "id": "skill:skills/paperclip/references/heartbeat.md:1",
+      "kind": "skill_heading",
+      "sourceAnchor": "skills/paperclip/references/heartbeat.md#L1:the-heartbeat-procedure",
+      "heading": "The Heartbeat Procedure",
+      "primaryDisposition": "control_plane_owned",
+      "semanticOperation": "runtime_reconciliation",
+      "expectedMockState": "runtime_decision_record"
+    },
+    {
+      "id": "skill:skills/paperclip/references/heartbeat.md:154",
+      "kind": "skill_heading",
+      "sourceAnchor": "skills/paperclip/references/heartbeat.md#L154:status-quick-guide",
+      "heading": "Status Quick Guide",
+      "primaryDisposition": "control_plane_owned",
+      "semanticOperation": "runtime_reconciliation",
+      "expectedMockState": "runtime_decision_record"
+    },
+    {
+      "id": "skill:skills/paperclip/references/heartbeat.md:164",
+      "kind": "skill_heading",
+      "sourceAnchor": "skills/paperclip/references/heartbeat.md#L164:monitors-and-watchers-say-only-what-you-actually-scheduled",
+      "heading": "Monitors and Watchers (say only what you actually scheduled)",
+      "primaryDisposition": "control_plane_owned",
+      "semanticOperation": "runtime_reconciliation",
+      "expectedMockState": "runtime_decision_record"
+    },
+    {
       "id": "skill:skills/paperclip/references/issue-documents.md:1",
       "kind": "skill_heading",
       "sourceAnchor": "skills/paperclip/references/issue-documents.md#L1:issue-documents-through-the-api",
@@ -1340,6 +1349,15 @@
       "heading": "Task Documents and Deliverables",
       "primaryDisposition": "always_agent_tool",
       "semanticOperation": "write_document",
+      "expectedMockState": "operation_result"
+    },
+    {
+      "id": "skill:skills/paperclip/references/interactions.md:1",
+      "kind": "skill_heading",
+      "sourceAnchor": "skills/paperclip/references/interactions.md#L1:issue-thread-interactions",
+      "heading": "Issue-Thread Interactions",
+      "primaryDisposition": "always_agent_tool",
+      "semanticOperation": "request_human_input",
       "expectedMockState": "operation_result"
     },
     {
