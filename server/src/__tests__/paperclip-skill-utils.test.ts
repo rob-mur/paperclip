@@ -414,7 +414,7 @@ describe("paperclip skill utils", () => {
     for (const file of files) {
       const block = splitFrontmatterBlock(await fs.readFile(file, "utf8"));
       const description = parseFrontmatterFields(block.frontmatterText ?? "").description;
-      expect(typeof description, file).toBe("string");
+      if (typeof description !== "string") throw new Error(`${file}: description is not a string`);
       expect(description.length, file).toBeLessThanOrEqual(100);
       expect(description, file).toMatch(/^Use /);
     }
