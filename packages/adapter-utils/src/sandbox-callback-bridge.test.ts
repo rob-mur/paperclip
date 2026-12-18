@@ -1627,6 +1627,7 @@ describe("sandbox callback bridge", () => {
       { method: "GET", path: "/api/agents/agent-1/skills" },
       { method: "POST", path: "/api/agents/agent-1/skills/sync" },
       { method: "PATCH", path: "/api/agents/agent-1/instructions-path" },
+      { method: "PATCH", path: "/api/agents/agent-1" },
       { method: "GET", path: "/api/agents/agent-1/instructions-bundle" },
       { method: "GET", path: "/api/agents/agent-1/instructions-bundle/file" },
       { method: "PUT", path: "/api/agents/agent-1/instructions-bundle/file" },
@@ -1652,6 +1653,8 @@ describe("sandbox callback bridge", () => {
       { method: "POST", path: "/api/companies/co-1/email/send" },
       // Create a company skill (MAC-89).
       { method: "POST", path: "/api/companies/co-1/skills" },
+      // Save a company skill file (MAC-1782).
+      { method: "PATCH", path: "/api/companies/co-1/skills/skill-1/files" },
       // Hire skill (paperclip-create-agent): discovery + submit + issue linking
       { method: "GET", path: "/llms/agent-configuration.txt" },
       { method: "GET", path: "/llms/agent-configuration/claude_local.txt" },
@@ -1674,6 +1677,8 @@ describe("sandbox callback bridge", () => {
       { method: "PUT", path: "/api/issues/issue-1/documents/plan" },
       { method: "POST", path: "/api/issues/issue-1/checkout" },
       { method: "POST", path: "/api/issues/issue-1/release" },
+      // Press Retry with a board user's tasks:retry grant (MAC-1782).
+      { method: "POST", path: "/api/issues/issue-1/retry" },
       { method: "PATCH", path: "/api/issues/issue-1" },
       { method: "GET", path: "/api/issues/issue-1/approvals" },
       { method: "GET", path: "/api/issues/issue-1/work-products" },
@@ -1769,11 +1774,18 @@ describe("sandbox callback bridge", () => {
       // grows new actions later.
       { method: "POST", path: "/api/execution-workspaces/ws-1/runtime-services/delete" },
       { method: "POST", path: "/api/companies/co-1/agents" },
-      // Skill create is allowed; agent edits and skill sub-resources are not.
-      { method: "PATCH", path: "/api/agents/agent-1" },
+      // Skill create is allowed; skill sub-resources are not. Agent config
+      // edits are allowed only on the bare agent route.
+      { method: "PATCH", path: "/api/agents/agent-1/extra" },
+      { method: "PUT", path: "/api/agents/agent-1" },
+      { method: "DELETE", path: "/api/agents/agent-1" },
       { method: "POST", path: "/api/companies/co-1/skills/skill-1" },
       { method: "PATCH", path: "/api/companies/co-1/skills/skill-1" },
       { method: "DELETE", path: "/api/companies/co-1/skills/skill-1" },
+      // Only the file save is allowed on the skill files route.
+      { method: "PUT", path: "/api/companies/co-1/skills/skill-1/files" },
+      { method: "DELETE", path: "/api/companies/co-1/skills/skill-1/files" },
+      { method: "PATCH", path: "/api/companies/co-1/skills/skill-1/files/extra" },
       // Workspace create is allowed; project edits and workspace sub-resources are not.
       { method: "PATCH", path: "/api/projects/proj-1" },
       { method: "PATCH", path: "/api/projects/proj-1/workspaces/ws-1" },
@@ -1784,6 +1796,9 @@ describe("sandbox callback bridge", () => {
       { method: "GET", path: "/llms/secrets.txt" },
       { method: "POST", path: "/api/companies/co-1/agent-hires/ap-1" },
       { method: "POST", path: "/api/issues/issue-1/approvals/ap-1" },
+      // Only POST on the bare retry route.
+      { method: "POST", path: "/api/issues/x/retry/extra" },
+      { method: "GET", path: "/api/issues/issue-1/retry" },
       { method: "POST", path: "/api/agents/agent-1/pause" },
       { method: "POST", path: "/api/agents/agent-1/terminate" },
       { method: "POST", path: "/api/agents/agent-1/keys" },

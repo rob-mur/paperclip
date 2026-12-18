@@ -148,6 +148,10 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "GET", path: /^\/api\/agents\/[^/]+\/skills$/ },
   { method: "POST", path: /^\/api\/agents\/[^/]+\/skills\/sync$/ },
   { method: "PATCH", path: /^\/api\/agents\/[^/]+\/instructions-path$/ },
+  // Update an agent's config. The server's permission checks decide what an
+  // agent may change: host-command settings need an explicit
+  // agents:configure_host_commands grant, which no agent holds by default.
+  { method: "PATCH", path: /^\/api\/agents\/[^/]+$/ },
   // Instruction files. The controller checks agent read access, and saves need
   // agent_instructions:update plus the protected-change consent gate.
   { method: "GET", path: /^\/api\/agents\/[^/]+\/instructions-bundle$/ },
@@ -173,6 +177,10 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "POST", path: /^\/api\/companies\/[^/]+\/skills$/ },
   { method: "GET", path: /^\/api\/companies\/[^/]+\/skills\/[^/]+$/ },
   { method: "GET", path: /^\/api\/companies\/[^/]+\/skills\/[^/]+\/files$/ },
+  // Save a company skill file. The server allows an agent under a deny
+  // policy only with skills:create or an explicit
+  // agents:configure_host_commands grant (MAC-1782).
+  { method: "PATCH", path: /^\/api\/companies\/[^/]+\/skills\/[^/]+\/files$/ },
   { method: "GET", path: /^\/api\/companies\/[^/]+\/summary-slots\/[^/]+\/[^/]+$/ },
   { method: "GET", path: /^\/api\/companies\/[^/]+\/summary-slots\/[^/]+\/[^/]+\/revisions$/ },
   { method: "PUT", path: /^\/api\/companies\/[^/]+\/summary-slots\/[^/]+\/[^/]+$/ },
@@ -220,6 +228,10 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "PUT", path: /^\/api\/issues\/[^/]+\/documents\/[^/]+$/ },
   { method: "POST", path: /^\/api\/issues\/[^/]+\/checkout$/ },
   { method: "POST", path: /^\/api\/issues\/[^/]+\/release$/ },
+  // Press Retry on a stopped task. The server lets an agent through only with
+  // an unscoped tasks:retry grant a board user saved, and the Retry runs as
+  // that user (MAC-1782).
+  { method: "POST", path: /^\/api\/issues\/[^/]+\/retry$/ },
   { method: "PATCH", path: /^\/api\/issues\/[^/]+$/ },
   { method: "GET", path: /^\/api\/issues\/[^/]+\/approvals$/ },
 
