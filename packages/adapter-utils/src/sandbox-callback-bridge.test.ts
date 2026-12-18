@@ -1637,6 +1637,8 @@ describe("sandbox callback bridge", () => {
       { method: "PUT", path: "/api/issues/issue-1/documents/plan" },
       { method: "POST", path: "/api/issues/issue-1/checkout" },
       { method: "POST", path: "/api/issues/issue-1/release" },
+      // Press Retry with a board user's tasks:retry grant (MAC-1782).
+      { method: "POST", path: "/api/issues/issue-1/retry" },
       { method: "PATCH", path: "/api/issues/issue-1" },
       { method: "GET", path: "/api/issues/issue-1/approvals" },
       { method: "GET", path: "/api/issues/issue-1/work-products" },
@@ -1715,6 +1717,9 @@ describe("sandbox callback bridge", () => {
       { method: "GET", path: "/llms/secrets.txt" },
       { method: "POST", path: "/api/companies/co-1/agent-hires/ap-1" },
       { method: "POST", path: "/api/issues/issue-1/approvals/ap-1" },
+      // Only POST on the bare retry route.
+      { method: "POST", path: "/api/issues/x/retry/extra" },
+      { method: "GET", path: "/api/issues/issue-1/retry" },
       { method: "POST", path: "/api/agents/agent-1/pause" },
       { method: "POST", path: "/api/agents/agent-1/terminate" },
       { method: "POST", path: "/api/agents/agent-1/keys" },
