@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { compareLane, compareStack, renderSummary } from "./compare-lib.mjs";
+import { BISECT_PROBES, BISECT_ROUNDS, compareLane, compareStack, renderSummary } from "./compare-lib.mjs";
 import { orderSpecs } from "./file-order-preload.mjs";
 import { selectionManifest } from "./lanes.mjs";
 import { parseChangedLines, parseFileOrder, parsePolicyFindings, parseProfile, parseStalledFiles, parseTscErrors } from "./parse.mjs";
@@ -207,10 +207,13 @@ test("a regression absent on the earlier prefix is blamed on the last patch", ()
   assert.deepEqual(report.trees.map((t) => t.status), ["pass", "regressed"]);
 });
 
-test("a missing bisect result makes the gate incomplete", () => {
+test("a missing bisect result leaves the regression unattributed and the summary names the unchecked patches", () => {
   const report = compareStack({ plan: rerunPlan, lanes: ["server-1of8"], results: firstPass, confirmations: twoFails });
-  assert.ok(report.incomplete.includes("p1/server-1of8"));
-  assert.equal(report.trees[0].status, "incomplete");
+  assert.equal(report.verdict, "regressed");
+  assert.deepEqual(report.culprits, []);
+  assert.deepEqual(report.unresolved.map((r) => [r.id, r.from, r.to, r.unchecked]), [["test:vitest|a.test.ts|x", 1, 2, [1]]]);
+  assert.equal(report.trees[0].status, "not-run");
+  assert.match(renderSummary(report), /Not narrowed to one patch.*\n- server-1of8: `test a.test.ts › x`.*introduced by one of patches 1–2; not checked: patches 1\n/);
 });
 
 test("a prefix failure that is gone on the whole stack is not blamed", () => {
@@ -410,18 +413,12 @@ test("a test that moved to another shard is compared with its base result", () =
   assert.deepEqual(report.toConfirm.map((t) => t.lane), ["server-2of2"]);
 });
 
-test("bisect runs every shard of the group and finds a test that moved shards", () => {
-  const ok1 = { [x]: "passed", "lane:server-1of2": "passed" };
+test("bisect runs only the regressed shard, with the whole stack's files, and finds a test that moved shards", () => {
   const results = {
     base: {
-      "server-1of2": shardLane("server-1of2", "base", ok1),
+      "server-1of2": shardLane("server-1of2", "base", { [x]: "passed", "lane:server-1of2": "passed" }),
       "server-2of2": shardLane("server-2of2", "base", { "lane:server-2of2": "passed" }),
       chat: shardLane("chat", "base", { "lane:chat": "passed" }),
-    },
-    // On p1 the test is still in shard 1 and already fails there.
-    p1: {
-      "server-1of2": shardLane("server-1of2", "p1", { [x]: "failed", "lane:server-1of2": "failed" }),
-      "server-2of2": shardLane("server-2of2", "p1", { "lane:server-2of2": "passed" }),
     },
     // Patch 2 adds a test file, and the test moves to shard 2.
     p2: {
@@ -430,35 +427,74 @@ test("bisect runs every shard of the group and finds a test that moved shards", 
       chat: shardLane("chat", "p2", { "lane:chat": "passed" }),
     },
   };
-  const bad2 = shardLane("server-2of2", "p2", { [x]: "failed", "lane:server-2of2": "failed" });
+  const bad2 = results.p2["server-2of2"];
   const confirmations = { p2: { "server-2of2": [bad2, bad2] } };
-  const bisect = compareStack({ plan: shardPlan, lanes: shards, results, confirmations, phase: "bisect" });
-  assert.deepEqual(bisect.toBisect.map((t) => `${t.tree}/${t.lane}`), ["p1/server-1of2", "p1/server-2of2"]);
-  const report = compareStack({ plan: shardPlan, lanes: shards, results, confirmations });
+  const partitionLanes = ["server-1of2", "server-2of2"];
+  const bisect = compareStack({ plan: shardPlan, lanes: shards, partitionLanes, results, confirmations, phase: "bisect" });
+  assert.deepEqual(bisect.toBisect, [{ tree: "p1", sha: "c1", lane: "server-2of2", filesFrom: "p2" }]);
+  // On p1 the stack's shard-2 files include the test, which already fails.
+  results.p1 = { "server-2of2": shardLane("server-2of2", "p1", { [x]: "failed", "lane:server-2of2": "failed" }) };
+  const report = compareStack({ plan: shardPlan, lanes: shards, partitionLanes, results, confirmations });
   assert.equal(report.verdict, "regressed");
   assert.deepEqual(report.culprits.map((c) => [c.patchIndex, c.introduced]), [[1, 1]]);
-  assert.deepEqual(report.trees[0].regressions.map((r) => [r.lane, r.id]), [["server-1of2", x]]);
+  assert.deepEqual(report.trees[0].regressions.map((r) => [r.lane, r.id]), [["server-2of2", x]]);
+  assert.deepEqual(report.unresolved, []);
 });
 
-test("a missing shard of a bisected group makes the gate incomplete", () => {
-  const results = {
-    base: {
-      "server-1of2": shardLane("server-1of2", "base", { [x]: "passed", "lane:server-1of2": "passed" }),
-      "server-2of2": shardLane("server-2of2", "base", { "lane:server-2of2": "passed" }),
-      chat: shardLane("chat", "base", { "lane:chat": "passed" }),
-    },
-    p1: { "server-1of2": shardLane("server-1of2", "p1", { [x]: "failed", "lane:server-1of2": "failed" }) },
-    p2: {
-      "server-1of2": shardLane("server-1of2", "p2", { [x]: "failed", "lane:server-1of2": "failed" }),
-      "server-2of2": shardLane("server-2of2", "p2", { "lane:server-2of2": "passed" }),
-      chat: shardLane("chat", "p2", { "lane:chat": "passed" }),
-    },
-  };
-  const bad = shardLane("server-1of2", "p2", { [x]: "failed", "lane:server-1of2": "failed" });
-  const report = compareStack({ plan: shardPlan, lanes: shards, results, confirmations: { p2: { "server-1of2": [bad, bad] } } });
-  assert.equal(report.verdict, "regressed");
-  assert.ok(report.incomplete.includes("p1/server-2of2"));
-  assert.equal(report.trees[0].status, "incomplete");
+test("bisect names patch 103 of 107 in a few rounds of a few jobs, within the workflow's rounds", () => {
+  const count = 107;
+  const culprit = 103;
+  const trees = [{ id: "base", kind: "base", sha: "b0" }];
+  for (let i = 1; i <= count; i += 1) {
+    trees.push({ id: `p${i}`, kind: "prefix", patchIndex: i, sha: `c${i}`, subject: `patch ${i}`, changedFiles: [], changedLines: {} });
+  }
+  trees.at(-1).whole = true;
+  const plan = { ...rerunPlan, stackSha: `c${count}`, trees };
+  const laneIds = Array.from({ length: 8 }, (_, i) => `server-${i + 1}of8`);
+  const ok = (name, tree) => shardLane(name, tree, { [`lane:${name}`]: "passed" });
+  const results = { base: {}, [`p${count}`]: {} };
+  for (const name of laneIds) {
+    results.base[name] = ok(name, "base");
+    results[`p${count}`][name] = ok(name, `p${count}`);
+  }
+  results.base["server-3of8"].checks[x] = "passed";
+  const bad = (tree) => shardLane("server-7of8", tree, { [x]: "failed", "lane:server-7of8": "failed" });
+  results[`p${count}`]["server-7of8"] = bad(`p${count}`);
+  const confirmations = { [`p${count}`]: { "server-7of8": [bad(`p${count}`), bad(`p${count}`)] } };
+  const args = { plan, lanes: laneIds, partitionLanes: laneIds, results, confirmations };
+  let rounds = 0;
+  let jobs = 0;
+  for (;;) {
+    const { toBisect } = compareStack({ ...args, phase: "bisect" });
+    if (toBisect.length === 0) break;
+    rounds += 1;
+    jobs += toBisect.length;
+    assert.ok(toBisect.length <= BISECT_PROBES);
+    for (const job of toBisect) {
+      assert.equal(job.lane, "server-7of8");
+      const index = Number(job.tree.slice(1));
+      results[job.tree] = { [job.lane]: index >= culprit ? bad(job.tree) : ok(job.lane, job.tree) };
+    }
+  }
+  assert.ok(rounds <= BISECT_ROUNDS, `${rounds} rounds`);
+  assert.ok(jobs <= 20, `${jobs} jobs`);
+  const report = compareStack(args);
+  assert.deepEqual(report.culprits.map((c) => c.patchIndex), [culprit]);
+  assert.deepEqual(report.unresolved, []);
+});
+
+test("the summary names the range a bisect left unchecked when its rounds ran out", () => {
+  const trees = [{ id: "base", kind: "base", sha: "b0" }];
+  for (let i = 1; i <= 50; i += 1) trees.push({ id: `p${i}`, kind: "prefix", patchIndex: i, sha: `c${i}`, subject: `${i}`, changedFiles: [], changedLines: {} });
+  trees.at(-1).whole = true;
+  const plan = { ...rerunPlan, stackSha: "c50", trees };
+  const results = { base: firstPass.base, p50: { "server-1of8": lane("p50", badChecks) } };
+  // One round: patch 20 shows the regression, patch 10 does not.
+  results.p10 = { "server-1of8": lane("p10", okChecks) };
+  results.p20 = { "server-1of8": lane("p20", badChecks) };
+  const report = compareStack({ plan, lanes: ["server-1of8"], results, confirmations: { p50: { "server-1of8": [lane("p50", badChecks), lane("p50", badChecks)] } } });
+  assert.deepEqual(report.unresolved.map((r) => [r.from, r.to, r.unchecked.length]), [[11, 20, 9]]);
+  assert.match(renderSummary(report), /introduced by one of patches 11–20; not checked: patches 11–19\n/);
 });
 
 // A patch that adds a test file moves other files between shards, so a
@@ -543,6 +579,16 @@ test("the base rerun selects the stack lane's files that exist on base, as one s
     lanes: { "general-server-without-chat": { shards: [{ "@paperclipai/server": ["server/src/a.test.ts"] }] } },
   });
   assert.deepEqual(dropped, ["server/src/new.test.ts"]);
+});
+
+test("a probe of a lane that stalled also runs the file it stalled in", () => {
+  const source = { tree: "p2", checks: { ...files("server/src/a.test.ts"), "lane:server-2of8": "failed" }, stalled: ["server/src/slow.test.ts"] };
+  const { manifest } = selectionManifest(
+    { selection: { group: "general-server-without-chat", project: "@paperclipai/server" } },
+    source,
+    { head: "a".repeat(40), exists: () => true },
+  );
+  assert.deepEqual(manifest.lanes["general-server-without-chat"].shards[0]["@paperclipai/server"], ["server/src/a.test.ts", "server/src/slow.test.ts"]);
 });
 
 test("the base rerun runs the stack lane's files in the order the stack started them", () => {

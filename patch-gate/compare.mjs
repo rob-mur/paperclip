@@ -3,13 +3,14 @@
 //
 // Usage: node compare.mjs --plan plan.json --results <dir> [--results <dir>]
 //          --out patch-gate-report.json [--base-from-cache]
-//          [--triage | --bisect --confirm <dir> | --confirm <dir>]
+//          [--triage | --bisect --round <n> --confirm <dir> | --confirm <dir>]
 // Each results dir holds one sub-directory per lane artifact with a result.json.
 //
 // --triage: writes `confirm_matrix` and `confirm_jobs` (the lanes to rerun on
 //   the whole stack) to $GITHUB_OUTPUT. Always exits 0.
-// --bisect --confirm <dir>: judges the reruns, then writes `bisect_matrix` and
-//   `bisect_jobs` (the regressed lanes, on every other prefix). Always exits 0.
+// --bisect --round <n> --confirm <dir>: judges the reruns, then writes
+//   `bisect_matrix` and `bisect_jobs`: the probes of bisect round <n>, from
+//   the results of the rounds before (in the --results dirs). Always exits 0.
 // --confirm <dir> alone: the final verdict. A candidate that does not fail
 //   again in every rerun is flaky and does not count. Exits 1 when a patch
 //   regresses a check or a lane result is missing.
@@ -29,6 +30,7 @@ const { values } = parseArgs({
     triage: { type: "boolean", default: false },
     bisect: { type: "boolean", default: false },
     confirm: { type: "string" },
+    round: { type: "string", default: "1" },
   },
 });
 if (!values.plan || !values.results || !values.out) throw new Error("compare needs --plan, --results and --out");
@@ -112,14 +114,21 @@ if (values.triage) {
     console.log(`  rerun ${target.tree} / ${target.lane}${target.filesFrom ? ` with the files ${target.filesFrom} ran there` : ""}`);
   }
 } else if (values.bisect) {
-  const kept = writeMatrix("bisect", report.toBisect.map((target) => laneJob(target, `lane-${target.tree}-${target.lane}`)));
+  // A probe that left no result is planned again in the next round, so each
+  // round names its artifacts apart.
+  const round = values.round;
+  const kept = writeMatrix("bisect", report.toBisect.map((target) => laneJob(target, `lane-${target.tree}-${target.lane}-r${round}`)));
   const whole = report.trees.find((tree) => tree.whole);
   const dropped = (whole?.flaky ?? []).length;
   const partition = (whole?.partition ?? []).length;
   console.log(
-    `patch-gate: ${dropped} flaky candidates and ${partition} failing on base with the same shard files dropped; ${kept.length} bisect jobs`,
+    `patch-gate: ${dropped} flaky candidates and ${partition} failing on base with the same shard files dropped; ` +
+      `bisect round ${round}: ${report.unresolved.length} regressions not narrowed to one patch, ${kept.length} probe jobs`,
   );
-  for (const target of report.toBisect) console.log(`  bisect ${target.tree} / ${target.lane}`);
+  for (const item of report.unresolved) console.log(`  ${item.lane} ${item.id}: patches ${item.from}..${item.to}`);
+  for (const target of report.toBisect) {
+    console.log(`  probe ${target.tree} / ${target.lane}${target.filesFrom ? ` with the files ${target.filesFrom} ran there` : ""}`);
+  }
 } else {
   const summary = renderSummary(report, { skipped: SKIPPED, runUrl: report.runUrl });
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary);
