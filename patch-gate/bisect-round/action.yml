@@ -1,0 +1,63 @@
+# Plans one bisect round of patch-gate.yml: reads the plan, every lane result
+# so far (first pass and earlier bisect rounds), the reruns and the cached base
+# results, and writes the probes of this round (see compare.mjs --bisect).
+# Runs from a checkout of the gate at the workspace root.
+name: Patch gate bisect round
+description: Plans the probes of one patch gate bisect round
+inputs:
+  round:
+    description: Bisect round number, from 1
+    required: true
+  cache_key:
+    description: Cache key of the base results
+    required: true
+  base_cached:
+    description: "'true' when the base results come from the cache"
+    required: true
+  confirm_jobs:
+    description: Number of rerun jobs; '0' when there were none
+    required: true
+outputs:
+  bisect_matrix:
+    description: JSON job matrix of this round's probes
+    value: ${{ steps.compare.outputs.bisect_matrix }}
+  bisect_jobs:
+    description: Number of probe jobs in this round
+    value: ${{ steps.compare.outputs.bisect_jobs }}
+runs:
+  using: composite
+  steps:
+    - name: Download the plan
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        name: patch-gate-plan
+
+    - name: Download lane results
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        pattern: lane-*
+        path: results
+
+    - name: Download rerun results
+      if: inputs.confirm_jobs != '0'
+      uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+      with:
+        pattern: confirm-*
+        path: confirm
+
+    - name: Restore cached base results
+      if: inputs.base_cached == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        key: ${{ inputs.cache_key }}
+        path: base-results
+        fail-on-cache-miss: true
+
+    - name: Plan the probes of this round
+      id: compare
+      shell: bash
+      env:
+        ROUND: ${{ inputs.round }}
+      run: >-
+        node patch-gate/compare.mjs --bisect --round "$ROUND" --plan plan.json --results results --results base-results
+        --confirm confirm --out "bisect-report-$ROUND.json"

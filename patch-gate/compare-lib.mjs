@@ -103,6 +103,11 @@ export function compareLane(base, tree, { changedFiles, changedLines }) {
 export const CONFIRM_ATTEMPTS = 2;
 // GitHub allows 256 jobs in one matrix.
 export const CONFIRM_MAX_JOBS = 256;
+// The trees one bisect round probes in each range still open. patch-gate.yml
+// runs BISECT_ROUNDS rounds, so the bisect names the patch in a stack of up
+// to (BISECT_PROBES + 1) ** BISECT_ROUNDS patches (2401).
+export const BISECT_PROBES = 6;
+export const BISECT_ROUNDS = 4;
 
 const isLaneCheck = (regression) => regression.kind === "check" && regression.id.startsWith("lane:");
 
@@ -217,9 +222,12 @@ function addLane(part, lanePart, laneResults) {
 //     again in every rerun is flaky and does not count. One that also fails in
 //     a base rerun with the stack's files is caused by its shard neighbours,
 //     not by the patches, and does not count either. Each lane with a real
-//     regression goes in `toBisect`, to be run once on every other prefix.
-//   "final": the prefix results are in `results`. For each regression, the
-//     patch that introduced it is the first prefix where it appears.
+//     regression is bisected: `toBisect` holds the probes of the next round
+//     (see step 3 below). The workflow runs this phase once per round, with
+//     the probe results of the rounds before in `results`.
+//   "final": the probe results are in `results`. A regression whose range is
+//     one tree wide was introduced by that tree's patch; any other is listed
+//     in `unresolved` with the patches the bisect did not check.
 //
 // results: { [treeId]: { [laneId]: laneResult } }
 // confirmations: { [treeId]: { [laneId]: laneResult[] } } holds the reruns;
@@ -333,13 +341,100 @@ export function compareStack({
   const explainedGroups = new Set(judgedRegressions.filter((r) => !isLaneCheck(r)).map((r) => laneGroup(r.lane)));
   const wholeRegressions = judgedRegressions.filter((r) => !isLaneCheck(r) || !explainedGroups.has(laneGroup(r.lane)));
 
-  // 3. Bisect: every lane of each group with a regression on the whole stack,
-  // on every other prefix. A failing test can sit in another shard there.
+  // 3. Bisect. Each regression on the whole stack has an open range: the
+  // trees after the last one known not to show it (base at first) up to the
+  // first one known to show it (the whole stack at first). Each round probes
+  // up to BISECT_PROBES trees spread over each open range, so a range of n
+  // trees shrinks to about n / (BISECT_PROBES + 1). A probe runs only the
+  // lane where the regression failed on the whole stack. A sharded lane runs
+  // the files the whole stack ran in that shard, as one shard, so a test that
+  // sat in another shard on an earlier tree still runs (MAC-1838).
   const wholeKeys = new Set(wholeRegressions.map(regressionKey));
-  const bisectGroups = phase === "triage" ? [] : [...new Set(wholeRegressions.map((r) => laneGroup(r.lane)))];
-  const bisectLanes = bisectGroups.flatMap(lanesIn);
-  const earlier = prefixes.filter((tree) => tree !== whole);
-  const toBisect = earlier.flatMap((tree) => bisectLanes.map((lane) => ({ tree: tree.id, sha: tree.sha, lane })));
+  const bisecting = phase === "triage" ? [] : wholeRegressions;
+  const wholeAt = prefixes.indexOf(whole);
+  const probes = new Map();
+  // The probe results of one group of a tree, compared with base; null when
+  // the tree ran no lane of the group.
+  const probeOf = (tree, group) => {
+    const key = `${tree.id}|${group}`;
+    if (!probes.has(key)) {
+      const treeResults = lanesIn(group).map((lane) => results[tree.id]?.[lane]).filter(Boolean);
+      let probe = null;
+      if (treeResults.length > 0) {
+        const part = emptyPart();
+        addLane(part, compareLane(baseGroup.get(group), mergeLanes(treeResults), tree), treeResults);
+        probe = { part, lanes: treeResults.map((result) => result.lane), keys: new Set(part.regressions.map(regressionKey)) };
+      }
+      probes.set(key, probe);
+    }
+    return probes.get(key);
+  };
+  // "present", "absent", or null when the regression's lane has no result there.
+  const stateOn = (regression, tree) => {
+    const probe = probeOf(tree, laneGroup(regression.lane));
+    if (!probe || !probe.lanes.includes(regression.lane)) return null;
+    return probe.keys.has(regressionKey(regression)) ? "present" : "absent";
+  };
+  // Positions in `prefixes`; -1 is base.
+  const rangeOf = (regression) => {
+    let hi = wholeAt;
+    for (let i = 0; i < wholeAt; i += 1) {
+      if (stateOn(regression, prefixes[i]) === "present") {
+        hi = i;
+        break;
+      }
+    }
+    let lo = -1;
+    for (let i = hi - 1; i >= 0; i -= 1) {
+      if (stateOn(regression, prefixes[i]) === "absent") {
+        lo = i;
+        break;
+      }
+    }
+    return { lo, hi };
+  };
+  const ranges = new Map(bisecting.map((regression) => [regressionKey(regression), rangeOf(regression)]));
+  const open = bisecting.filter((regression) => {
+    const { lo, hi } = ranges.get(regressionKey(regression));
+    return hi - lo > 1;
+  });
+  // The trees one round probes in a range: all of them when they fit,
+  // otherwise `count` spread evenly.
+  const spread = ({ lo, hi }, count) => {
+    if (hi - lo - 1 <= count) return Array.from({ length: hi - lo - 1 }, (_, i) => lo + 1 + i);
+    return [...new Set(Array.from({ length: count }, (_, j) => lo + Math.round(((j + 1) * (hi - lo)) / (count + 1))))];
+  };
+  const probeJobs = (count) => {
+    const jobs = new Map();
+    for (const regression of open) {
+      for (const at of spread(ranges.get(regressionKey(regression)), count)) {
+        const tree = prefixes[at];
+        const lane = regression.lane;
+        if (jobs.has(`${tree.id}|${lane}`)) continue;
+        jobs.set(`${tree.id}|${lane}`, {
+          tree: tree.id,
+          sha: tree.sha,
+          lane,
+          ...(partitionLanes.includes(lane) ? { filesFrom: whole.id } : {}),
+        });
+      }
+    }
+    return [...jobs.values()];
+  };
+  // Fewer probes per range when many ranges are open, to stay in one matrix.
+  let toBisect = probeJobs(BISECT_PROBES);
+  for (let count = BISECT_PROBES - 1; count >= 1 && toBisect.length > CONFIRM_MAX_JOBS; count -= 1) toBisect = probeJobs(count);
+  const describeRange = (regression) => {
+    const { lo, hi } = ranges.get(regressionKey(regression));
+    return {
+      ...regression,
+      from: prefixes[lo + 1].patchIndex,
+      to: prefixes[hi].patchIndex,
+      unchecked: prefixes.slice(lo + 1, hi).map((tree) => tree.patchIndex),
+    };
+  };
+  const unresolved = open.map(describeRange);
+  const bisectGroups = [...new Set(bisecting.map((r) => laneGroup(r.lane)))];
 
   const parts = [];
   for (const tree of prefixes) {
@@ -357,8 +452,16 @@ export function compareStack({
     } else {
       part = emptyPart();
       lanesRun = 0;
-      for (const group of phase === "final" ? bisectGroups : []) lanesRun += compareGroup(part, tree, group);
-      part.missing.forEach(addIncomplete);
+      for (const group of bisectGroups) {
+        const probe = probeOf(tree, group);
+        if (!probe) continue;
+        lanesRun += probe.lanes.length;
+        part.checks += probe.part.checks;
+        part.regressions.push(...probe.part.regressions);
+        part.unverified.push(...probe.part.unverified);
+        part.notRun.push(...probe.part.notRun);
+        part.failingOnBoth += probe.part.failingOnBoth;
+      }
       // Only the regressions that survive to the whole stack are attributed.
       // A failure seen here and gone by the whole stack is noise or was fixed
       // by a later patch; the gate judges the stack we ship. The only lane
@@ -368,24 +471,23 @@ export function compareStack({
     parts.push({ tree, part, regressions, flaky, partition, lanesRun });
   }
 
-  // A regression that first shows on a patch that cannot have changed its
-  // lane is not blamed on that patch and does not count.
+  // A regression belongs to the first tree of its range once the range is
+  // one tree wide. It is not blamed on a patch that cannot have changed its
+  // lane, and then does not count.
+  const culpritOf = new Map();
   const unblamed = new Map();
   if (phase === "final") {
-    let seenBefore = new Set();
-    parts.forEach(({ tree, regressions }, index) => {
-      const previous = index === 0 ? baseTree : prefixes[index - 1];
-      for (const r of regressions) {
-        const key = regressionKey(r);
-        const reason = seenBefore.has(key) ? null : notThePatch(r, tree, previous, results);
-        if (reason && !unblamed.has(key)) unblamed.set(key, reason);
-      }
-      seenBefore = new Set(regressions.map(regressionKey));
-    });
+    for (const regression of bisecting) {
+      const key = regressionKey(regression);
+      const { lo, hi } = ranges.get(key);
+      if (hi - lo !== 1) continue;
+      const reason = notThePatch(regression, prefixes[hi], lo < 0 ? baseTree : prefixes[lo], results);
+      if (reason) unblamed.set(key, reason);
+      else culpritOf.set(key, prefixes[hi]);
+    }
   }
 
   const trees = [];
-  let previous = new Map();
   for (const { tree, part, flaky: treeFlaky, partition, lanesRun, ...rest } of parts) {
     const regressions = rest.regressions.filter((r) => !unblamed.has(regressionKey(r)));
     const flaky = [
@@ -394,10 +496,7 @@ export function compareStack({
         ? rest.regressions.filter((r) => unblamed.has(regressionKey(r))).map((r) => ({ ...r, reason: unblamed.get(regressionKey(r)) }))
         : []),
     ];
-    const current = new Map(regressions.map((regression) => [regressionKey(regression), regression]));
-    const introduced = [...current.keys()].filter((key) => !previous.has(key)).map((key) => current.get(key));
-    const cleared = [...previous.keys()].filter((key) => !current.has(key)).map((key) => previous.get(key));
-    previous = current;
+    const introduced = regressions.filter((r) => culpritOf.get(regressionKey(r)) === tree);
 
     let status;
     if (part.missing.length > 0) status = "incomplete";
@@ -418,7 +517,6 @@ export function compareStack({
       failingOnBoth: part.failingOnBoth,
       regressions,
       introduced,
-      cleared,
       flaky,
       partition,
       unverified: part.unverified,
@@ -445,6 +543,9 @@ export function compareStack({
     culprits: trees
       .filter((tree) => tree.introduced.length > 0)
       .map((tree) => ({ patchIndex: tree.patchIndex, sha: tree.sha, subject: tree.subject, introduced: tree.introduced.length })),
+    // The regressions the bisect has not narrowed to one patch yet, with the
+    // patches it has not checked.
+    unresolved,
     toConfirm,
     toBisect,
     incomplete,
@@ -463,6 +564,17 @@ function describe(regression) {
   return `${regression.lane}: ${code(what)} ${regression.base} on base, ${regression.tree} with patches`;
 }
 
+// "3–5, 9" from [3, 4, 5, 9].
+function ranges(numbers) {
+  const spans = [];
+  for (const n of numbers) {
+    const last = spans.at(-1);
+    if (last && n === last[1] + 1) last[1] = n;
+    else spans.push([n, n]);
+  }
+  return spans.map(([a, b]) => (a === b ? `${a}` : `${a}–${b}`)).join(", ");
+}
+
 const reruns = (regression) =>
   (regression.attempts ? `; reruns: ${regression.attempts.join(", ")}` : "") +
   (regression.causes ? `; causes: ${regression.causes.join("; ")}` : "") +
@@ -476,7 +588,7 @@ export function renderSummary(report, { skipped = [], runUrl } = {}) {
   out.push(
     `${code(report.stack)} (${code(short(report.stackSha))}) on ${code(report.baseRef)} (${code(short(report.baseSha))}). ` +
       `Base results ${report.baseFromCache ? "from cache" : "from this run"}. ${report.lanes.length} lanes on base and on the whole stack; ` +
-      "earlier prefixes run only the lanes that regress on the whole stack, to find the patch.",
+      "earlier prefixes run only the lanes that regress on the whole stack, in a search for the patch that introduced each regression.",
   );
   out.push("");
   if (report.culprits.length > 0) {
@@ -498,11 +610,10 @@ export function renderSummary(report, { skipped = [], runUrl } = {}) {
   for (const tree of report.trees) {
     const flaky = tree.flaky ?? [];
     const partition = tree.partition ?? [];
-    if (tree.introduced.length === 0 && tree.cleared.length === 0 && flaky.length === 0 && partition.length === 0) continue;
+    if (tree.introduced.length === 0 && flaky.length === 0 && partition.length === 0) continue;
     out.push(`### Patch ${tree.patchIndex}: ${tree.subject}`);
     for (const regression of tree.introduced.slice(0, 40)) out.push(`- ❌ ${describe(regression)}${reruns(regression)}`);
     if (tree.introduced.length > 40) out.push(`- … and ${tree.introduced.length - 40} more (see the JSON report)`);
-    for (const regression of tree.cleared.slice(0, 20)) out.push(`- ↩️ cleared here: ${describe(regression)}`);
     for (const regression of flaky.slice(0, 20)) out.push(`- 🎲 flaky, not counted: ${describe(regression)}${reruns(regression)}`);
     if (flaky.length > 20) out.push(`- … and ${flaky.length - 20} more flaky (see the JSON report)`);
     for (const regression of partition.slice(0, 20)) {
@@ -512,6 +623,17 @@ export function renderSummary(report, { skipped = [], runUrl } = {}) {
       );
     }
     if (partition.length > 20) out.push(`- … and ${partition.length - 20} more (see the JSON report)`);
+    out.push("");
+  }
+  const unresolved = report.unresolved ?? [];
+  if (unresolved.length > 0) {
+    out.push("**Not narrowed to one patch:** the bisect ran out of rounds or results for these regressions.");
+    for (const item of unresolved.slice(0, 40)) {
+      const span = item.from === item.to ? `patch ${item.from}` : `patches ${item.from}–${item.to}`;
+      const unchecked = item.unchecked.length > 0 ? `; not checked: patches ${ranges(item.unchecked)}` : "";
+      out.push(`- ${describe(item)}: introduced by one of ${span}${unchecked}`);
+    }
+    if (unresolved.length > 40) out.push(`- … and ${unresolved.length - 40} more (see the JSON report)`);
     out.push("");
   }
   if (report.incomplete.length > 0) {

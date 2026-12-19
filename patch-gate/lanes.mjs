@@ -35,7 +35,8 @@ export const LANES = [
 ];
 
 // Upstream's test selection manifest that runs, as one shard, the vitest
-// files another tree ran in this lane. Files missing from this checkout (test
+// files another tree ran in this lane. The gate uses it for a base rerun with
+// the stack's files and for each bisect probe of a sharded lane. Files missing from this checkout (test
 // files the patches add) are dropped. Upstream checks the manifest against
 // HEAD and fails the lane if a file belongs to another lane.
 // `order` is the files in the order the other tree started them (its
@@ -43,10 +44,16 @@ export const LANES = [
 // tree's result has no `fileOrder`.
 export function selectionManifest(lane, source, { head, exists }) {
   if (!lane.selection) throw new Error(`lane ${lane.id} has no test selection`);
-  const ran = Object.keys(source.checks)
-    .filter((id) => id.startsWith("file:vitest|"))
-    .map((id) => id.slice("file:vitest|".length))
-    .sort();
+  // A file the run stalled in has no result but ran there too, so a bisect
+  // probe of a stalled lane still runs it (MAC-1838).
+  const ran = [
+    ...new Set([
+      ...Object.keys(source.checks)
+        .filter((id) => id.startsWith("file:vitest|"))
+        .map((id) => id.slice("file:vitest|".length)),
+      ...(source.stalled ?? []),
+    ]),
+  ].sort();
   const files = ran.filter(exists);
   if (files.length === 0) throw new Error(`no ${lane.id} files of ${source.tree} exist here`);
   const started = source.fileOrder ? source.fileOrder.filter((file) => files.includes(file)) : null;

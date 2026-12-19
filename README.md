@@ -112,11 +112,24 @@ runs in stages. A green stack needs only 18 lane jobs (base comes from the cache
    `BaseSequencer.sort` only in the `run-selected-vitest.mjs` process, and
    only when `PAPERCLIP_GATE_FILE_ORDER` names the order file. No upstream
    file changes.
-4. **Bisect.** The `Bisect plan` job picks each lane that still has a
-   regression. The `Bisect` job runs that lane once on every earlier prefix.
-5. **Attribution.** A regression belongs to the first prefix where it
-   appears. The summary names that patch. A lane exit code is blamed on a
-   prefix only if a real failure in that lane appears there too.
+4. **Bisect.** Each regression that is still real has an open range: the
+   prefixes after the last one known not to show it (base at first) up to
+   the first one known to show it (the whole stack at first). The gate runs
+   up to 4 rounds (`Bisect plan` then `Bisect`, `Bisect plan 2` then
+   `Bisect 2`, and so on). Each round probes up to 6 prefixes spread over
+   each open range, so a range shrinks about 7 times per round: 4 rounds
+   name the patch in a stack of up to 2401 patches, and 107 patches take 3.
+   A round with no open range runs no jobs. A probe runs only the lane where
+   the regression failed on the whole stack, not every shard of its group.
+   A sharded lane runs the files the whole stack ran in that shard, plus any
+   file it stalled in, as one shard (the same selection as a base rerun with
+   the stack's files), so a test that sat in another shard on an earlier
+   prefix still runs (MAC-1838). Every round keeps to one matrix: with many
+   open ranges it probes fewer prefixes in each.
+5. **Attribution.** A regression belongs to the first prefix of its range
+   once the range is one prefix wide. The summary names that patch. A lane
+   exit code is blamed on a prefix only if a real failure in that lane
+   appears there too.
    A patch is not blamed when the tree before it passed the lane with the
    same files and the patch changes only test files the lane does not run:
    the lane ran the same code on both trees. The regression does not count,
@@ -127,11 +140,17 @@ runs in stages. A green stack needs only 18 lane jobs (base comes from the cache
    no file (`patchMovedFiles` in the plan) (MAC-1783).
 
 Limit: a regression that one patch adds and a later patch removes is not
-seen, because the gate judges the stack we ship. Prefix trees that no
-bisect needed show `not-run`.
+seen, because the gate judges the stack we ship. The bisect finds a patch
+where the regression appears, not always the first one: if a regression
+comes, goes and comes back, it can name a later patch. Prefix trees that no
+probe ran show `not-run`.
 
-If a rerun or bisect result is missing, the regression still counts and the
-verdict is `incomplete`. This includes a base rerun with the stack's files.
+If a rerun result is missing, the regression still counts and the verdict is
+`incomplete`. This includes a base rerun with the stack's files. If the
+bisect cannot narrow a regression to one patch (its rounds ran out, or a
+probe left no result), the regression still counts, and the summary lists it
+under "Not narrowed to one patch" with the range of patches and the patches
+the bisect did not check.
 
 **Missing lanes.** If a lane result is missing (for example, a job crashed),
 the verdict is `incomplete`. The gate does not pass.
@@ -144,12 +163,15 @@ the verdict is `incomplete`. The gate does not pass.
   - `ok`, `verdict`
   - `culprits`: the patch index, SHA, subject and number of regressions
   - for each tree: `status` (`pass`, `regressed`, `incomplete` or
-    `not-run`), `lanesRun`, `regressions`, `introduced`, `cleared`,
-    `unverified`, `notRun`, `failingOnBoth`
+    `not-run`), `lanesRun`, `regressions`, `introduced`, `unverified`,
+    `notRun`, `failingOnBoth`
+  - `unresolved`: each regression the bisect did not narrow to one patch,
+    with `from` and `to` (its patch range) and `unchecked` (the patches in
+    that range no probe ran)
   - `skipped`, `runUrl`
 - One `lane-<tree>-<lane>` artifact per lane, with `result.json`
-  (`patch-gate.lane@1`) and the full `lane.log`. Bisect jobs upload the
-  same name for their prefix tree. Reruns upload `confirm-<tree>-<lane>-<n>`.
+  (`patch-gate.lane@1`) and the full `lane.log`. Bisect probes upload
+  `lane-<tree>-<lane>-r<round>`. Reruns upload `confirm-<tree>-<lane>-<n>`.
 - The report also has `phase`, `confirmed`, the `toConfirm` and `toBisect`
   lanes, and for the whole stack the `flaky` list with each rerun's result
   and the `partition` list (failing on base too with the stack's shard files)
