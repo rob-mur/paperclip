@@ -14,6 +14,10 @@ describe("priceAtListPrice", () => {
     })).toBe(820);
   });
 
+  it("prices the Codex gpt-6.2-sol model", () => {
+    expect(priceAtListPrice("gpt-6.2-sol", { inputTokens: MTOK, cachedInputTokens: 0, outputTokens: MTOK })).toBe(1200);
+  });
+
   it("resolves aliases and provider prefixes", () => {
     const tokens = { inputTokens: 1234, cachedInputTokens: 56, outputTokens: 789 };
     expect(priceAtListPrice("opus", tokens)).toBe(priceAtListPrice("claude-opus-5-5", tokens));
