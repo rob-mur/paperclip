@@ -1,4 +1,4 @@
-export const MODEL_LIST_PRICES_VERSION = "list-prices-2026-11-24";
+export const MODEL_LIST_PRICES_VERSION = "list-prices-2026-12-19";
 export const MODEL_LIST_PRICE_SOURCES = [
   "https://platform.claude.com/docs/en/about-claude/pricing",
   "https://developers.openai.com/api/docs/pricing",
@@ -17,6 +17,9 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ListPriceRates>> = {
   "claude-haiku-4-5": ["1", "0.1", "2", "5"],
   "gpt-6-astra": ["10", "1", "12.5", "50"],
   "gpt-6-sol": ["2", "0.2", "2.5", "10"],
+  "gpt-6.3-astra": ["8", "0.4", "10", "40"],
+  "gpt-6.2-astra": ["8", "0.4", "10", "40"],
+  "gpt-6.2-sol": ["2", "0.1", "2.5", "10"],
   "gpt-6.1-sol": ["2", "0.1", "2.5", "10"],
   "gpt-6.1-terra": ["1", "0.05", "1.25", "5"],
   "gpt-6-luna": ["0.1", "0.01", "0.125", "0.5"],
