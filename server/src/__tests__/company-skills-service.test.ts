@@ -878,6 +878,97 @@ describeEmbeddedPostgres("companySkillService.list", () => {
     })).toHaveLength(1);
   });
 
+  describe("bundled skill upgrades", () => {
+    const paperclipKey = "paperclipai/paperclip/paperclip";
+    const shippedMarkdown = () => fs.readFile(new URL("../../../skills/paperclip/SKILL.md", import.meta.url), "utf8");
+    const oldFiles = [{ path: "SKILL.md", kind: "skill" as const, content: "---\nname: paperclip\n---\n\n# Old shipped copy\n" }];
+
+    async function seedWithOldHead() {
+      const templateCompanyId = randomUUID(), companyId = randomUUID();
+      await db.insert(companies).values([
+        { id: templateCompanyId, name: "Bundled template", issuePrefix: `V${templateCompanyId.slice(0, 5)}` },
+        { id: companyId, name: "Bundled upgrades", issuePrefix: `U${companyId.slice(0, 5)}` },
+      ]);
+      await svc.syncBundledSkills(templateCompanyId);
+      const template = (await svc.getByKey(templateCompanyId, paperclipKey))!;
+      const [row] = await db.select().from(companySkills).where(eq(companySkills.id, template.id));
+      const skillId = randomUUID();
+      // Older builds stored no snapshotHash on bundled rows.
+      const { snapshotHash: _ignored, ...metadata } = (row!.metadata ?? {}) as Record<string, unknown>;
+      await db.insert(companySkills).values({ ...row!, id: skillId, companyId, folderId: null, accessSourceId: null,
+        currentVersionId: null, markdown: oldFiles[0]!.content, metadata });
+      const [old] = await db.insert(companySkillVersions).values({ companyId, companySkillId: skillId, revisionNumber: 1,
+        fileInventory: oldFiles }).returning();
+      await db.update(companySkills).set({ currentVersionId: old!.id }).where(eq(companySkills.id, skillId));
+      return { companyId, skillId, oldHeadId: old!.id };
+    }
+
+    const headOf = async (skillId: string) =>
+      (await db.select().from(companySkills).where(eq(companySkills.id, skillId)))[0]!.currentVersionId;
+    const sync = (companyId: string) => companySkillService(db).syncBundledSkills(companyId);
+
+    it("publishes shipped files the company never had as the new head, once", async () => {
+      const { companyId, skillId, oldHeadId } = await seedWithOldHead();
+      await sync(companyId);
+      const headId = await headOf(skillId);
+      expect(headId).not.toBe(oldHeadId);
+      const head = (await svc.getVersion(companyId, skillId, headId!))!;
+      expect(head).toMatchObject({ releaseId: null, authorAgentId: null, authorUserId: null });
+      expect(head.fileInventory.find(file => file.path === "SKILL.md")?.content).toBe(await shippedMarkdown());
+      expect(await svc.getVersion(companyId, skillId, oldHeadId)).not.toBeNull();
+      const versionCount = (await svc.listVersions(companyId, skillId)).length;
+      await sync(companyId);
+      expect(await headOf(skillId)).toBe(headId);
+      expect(await svc.listVersions(companyId, skillId)).toHaveLength(versionCount);
+    });
+
+    it("publishes shipped files on the first refresh after a server restart", async () => {
+      const { companyId, skillId, oldHeadId } = await seedWithOldHead();
+      vi.resetModules();
+      const { companySkillService: restartedService } = await import("../services/company-skills.ts");
+      await restartedService(db).syncBundledSkills(companyId);
+      const headId = await headOf(skillId);
+      expect(headId).not.toBe(oldHeadId);
+      const head = (await svc.getVersion(companyId, skillId, headId!))!;
+      expect(head.fileInventory.find(file => file.path === "SKILL.md")?.content).toBe(await shippedMarkdown());
+    });
+
+    it("keeps a release snapshot that was made the head", async () => {
+      const { companyId, skillId } = await seedWithOldHead();
+      const [release] = await db.insert(companySkillVersions).values({ companyId, companySkillId: skillId, revisionNumber: 2,
+        releaseId: "older-release", releaseName: "Older release", releasedAt: new Date("2026-01-01T00:00:00.000Z"),
+        fileInventory: oldFiles }).returning();
+      await db.update(companySkills).set({ currentVersionId: release!.id }).where(eq(companySkills.id, skillId));
+      await sync(companyId);
+      expect(await headOf(skillId)).toBe(release!.id);
+    });
+
+    it("keeps a head that a user published", async () => {
+      const { companyId, skillId, oldHeadId } = await seedWithOldHead();
+      await db.update(companySkillVersions).set({ authorUserId: "user-1" }).where(eq(companySkillVersions.id, oldHeadId));
+      await sync(companyId);
+      expect(await headOf(skillId)).toBe(oldHeadId);
+    });
+
+    it("does not publish shipped files again after the company moved past them", async () => {
+      const { companyId, skillId } = await seedWithOldHead();
+      await sync(companyId);
+      const shippedHeadId = await headOf(skillId);
+      const [{ next }] = await db.select({ next: sql<number>`max(${companySkillVersions.revisionNumber}) + 1` })
+        .from(companySkillVersions).where(eq(companySkillVersions.companySkillId, skillId));
+      const [newer] = await db.insert(companySkillVersions).values({
+        companyId, companySkillId: skillId, revisionNumber: Number(next),
+        fileInventory: [{ path: "SKILL.md", kind: "skill", content: "---\nname: paperclip\n---\n\n# Newer shipped copy\n" }],
+      }).returning();
+      // A newer build published its files and recorded its own hash.
+      await db.update(companySkills).set({ currentVersionId: newer!.id,
+        metadata: sql`${companySkills.metadata} || '{"snapshotHash":"newer-build"}'::jsonb` }).where(eq(companySkills.id, skillId));
+      await sync(companyId);
+      expect(await headOf(skillId)).toBe(newer!.id);
+      expect(newer!.id).not.toBe(shippedHeadId);
+    });
+  });
+
   it("does not retouch unchanged bundled skills during list refresh", async () => {
     const companyId = randomUUID();
     await db.insert(companies).values({
