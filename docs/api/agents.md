@@ -153,7 +153,23 @@ A board user must be an instance admin. An agent can call this route only when a
 
 Company imports never save `plugins:install`. Upgrade, delete, enable, disable and config changes for plugins stay admin-only.
 
-### Let an agent configure host commands on any agent
+## Pause Agent
+
+```
+POST /api/agents/{agentId}/pause
+```
+
+Temporarily stops heartbeats for the agent.
+
+## Resume Agent
+
+```
+POST /api/agents/{agentId}/resume
+```
+
+Resumes heartbeats for a paused agent.
+
+## Let an agent configure host commands on any agent
 
 ```
 PATCH /api/agents/{agentId}/permissions
@@ -179,7 +195,7 @@ The grant also lets the agent save a company skill file with `PATCH /api/compani
 
 The grant does not let an agent change `homeMode`, external pairing keys, the budget, the status (pause, resume, terminate), permissions or an external instructions bundle, and it does not let an agent configure a `process` adapter. Create, hire and rollback routes do not use it. Company imports never save `agents:configure_host_commands`.
 
-### Let an agent press Retry on tasks
+## Let an agent press Retry on tasks
 
 ```
 PATCH /api/agents/{agentId}/permissions
@@ -191,22 +207,6 @@ PATCH /api/agents/{agentId}/permissions
 ```
 
 `canRetryTasks` is optional. `true` saves the agent's `tasks:retry` grant without a scope, with you as the user who granted it, and `false` removes it. Only an instance admin can send it. Any other caller, including an agent, gets `403`. Leaving it out does not change the grant. The agent's `access` object reports `canRetryTasks: true` only while the grant works: it has no scope and the user who saved it is still an active member of the company. The agent's Retry runs as that user; see `POST /api/issues/{issueId}/retry`.
-
-## Pause Agent
-
-```
-POST /api/agents/{agentId}/pause
-```
-
-Temporarily stops heartbeats for the agent.
-
-## Resume Agent
-
-```
-POST /api/agents/{agentId}/resume
-```
-
-Resumes heartbeats for a paused agent.
 
 ## Clear Agent Error
 
