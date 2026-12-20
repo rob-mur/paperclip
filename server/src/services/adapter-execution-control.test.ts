@@ -1,4 +1,9 @@
 import { afterEach, expect, it, vi } from "vitest";
+import {
+  RunStoppedBeforeSpawnError,
+  runChildProcess,
+  runningProcesses,
+} from "@paperclipai/adapter-utils/server-utils";
 import { AdapterStopTimeoutError } from "./adapter-stop-timeout.js";
 import {
   abortRunPreparation,
@@ -293,4 +298,31 @@ it("aborts a registered preparation controller independently of adapter ownershi
   expect(abortRunPreparation(runId, "Stop next")).toBe(true);
   expect(next.signal.aborted).toBe(true);
   unregisterNext();
+});
+
+it("keeps an adapter that ignores the abort signal from starting a process for a run stopped during preparation", async () => {
+  const runId = "prep-abort-spawn-run";
+  const unregister = registerPreparationAbortController(runId, new AbortController());
+  // Stop lands while the adapter is still preparing (for example syncing an SSH workspace).
+  expect(abortRunPreparation(runId, "Cancelled by a board operator")).toBe(true);
+  let spawned = false;
+  const launch = runChildProcess(runId, process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+    cwd: process.cwd(),
+    env: {},
+    timeoutSec: 10,
+    graceSec: 1,
+    onLog: async () => {},
+    onSpawn: async () => {
+      spawned = true;
+    },
+  });
+  await expect(launch).rejects.toBeInstanceOf(RunStoppedBeforeSpawnError);
+  expect(spawned).toBe(false);
+  expect(runningProcesses.has(runId)).toBe(false);
+  unregister();
+  // The stop is scoped to that launch: once the run's preparation ends, it is cleared.
+  const later = await runChildProcess(runId, process.execPath, ["-e", "process.exit(0)"], {
+    cwd: process.cwd(), env: {}, timeoutSec: 10, graceSec: 1, onLog: async () => {},
+  });
+  expect(later.exitCode).toBe(0);
 });
