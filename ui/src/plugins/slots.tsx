@@ -45,12 +45,12 @@ import { queryViewKind } from "@/components/QueryView";
 import { queryKeys } from "@/lib/queryKeys";
 import { rememberPluginModuleUrl } from "@/lib/plugin-module-origins";
 import { Link } from "@/lib/router";
+import { rewriteImportSpecifiers } from "./import-specifiers";
 import { cn } from "@/lib/utils";
 import {
   PluginBridgeContext,
   type PluginHostContext,
 } from "./bridge";
-import { rewriteImportSpecifiers } from "./import-specifiers";
 
 export type PluginSlotContext = {
   companyId?: string | null;
