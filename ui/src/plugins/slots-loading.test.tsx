@@ -1,10 +1,13 @@
 // @vitest-environment jsdom
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PluginUiContribution } from "@/api/plugins";
 import { queryKeys } from "@/lib/queryKeys";
+vi.mock("@/context/CompanyContext", () => ({ useCompany: () => ({ selectedCompany: null }) }));
+
 import { _resetPluginModuleLoader, ensurePluginContributionLoaded, PluginSlotOutlet, usePluginSlots } from "./slots";
 
 const contribution: PluginUiContribution = {
@@ -91,8 +94,10 @@ it("shows a load error in the outlet when the plugin module fails to load", asyn
   vi.spyOn(console, "error").mockImplementation(() => {});
   client.setQueryData(queryKeys.plugins.uiContributions, [contribution]);
   await act(async () => root.render(
-    <QueryClientProvider client={client}><PluginSlotOutlet slotTypes={["organizationSwitcher"]} context={{}} /></QueryClientProvider>,
+    <MemoryRouter><QueryClientProvider client={client}><PluginSlotOutlet slotTypes={["organizationSwitcher"]} context={{}} /></QueryClientProvider></MemoryRouter>,
   ));
   await vi.waitFor(() => expect(container.textContent).toContain("Navigation: failed to load"));
-  expect(container.querySelector('[role="alert"]')?.textContent).toContain("404");
+  const alert = container.querySelector('[role="alert"]');
+  expect(alert?.textContent).toContain("404");
+  expect(alert?.querySelector("a")?.getAttribute("href")).toBe("/company/settings/instance/plugins/navigation");
 });

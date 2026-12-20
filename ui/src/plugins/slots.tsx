@@ -44,7 +44,9 @@ import { describeError, isTransientError } from "@/api/errors";
 import { queryViewKind } from "@/components/QueryView";
 import { queryKeys } from "@/lib/queryKeys";
 import { rememberPluginModuleUrl } from "@/lib/plugin-module-origins";
+import { Link } from "@/lib/router";
 import { cn } from "@/lib/utils";
+import { findImportSpecifiers } from "./import-specifiers";
 import {
   PluginBridgeContext,
   type PluginHostContext,
@@ -400,22 +402,22 @@ const BARE_SPECIFIER_SHIMS: Record<string, Parameters<typeof getShimBlobUrl>[0]>
 };
 
 /**
- * Matches the specifier of a static import or re-export: `from "x"`,
- * `import "x"`, and the minified forms `}from"x"` and `import"x"`.
- */
-const IMPORT_SPECIFIER_PATTERN = /(?<![\w$.])(from|import)(\s*)(["'])([^"'\n]+)\3/g;
-
-/**
  * Rewrite bare specifier imports in an ESM source string to use blob URLs.
  * Handles plain and minified bundles, including re-exports
- * (`export { ... } from "react"`).
+ * (`export { ... } from "react"`). Only real import and export positions
+ * change: the same text inside a string, template, comment or regular
+ * expression stays as it is.
  */
 function rewriteBareSpecifiers(source: string): string {
-  return source.replace(IMPORT_SPECIFIER_PATTERN, (match, keyword: string, gap: string, quote: string, specifier: string) => {
+  let result = "";
+  let copiedUpTo = 0;
+  for (const { start, end, specifier } of findImportSpecifiers(source)) {
     const shim = BARE_SPECIFIER_SHIMS[specifier];
-    if (!shim) return match;
-    return `${keyword}${gap}${quote}${getShimBlobUrl(shim)}${quote}`;
-  });
+    if (!shim) continue;
+    result += source.slice(copiedUpTo, start) + getShimBlobUrl(shim);
+    copiedUpTo = end;
+  }
+  return result + source.slice(copiedUpTo);
 }
 
 /**
@@ -894,7 +896,10 @@ export function PluginSlotMount({
     if (loadError) {
       return (
         <div role="alert" title={loadError} className={cn("rounded-md border border-destructive/30 bg-destructive/5 px-2 py-1 text-xs text-destructive", className)}>
-          {slot.pluginDisplayName}: failed to load ({loadError})
+          {slot.pluginDisplayName}: failed to load ({loadError}).{" "}
+          <Link to={`/company/settings/instance/plugins/${slot.pluginId}`} className="underline underline-offset-4">
+            Check the plugin&apos;s settings
+          </Link>
         </div>
       );
     }
