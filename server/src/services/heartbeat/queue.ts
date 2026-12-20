@@ -2670,13 +2670,13 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         if (claimedRuns.length >= availableSlots || slots.full || isRunAdmissionClosed() || signal.aborted) break;
         const taskStamp = queuedRunTaskStamp(candidate, issueById);
         if (triedRunIds.has(candidate.id) || (!retryRefused && claimBackedOff(candidate.id, new Date(), taskStamp))) continue;
+        // A held wake starts at its hold end; queued-run liveness re-drives it then.
+        if (isWakeHeld(candidate.contextSnapshot)) continue;
         if (claimAttempts >= QUEUED_RUN_CLAIM_ATTEMPTS_PER_PASS) {
           void requestQueuedDispatch(agentId, { attachSetupRequest: false, retryRefused,
             continuesChain: true, triedRunIds: new Set([...triedRunIds, ...triedThisPass]) });
           break;
         }
-        // A held wake starts at its hold end; queued-run liveness re-drives it then.
-        if (isWakeHeld(candidate.contextSnapshot)) continue;
         const start = await reserveAutomaticRunStart(db, candidate, { personOrigin: dispatcher.personOrigin(candidate) });
         if (start.held) continue;
         claimAttempts += 1;
