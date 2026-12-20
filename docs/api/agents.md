@@ -122,6 +122,14 @@ instance default when it has none):
 reports the list on the `paperclip_runner` entry as `supportedAdapters`, and
 adapters outside it as having no supported runners.
 
+## Pause Agent
+
+```
+POST /api/agents/{agentId}/pause
+```
+
+Temporarily stops heartbeats for the agent.
+
 ## Update Agent Permissions
 
 ```
@@ -152,14 +160,6 @@ A board user must be an instance admin. An agent can call this route only when a
 - If the run or key has a responsible user, that user is an instance admin.
 
 Company imports never save `plugins:install`. Upgrade, delete, enable, disable and config changes for plugins stay admin-only.
-
-## Pause Agent
-
-```
-POST /api/agents/{agentId}/pause
-```
-
-Temporarily stops heartbeats for the agent.
 
 ## Resume Agent
 
