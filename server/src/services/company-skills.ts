@@ -3161,6 +3161,30 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
     }
   }
 
+  /**
+   * Whether this build's shipped files may replace a bundled skill's head. Only
+   * a head the server published (no author, not a release snapshot, newest
+   * non-release revision) moves, so a user's or a release choice stays. Files
+   * that match a saved version never publish again, so an older build cannot
+   * put back content the company moved past. A kept head records the shipped
+   * hash, so the next startup does not check it again.
+   */
+  async function shippedFilesReplaceHead(companyId: string, prior: CompanySkill, shippedHash: string) {
+    const versions = await db.select(skillVersionMetadataColumns).from(companySkillVersions)
+      .where(and(eq(companySkillVersions.companyId, companyId), eq(companySkillVersions.companySkillId, prior.id)))
+      .orderBy(desc(companySkillVersions.revisionNumber));
+    const head = versions.find(version => version.id === prior.currentVersionId);
+    let replaces = Boolean(head && !head.releaseId && !head.authorAgentId && !head.authorUserId
+      && versions.find(version => !version.releaseId) === head);
+    for (const version of replaces ? versions : []) {
+      if (skillSnapshotHash(await packages.versionFiles(version)) === shippedHash) { replaces = false; break; }
+    }
+    if (!replaces) await db.update(companySkills)
+      .set({ metadata: sql`${companySkills.metadata} || jsonb_build_object('snapshotHash', ${shippedHash}::text)` })
+      .where(and(eq(companySkills.companyId, companyId), eq(companySkills.id, prior.id)));
+    return replaces;
+  }
+
   async function syncBundledSkills(companyId: string, { creatingCompany = false } = {}) {
     if (!visibility().canReadCompany(companyId)) throw notFound("Company not found");
     const { skills, files } = await bundledDistribution();
@@ -3169,11 +3193,14 @@ export function companySkillService(db: Db, options: { actor?: AuthorizationActo
       sql`${companySkills.metadata}->>'sourceKind' = 'paperclip_bundled'`,
     ));
     const bases = new Map(existing.map(row => [row.key, toCompanySkill(row)]));
-    const changed = skills.filter(skill => {
+    const changed: typeof skills = [];
+    for (const skill of skills) {
       const prior = bases.get(skill.key);
-      return !prior?.currentVersionId || prior.metadata?.skillSourceState === "removed"
-        || prior.metadata?.snapshotHash !== skill.metadata?.snapshotHash;
-    });
+      if (!prior?.currentVersionId || prior.metadata?.skillSourceState === "removed") changed.push(skill);
+      else if (prior.metadata?.snapshotHash !== skill.metadata?.snapshotHash) {
+        if (await shippedFilesReplaceHead(companyId, prior, skill.metadata!.snapshotHash as string)) changed.push(skill);
+      }
+    }
     const saved = await upsertImportedSkills(companyId, changed, db, { snapshots: files, includeFolderPath: false, bases, creatingCompany });
     for (const skill of saved) bases.set(skill.key, skill);
     await ensureBundledSkillReleases(companyId, bases.get("paperclipai/paperclip/paperclip")?.id ?? null, creatingCompany);
