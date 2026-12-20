@@ -309,6 +309,9 @@ of each run.
    commits the pins if they changed. A conflict in the pins and in another
    file still stops the patch. On a conflict, it bisects the upstream
    first-parent range to find the upstream commit that broke the patch.
+   The bisect probes only whether the patches apply, so they skip the pins
+   rerun: upstream's pins script refuses to run on an upstream commit whose
+   `pnpm-lock.yaml` is not reviewed by `tests/runner-e2e/report-lock.json`.
 4. **Gate.** It calls the patch gate on the candidate, with the tag as base.
 5. **Ship.** If the rebase is clean and the gate's regression verdict is `pass`, it moves the stack to
    the candidate (`--force-with-lease` on the SHA it started from) and pushes

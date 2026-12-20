@@ -72,7 +72,7 @@ export function replayEach({ git, oldBase, onto, list, entries, ledger }) {
     const row = rowOf(entries, subject);
     // Without the patches already taken out, this one may not apply even on
     // the old base: then it depends on them, and upstream is not to blame.
-    const appliesOnOldBase = replay({ git, onto: oldBase, list: remaining.slice(0, conflict.index + 1) }).ok;
+    const appliesOnOldBase = replay({ git, onto: oldBase, list: remaining.slice(0, conflict.index + 1), probe: true }).ok;
     const culprit = appliesOnOldBase ? findBreakingUpstream({ git, oldBase, tag: onto, list: remaining, index: conflict.index }) : null;
     const dependsOn = appliesOnOldBase ? [] : [...new Set(conflicts.map((c) => c.row ?? c.subject))];
     conflicts.push({ row, ...conflict, culprit, dependsOn });

@@ -232,9 +232,12 @@ function foldFixups(git, commit, fixups) {
 // (the ledger commit at the end rewrites it), and the SDK pins take the side
 // already replayed (the pins commit at the end regenerates them).
 // A patch and the fixups right after it pick as one folded commit.
+// A probe (`probe: true`) only asks whether the list applies, so it skips the
+// pins commit: the pins never decide that, and upstream's pins script refuses
+// to run on an upstream commit whose pnpm-lock.yaml is not reviewed.
 // Returns { ok, sha } or { ok: false, conflict: { index, sha, subject, files } };
 // `index` is the patch's last fixup, so a slice up to it keeps the fixups.
-export function replay({ git, onto, list, ledger }) {
+export function replay({ git, onto, list, ledger, probe = false }) {
   return withWorktree(git, onto, (wt) => {
     const committed = new Set();
     for (let index = 0; index < list.length; index += 1) {
@@ -262,7 +265,7 @@ export function replay({ git, onto, list, ledger }) {
       committed.add(commit.fixupOf ?? commit.subject);
       wt.try("cherry-pick", "--quit");
     }
-    refreshPins(wt, onto);
+    if (!probe) refreshPins(wt, onto);
     if (ledger !== undefined) {
       const ledgerPath = path.join(wt.cwd, LEDGER);
       const current = wt.try("cat-file", "-e", `HEAD:${LEDGER}`).ok ? wt.raw("cat-file", "blob", `HEAD:${LEDGER}`) : null;
@@ -304,7 +307,7 @@ export function findBreakingUpstream({ git, oldBase, tag, list, index }) {
   while (bad - good > 1) {
     const mid = Math.floor((good + bad) / 2);
     probes += 1;
-    if (replay({ git, onto: upstream[mid], list: prefix }).ok) good = mid;
+    if (replay({ git, onto: upstream[mid], list: prefix, probe: true }).ok) good = mid;
     else bad = mid;
   }
   const sha = upstream[bad];

@@ -255,6 +255,29 @@ if (process.argv[3] === "--write") writeFileSync("${PINS}", JSON.stringify({ "sr
   assert.equal(pins["src.txt"], git("rev-parse", `${result.sha}:src.txt`));
 });
 
+test("the bisect does not regenerate the SDK pins, so an upstream commit whose pins script refuses still bisects", () => {
+  const { dir, git, commit } = repo();
+  mkdirSync(path.join(dir, "tests/runner-e2e"), { recursive: true });
+  // Stands in for upstream's pins script on a commit whose lockfile is not reviewed.
+  const refuses = `throw new Error("SDK public input synchronization refused");\n`;
+  const writes = `import { writeFileSync } from "node:fs"; writeFileSync("${PINS}", "{}\\n");\n`;
+  commit("base", { "a.txt": "one\n", [PINS]: "{}\n", [PINS_SCRIPT]: writes });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "upstream");
+  commit("u1 lockfile without review", { "u1.txt": "u\n", [PINS_SCRIPT]: refuses });
+  const breaking = commit("u2 rewrites a.txt", { "a.txt": "upstream\n" });
+  commit("u3 reviews the lockfile", { "u3.txt": "u\n", [PINS_SCRIPT]: writes });
+  git("tag", "v1.1.0");
+  git("checkout", "-q", "-b", "stack", "v1.0.0");
+  commit("patch on a", { "a.txt": "ours\n" });
+
+  const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
+  const result = replay({ git, onto: "v1.1.0", list });
+  assert.equal(result.ok, false);
+  const culprit = findBreakingUpstream({ git, oldBase: "v1.0.0", tag: "v1.1.0", list, index: result.conflict.index });
+  assert.equal(culprit.sha, breaking);
+});
+
 test("a conflict in the SDK pins and another file still stops the replay", () => {
   const { dir, git, commit } = repo();
   mkdirSync(path.join(dir, "tests/runner-e2e"), { recursive: true });
