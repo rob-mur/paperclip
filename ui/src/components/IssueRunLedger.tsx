@@ -852,10 +852,10 @@ export function IssueRunLedgerContent({
             const run = item.run;
             const nextAction = run.execution ? run.execution.nextAction : run.nextAction;
             const agentQueue = isWaitingToStart(run) ? agentQueueWaitOf(run.execution) : null;
-            const wakeHold = isWaitingToStart(run) ? wakeHoldWaitOf(run.execution) : null;
             const liveness = livenessCopyForRun(run);
             const stopReason = stopReasonLabel(run);
             const duration = formatDuration(run.startedAt, run.finishedAt);
+            const wakeHold = isWaitingToStart(run) ? wakeHoldWaitOf(run.execution) : null;
             const exhausted = hasExhaustedContinuation(run);
             const continuation = continuationLabel(run);
             const retryState = describeRunRetryState(run);

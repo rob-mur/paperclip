@@ -45,19 +45,19 @@ if (!process.env.CODEX_HOME) {
   process.env.CODEX_HOME = codexHome;
 }
 
+// The wake hold (MAC-855) delays comment and background wakes by minutes, so
+// suites that expect such a wake to start a run at once would wait. Tests of
+// the hold itself opt in explicitly.
+if (!process.env.PAPERCLIP_WAKE_HOLD) {
+  process.env.PAPERCLIP_WAKE_HOLD = "off";
+}
+
 // The automatic Tailscale HTTPS default (PAP-17158) probes for a real host
 // broker socket, so leaving it enabled would make every test that starts a
 // service named `paperclip-dev` behave differently on a broker-capable host
 // than on CI. Tests that exercise the default opt in explicitly.
 if (!process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS) {
   process.env.PAPERCLIP_MANAGED_RUNTIME_HTTPS = "off";
-}
-
-// The wake hold (MAC-855) delays comment and background wakes by minutes, so
-// suites that expect such a wake to start a run at once would wait. Tests of
-// the hold itself opt in explicitly.
-if (!process.env.PAPERCLIP_WAKE_HOLD) {
-  process.env.PAPERCLIP_WAKE_HOLD = "off";
 }
 
 if (!SupertestTest.prototype.__paperclipLoopbackPatched) {
