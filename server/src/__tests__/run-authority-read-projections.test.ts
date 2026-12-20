@@ -159,6 +159,34 @@ describe.skipIf(!support.supported)("run authority read projections", () => {
     it("still fails closed when other automatic retries go past the ancestry limit", async () => {
       const t = await seedTask();
       const { tailRunId } = await seedRetryChain(t, 70, "process_lost");
+      await expect(readChatControlRecoveryStop(db, { ...t, sourceRunId: tailRunId })).resolves.toEqual({ kind: "unresolved", exhausted: true });
+    });
+
+    // MAC-1156, second route on upstream #25015: the assigned-work sweep kept
+    // continuing one task about every 15 minutes. After 64 automatic
+    // continuations in a row the walk ran out of hops and the next one stayed
+    // queued for 2.5 days.
+    async function seedContinuationChain(t: Task, continuations: number, actorIdAt?: { index: number; actorId: string }) {
+      const start = Date.UTC(2026, 11, 14, 9, 0);
+      let runId = await insertRun(t, { createdAt: new Date(start),
+        wake: { source: "assignment", reason: "issue_assigned", actorType: "user", actorId: "board" } });
+      for (let index = 1; index <= continuations; index++) {
+        runId = await insertRun(t, { createdAt: new Date(start + index * 900_000),
+          wake: { source: "automation", reason: "issue_continuation_needed", actorType: "system",
+            actorId: actorIdAt?.index === index ? actorIdAt.actorId : undefined } });
+      }
+      return runId;
+    }
+
+    it("clears a continuation after more automatic continuations in a row than the ancestry limit", async () => {
+      const t = await seedTask();
+      const tailRunId = await seedContinuationChain(t, 70);
+      await expect(readChatControlRecoveryStop(db, { ...t, sourceRunId: tailRunId })).resolves.toEqual({ kind: "clear" });
+    });
+
+    it("still fails closed on an unverifiable run inside a long continuation chain", async () => {
+      const t = await seedTask();
+      const tailRunId = await seedContinuationChain(t, 70, { index: 5, actorId: "native-status-wake-dispatch:not-a-uuid" });
       await expect(readChatControlRecoveryStop(db, { ...t, sourceRunId: tailRunId })).resolves.toEqual({ kind: "unresolved" });
     });
   });
