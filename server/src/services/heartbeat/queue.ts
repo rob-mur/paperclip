@@ -801,12 +801,21 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               .where(eq(heartbeatRuns.id, current.id));
           return onClear(tx as unknown as Db);
         }
-        if (proof.kind === "unresolved" && stage === "claim") {
+        // An unresolved proof can clear later (a chat publication still
+        // pending), so the claim keeps the run queued. A walk that ran out of
+        // hops never clears: newer runs do not shorten it. Keeping that run
+        // queued stranded it for days (MAC-1156, upstream #25015), so it
+        // fails like an unresolved proof after the claim.
+        if (proof.kind === "unresolved" && stage === "claim" && !proof.exhausted) {
           logger.warn({ runId: run.id, agentId: run.agentId, companyId: run.companyId, issueId,
             reason: "chat_control_recovery_unresolved" },
           "claimQueuedRun: queued run kept queued because its automatic continuation source could not be verified");
           return null;
         }
+        if (proof.kind === "unresolved" && proof.exhausted)
+          logger.warn({ runId: run.id, agentId: run.agentId, companyId: run.companyId, issueId, stage,
+            reason: "chat_control_recovery_exhausted" },
+          "claimQueuedRun: run failed because its automatic continuation walk ran out of hops");
         const now = new Date();
         const stopped = proof.kind === "stopped";
         const code = stopped
