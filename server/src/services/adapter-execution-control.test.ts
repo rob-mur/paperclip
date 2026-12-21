@@ -306,7 +306,7 @@ it("keeps an adapter that ignores the abort signal from starting a process for a
   // Stop lands while the adapter is still preparing (for example syncing an SSH workspace).
   expect(abortRunPreparation(runId, "Cancelled by a board operator")).toBe(true);
   let spawned = false;
-  const launch = runChildProcess(runId, process.execPath, ["-e", "setTimeout(() => {}, 30000)"], {
+  const launch = runChildProcess(runId, process.execPath, ["-e", "process.exit(0)"], {
     cwd: process.cwd(),
     env: {},
     timeoutSec: 10,
