@@ -2016,7 +2016,15 @@ export function heartbeatService(
       onNativeExecutionLeaseAcquired?: () => Promise<void>;
     } = {},
   ) {
-    return withRunExecutionTiming(runId, () => runInOwnStorageScope(() => executeRunAttempt(runId, runOptions)));
+    // The drain status counts work tagged with this run under its agent from
+    // the moment the run is loaded until the attempt ends, however it ends.
+    let notedAgent = false;
+    const noteAgent = (agentId: string) => { noteExecutingRunAgent(runId, agentId); notedAgent = true; };
+    try {
+      return await withRunExecutionTiming(runId, () => runInOwnStorageScope(() => executeRunAttempt(runId, runOptions, noteAgent)));
+    } finally {
+      if (notedAgent) forgetExecutingRunAgent(runId);
+    }
   }
 
   const { deferRunForProviderLimit } = createProviderLimitWait(db, {
@@ -2049,6 +2057,7 @@ export function heartbeatService(
     runId: string,
     runOptions: { nativeLeaseOwner?: string; nativeRestartRecovery?: NativeRestartRecoveryClaim; portablePreparationLeaseId?: string;
       onNativeExecutionLeaseAcquired?: () => Promise<void> },
+    noteAgent: (agentId: string) => void,
   ) {
     const attemptStartedAtMs = Date.now();
     let attestedQuestionResponseAtMs: number | null = null;
@@ -2070,6 +2079,7 @@ export function heartbeatService(
     let legacyPreparationFailedBeforeDispatch = false;
     let persistUsageCaptureFailure: (() => Promise<void>) | undefined;
     if (!run) return;
+    noteAgent(run.agentId);
     if (run.status !== "queued" && run.status !== "running") return;
 
     if (run.status === "queued") {
@@ -2180,7 +2190,6 @@ export function heartbeatService(
     if (run.runtimeMode === "legacy" && run.controllerBootId &&
         run.controllerBootId !== legacyControllerBootId) return;
     activeRunExecutions.add(run.id);
-    noteExecutingRunAgent(run.id, run.agentId);
     try {
       beginRunStartupStages({ id: run.id, companyId: run.companyId, agentId: run.agentId,
         issueId: run.issueId ?? (typeof run.contextSnapshot?.issueId === "string" ? run.contextSnapshot.issueId : null) });
@@ -4498,7 +4507,6 @@ export function heartbeatService(
         controllerLease.stop();
         unregisterPreparationAbort();
         activeRunExecutions.delete(run.id);
-        forgetExecutingRunAgent(run.id);
         try { finishRunStartupStages(run.id); } catch { /* Status display never blocks settlement. */ }
         heartbeatQueue.releaseClaimBackoffsForTask(run);
         if (restartClaimLapsed || detachedWithoutHandoff) scheduleNativeSessionResumeDispatch(run.id, new Date(), "restart");
