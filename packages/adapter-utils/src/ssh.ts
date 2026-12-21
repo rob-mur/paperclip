@@ -20,14 +20,15 @@ import {
 import type { RunProcessResult } from "./server-utils.js";
 import type { DirectorySnapshot } from "./workspace-restore-merge.js";
 
-import { disposeDirectorySnapshot, mergeDirectoryWithBaseline, selectDirectorySnapshot } from "./workspace-restore-merge.js";
-import { isRelativePathOrDescendant } from "./exclude-patterns.js";
+import { mergeDirectoryWithBaseline } from "./workspace-restore-merge.js";
 import {
   createRuntimeProgressReporter,
   type RuntimeProgressDirection,
   type RuntimeProgressPhase,
   type RuntimeProgressSink,
 } from "./runtime-progress.js";
+import { isRelativePathOrDescendant } from "./exclude-patterns.js";
+import { disposeDirectorySnapshot as disposeSelectedSnapshot, selectDirectorySnapshot } from "./workspace-restore-merge.js";
 
 const SSH_STDIN_COMMAND = "IFS= read -r paperclip_ssh_command_b64 || exit 125; paperclip_ssh_command=$(printf '%s' \"$paperclip_ssh_command_b64\" | base64 -d) || exit 125; unset paperclip_ssh_command_b64; eval \"$paperclip_ssh_command\"";
 
@@ -2341,7 +2342,7 @@ async function restoreWorkspaceRootFromSsh(input: {
       try {
         await restoreWorkspaceRootFromSsh({ ...input, baselineSnapshot, skipBuildOutput: false });
       } finally {
-        await disposeDirectorySnapshot(baselineSnapshot);
+        await disposeSelectedSnapshot(baselineSnapshot);
       }
       return;
     }
