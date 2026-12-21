@@ -1,6 +1,5 @@
 import { and, desc, eq, inArray, lt, ne, or, sql } from "drizzle-orm";
 import { runTaskContextColumn } from "./run-task-binding.js";
-import { WORKSPACE_BUSY_RETRY_REASON } from "../modules/run-dispatch/index.js";
 import {
   agentWakeupRequests,
   chatActions,
@@ -15,6 +14,7 @@ import {
   statusDecisionEffects,
   type Db,
 } from "@paperclipai/db";
+import { WORKSPACE_BUSY_RETRY_REASON } from "../modules/run-dispatch/index.js";
 
 export const CHAT_CONTROL_RECOVERY_STOP_CODE = "chat_control_completed_source";
 export const CHAT_CONTROL_RECOVERY_UNRESOLVED_CODE =
@@ -107,6 +107,65 @@ function plainContinuationRun(scope: ChatControlRecoveryScope) {
         and user_cause.status = 'coalesced'
         and user_cause.requested_by_actor_type = 'user')
   )`;
+}
+// The walk reads these in its own queries, so the run and previous-run reads
+// it shares with upstream stay as upstream wrote them.
+async function workspaceBusyRetry(
+  db: Db,
+  scope: ChatControlRecoveryScope,
+  runId: string,
+) {
+  const [row] = await db
+    .select({ reason: heartbeatRuns.scheduledRetryReason })
+    .from(heartbeatRuns)
+    .where(
+      and(
+        eq(heartbeatRuns.id, runId),
+        eq(heartbeatRuns.companyId, scope.companyId),
+      ),
+    )
+    .limit(1);
+  return row?.reason === WORKSPACE_BUSY_RETRY_REASON;
+}
+/** The newest run on the issue before `run` that is not a plain continuation:
+ * `previousId` itself unless it is one. */
+async function stepPastPlainContinuations(
+  db: Db,
+  scope: ChatControlRecoveryScope,
+  run: { id: string; createdAt: Date },
+  previousId: string,
+): Promise<string | null> {
+  const [plain] = await db
+    .select({ id: heartbeatRuns.id })
+    .from(heartbeatRuns)
+    .where(
+      and(
+        eq(heartbeatRuns.id, previousId),
+        eq(heartbeatRuns.companyId, scope.companyId),
+        plainContinuationRun(scope),
+      ),
+    )
+    .limit(1);
+  if (!plain) return previousId;
+  const [cause] = await db
+    .select({ id: heartbeatRuns.id })
+    .from(heartbeatRuns)
+    .where(
+      and(
+        eq(heartbeatRuns.companyId, scope.companyId),
+        ne(heartbeatRuns.id, run.id),
+        lt(heartbeatRuns.createdAt, run.createdAt),
+        or(
+          eq(heartbeatRuns.issueId, scope.issueId),
+          eq(heartbeatRuns.nativeIssueId, scope.issueId),
+          sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${scope.issueId}`,
+        ),
+        sql`not ${plainContinuationRun(scope)}`,
+      ),
+    )
+    .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
+    .limit(1);
+  return cause?.id ?? null;
 }
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 function record(value: unknown): Record<string, unknown> {
@@ -249,7 +308,6 @@ export async function readChatControlRecoveryStop(
         nativeIssueId: heartbeatRuns.nativeIssueId,
         wakeupRequestId: heartbeatRuns.wakeupRequestId,
         retryOfRunId: heartbeatRuns.retryOfRunId,
-        scheduledRetryReason: heartbeatRuns.scheduledRetryReason,
         createdAt: heartbeatRuns.createdAt,
         contextSnapshot: runTaskContextColumn,
       })
@@ -342,7 +400,7 @@ export async function readChatControlRecoveryStop(
           ));
       if (!automatic) return { kind: "clear" };
       if (id(run.retryOfRunId)) {
-        if (run.scheduledRetryReason === WORKSPACE_BUSY_RETRY_REASON) {
+        if (await workspaceBusyRetry(db, scope, run.id)) {
           if (++waitRetryHops > MAX_WAIT_RETRY_HOPS)
             return { kind: "unresolved", exhausted: true };
           depth--;
@@ -363,13 +421,14 @@ export async function readChatControlRecoveryStop(
               eq(heartbeatRuns.nativeIssueId, scope.issueId),
               sql`${heartbeatRuns.contextSnapshot}->>'issueId' = ${scope.issueId}`,
             ),
-            sql`not ${plainContinuationRun(scope)}`,
           ),
         )
         .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id))
         .limit(1);
       if (!previous) return { kind: "clear" };
-      runId = previous.id;
+      const cause = await stepPastPlainContinuations(db, scope, run, previous.id);
+      if (!cause) return { kind: "clear" };
+      runId = cause;
       continue;
     }
     const payload = record(action.payload);
