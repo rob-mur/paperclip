@@ -215,6 +215,7 @@ daily routine starts it once a day, after the release track.
 | 46 | Bug fix. An agent key can switch an agent between `claude_local` and `codex_local` when the agent has saved `env` or `cwd`. Both adapters run on the same host, so the guard no longer refuses the values the server carries across. Claude launch args (`extraArgs`) stay out of Codex. On each switch, `extraArgs` and `env` come back exactly from the agent's last configuration revision on the target adapter, so an `env` override added on Codex does not reach Claude; a redacted copy that differs from the current value refuses the switch. An `aiConnection` that does not fit the target adapter is dropped from `runtimeConfig` unless the request sets one. An agent key still cannot set new `extraArgs` or `env`, and a switch from `paperclip_runner` onto a local adapter keeps the full check (MAC-1754, MAC-1753). Owner's word on 2026-12-17 (MAC-1754) | [#25857](https://github.com/paperclipai/paperclip/issues/25857), filed 2026-12-17 (MAC-1754) | `agent-permissions-routes.test.ts` "claude_local and codex_local switches by an agent key (MAC-1754)" passes on the new tag without this commit |
 | 47 | Bug fix. Codex CLI runs on an SSH environment with remote host authentication use the worker's existing login. The VPS credential check previously blocked the provider switch from running Codex on dev-1 (MAC-1699). | [#24183](https://github.com/paperclipai/paperclip/pull/24183), open | The SSH host-auth case in `server/src/__tests__/heartbeat-project-env.test.ts` passes on the new tag without this commit |
 | 48 | Carried feature. Before each fresh Claude session, the runner starts Claude Code once on the run's host with the agent's own flags, an API address that refuses connections and no retries, reads the exact skill listing from the session file, and deletes that file (no model call, no tokens, about 0.4 to 1.5 s). It puts that listing in the system prompt under "Skills you can invoke" and starts the run with `SLASH_COMMAND_TOOL_CHAR_BUDGET=1`, so Claude Code lists every skill, plugin skills included, by name only. The section is the listing's own text, so it stays byte-stable between runs of one agent. A resumed session hides descriptions only if it started with the listing (`skillListingInSystemPrompt` in the session params). If the probe fails, or the agent uses Bedrock, Vertex or Foundry, the run starts as before. Saves about 0.8M weighted units a day (MAC-1759 lever C, MAC-1789). Owner's word on 2026-12-18 (MAC-1759, design picked on MAC-1789) | Upstream PR paperclipai/paperclip#26120 (carried feature, owner approved with the feature, MAC-490) | Upstream puts Claude Code's skill listing in the cached system prompt. Check by hand: on the new tag without this commit, a fresh run's first request carries skill descriptions only in the system block |
+| 49 | Bug fix, tests only. The runner-e2e test "does not accept cancelled status as native Stop acknowledgement" (`tests/runner-e2e/github-review-journey.test.ts`) gives `stopOwnedGitHubReviewRun` a 1 s deadline instead of 1 ms. With 1 ms the deadline could pass during the first run read and the cancel request, so `awaitJourneyCondition` never polled and the test failed at random with only one `GET`, failing fork PR CI. Owner's word on 2026-12-21 (MAC-2150, MAC-2218) | [#26593](https://github.com/paperclipai/paperclip/issues/26593), filed 2026-12-21 (MAC-2150) | The upstream test no longer passes a 1 ms deadline, or `awaitJourneyCondition` checks once before it looks at the deadline. Check by hand: our commit is the fix, so the test passes on any tag most of the time |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -775,6 +776,16 @@ not twice.
     "check": {
       "kind": "manual",
       "note": "upstream puts Claude Code's skill listing in the system prompt; checked at the weekly fork check"
+    }
+  },
+  {
+    "row": 49,
+    "subjects": [
+      "test(runner-e2e): give the native Stop acknowledgement test a real deadline"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream's test no longer passes a 1 ms deadline, or awaitJourneyCondition checks once before the deadline; a test check cannot tell: the test passes most of the time with 1 ms"
     }
   }
 ]
