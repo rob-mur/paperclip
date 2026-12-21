@@ -592,7 +592,8 @@ import type { MonitorFingerprintProvider } from "./heartbeat/issue-monitor-chang
 import { createForgePullRequestReader } from "./forge-pull-request-reader.js";
 
 import { computeTaskDrain, applyTaskDrain, startTaskDrain, stopTaskDrain, readTaskDrain, subscribeTaskDrainChanges,
-  isAgentHeldByTaskDrain, countExemptAgentRunWork,
+  isAgentHeldByTaskDrain, isTaskDrainHoldingEveryAgent, readTaskDrainExemptAgentIds, countExemptAgentRunWork,
+  tagRunWork, noteExecutingRunAgent, forgetExecutingRunAgent,
   subscribeTaskDrainExpiry } from "./task-admission.js";
 
 const execFile = promisify(execFileCallback);
@@ -690,6 +691,12 @@ export { computeTaskDrain, applyTaskDrain, startTaskDrain, stopTaskDrain } from 
  * counters, even when the database still holds `running` rows for runs
  * this process did not finish.
  */
+/** The agents run dispatch may serve: undefined for every agent when no task
+ * drain is on, else the agents the drain exempts. */
+function drainRunnableAgentIds(now = new Date()): string[] | undefined {
+  return readTaskDrain(now) === null ? undefined : readTaskDrainExemptAgentIds(now);
+}
+
 export function getTaskDrainStatus(): {
   draining: boolean;
   startedAt: Date | null;
@@ -1939,6 +1946,7 @@ export function heartbeatService(
                 "scheduled native session resume failed",
               );
             }).finally(() => settleUnstartedNativeSessionResume(db, claim));
+            tagRunWork(execution, claim.runId);
             activeRunExecutionPromises.add(execution);
             void execution.finally(() =>
               activeRunExecutionPromises.delete(execution),
@@ -2172,6 +2180,7 @@ export function heartbeatService(
     if (run.runtimeMode === "legacy" && run.controllerBootId &&
         run.controllerBootId !== legacyControllerBootId) return;
     activeRunExecutions.add(run.id);
+    noteExecutingRunAgent(run.id, run.agentId);
     try {
       beginRunStartupStages({ id: run.id, companyId: run.companyId, agentId: run.agentId,
         issueId: run.issueId ?? (typeof run.contextSnapshot?.issueId === "string" ? run.contextSnapshot.issueId : null) });
@@ -4490,6 +4499,7 @@ export function heartbeatService(
         controllerLease.stop();
         unregisterPreparationAbort();
         activeRunExecutions.delete(run.id);
+        forgetExecutingRunAgent(run.id);
         try { finishRunStartupStages(run.id); } catch { /* Status display never blocks settlement. */ }
         heartbeatQueue.releaseClaimBackoffsForTask(run);
         if (restartClaimLapsed || detachedWithoutHandoff) scheduleNativeSessionResumeDispatch(run.id, new Date(), "restart");
@@ -4901,15 +4911,23 @@ export function heartbeatService(
         },
         schedulingSuppressed: async () => (await getSchedulingSuppression(true)).suppressed,
       }, () => canRun() && readTaskDrain(new Date()) === null, options),
+    // A task drain that exempts agents keeps their retries and queued runs
+    // moving; each run still passes the per-agent claim gate.
     registerRunDispatchWork: (coordinator: Parameters<typeof registerRunDispatchWork>[0], canRun: () => boolean) =>
       registerRunDispatchWork(coordinator, {
-        promoteDueScheduledRetries,
-        nextScheduledRetryAt,
+        promoteDueScheduledRetries: () => promoteDueScheduledRetries(new Date(), drainRunnableAgentIds()),
+        nextScheduledRetryAt: () => nextScheduledRetryAt(drainRunnableAgentIds()),
         resumeQueuedRunsAfterDrain,
-        listUndispatchedQueuedRuns: async scope => listUndispatchedQueuedRuns(db,
-          { ...scope, createdAfter: await getWorktreeExecutionCutoff() }),
-        schedulingSuppressed: async () => (await getSchedulingSuppression(true)).suppressed,
-      }, () => canRun() && readTaskDrain(new Date()) === null),
+        listUndispatchedQueuedRuns: async scope => {
+          const runs = await listUndispatchedQueuedRuns(db, { ...scope, createdAfter: await getWorktreeExecutionCutoff() });
+          const agentIds = drainRunnableAgentIds();
+          return agentIds ? runs.filter(run => agentIds.includes(run.agentId)) : runs;
+        },
+        schedulingSuppressed: async () => {
+          const state = await getSchedulingSuppression(true);
+          return state.suppressed && (state.reason !== "task_drain" || isTaskDrainHoldingEveryAgent(new Date()));
+        },
+      }, () => canRun() && !isTaskDrainHoldingEveryAgent(new Date())),
     promoteDueScheduledRetries,
     retryScheduledRetryNow,
 
