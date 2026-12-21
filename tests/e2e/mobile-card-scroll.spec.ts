@@ -8,7 +8,11 @@ async function json(response: APIResponse) {
   return JSON.parse(body);
 }
 
+// The e2e server loads the live announcement feed, and an announcement can open
+// over the card at any time. Raw CDP touch events skip locator handlers, so a
+// visibility check before each swipe gives the dismiss handler its turn.
 async function swipeUp(page: Page, x: number, y: number) {
+  await expect(page.getByTestId("task-chat-composer-takeover")).toBeVisible();
   const session = await page.context().newCDPSession(page);
   try {
     await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
@@ -24,6 +28,16 @@ async function swipeUp(page: Page, x: number, y: number) {
 for (const surface of ["Chat", "Tasks"]) test(`long mobile approval cards scroll inside ${surface}`, async ({ page, request, browserName }) => {
   test.skip(browserName !== "chromium", "Uses Chromium touch input, not a programmatic scroll.");
   test.setTimeout(75_000);
+  const dismiss = page.getByRole("complementary", { name: "Paperclip announcements", exact: true })
+    .getByRole("button", { name: "Dismiss announcement", exact: true });
+  await page.addLocatorHandler(dismiss, async () => {
+    for (const button of await dismiss.elementHandles()) {
+      try { await button.click(); }
+      catch (error) {
+        if (!(error instanceof Error) || !error.message.includes("Element is not attached") || await dismiss.count()) throw error;
+      }
+    }
+  });
   const company = await json(await request.post("/api/companies", { data: { name: `Mobile Card Scroll ${surface} ${Date.now()}` } }));
   const base = `/api/companies/${company.id}`;
   const experimental = await json(await request.get("/api/instance/settings/experimental"));
