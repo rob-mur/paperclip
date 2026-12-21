@@ -180,6 +180,49 @@ type RunningProcessesGlobal = typeof globalThis & {
 const runningProcessesGlobal = globalThis as RunningProcessesGlobal;
 export const runningProcesses: Map<string, RunningProcess> =
   runningProcessesGlobal[RUNNING_PROCESSES_KEY] ??= new Map<string, RunningProcess>();
+
+// Runs whose launch was stopped while the adapter was still preparing, keyed by
+// run id with the stop reason. An adapter can take seconds to prepare (SSH
+// workspace sync, skill materialisation) before it calls runChildProcess, and
+// not every adapter watches the abort signal. runChildProcess checks this set
+// right before it spawns, so a stopped run never starts a process and never
+// replaces the run's stop evidence with a fresh process identity.
+const RUN_SPAWN_STOPS_KEY: unique symbol = Symbol.for("paperclipai.adapter-utils.runSpawnStops");
+type RunSpawnStopsGlobal = typeof globalThis & {
+  [RUN_SPAWN_STOPS_KEY]?: Map<string, string>;
+};
+const runSpawnStops: Map<string, string> =
+  (globalThis as RunSpawnStopsGlobal)[RUN_SPAWN_STOPS_KEY] ??= new Map<string, string>();
+
+export class RunStoppedBeforeSpawnError extends Error {
+  readonly runId: string;
+  constructor(runId: string, reason: string) {
+    super(`Run was stopped before its process started: ${reason}`);
+    this.name = "RunStoppedBeforeSpawnError";
+    this.runId = runId;
+  }
+}
+
+/**
+ * Stop a run's launch. A later runChildProcess call for the run rejects without
+ * spawning. If a child already started, it is sent SIGTERM and then SIGKILL
+ * after its grace period.
+ */
+export function stopRunProcessSpawn(runId: string, reason: string): void {
+  runSpawnStops.set(runId, reason);
+  const running = runningProcesses.get(runId);
+  if (!running) return;
+  void stopRunningProcess(running, { signal: "SIGTERM" }).catch(() => undefined);
+  const timer = setTimeout(() => {
+    if (runningProcesses.get(runId) !== running) return;
+    void stopRunningProcess(running, { signal: "SIGKILL", graceMs: 0 }).catch(() => undefined);
+  }, Math.max(1, running.graceSec) * 1000);
+  timer.unref?.();
+}
+
+export function clearRunProcessSpawnStop(runId: string): void {
+  runSpawnStops.delete(runId);
+}
 export const MAX_CAPTURE_BYTES = 4 * 1024 * 1024;
 export const MAX_EXCERPT_BYTES = 32 * 1024;
 const TERMINAL_RESULT_SCAN_OVERLAP_CHARS = 64 * 1024;
@@ -2379,6 +2422,20 @@ export function selectPaperclipTaskMarkdown(
   return compact || full;
 }
 
+// A resumed turn with a wake prompt skips the prompt template, which is where
+// fresh turns get the connection block. The server sets the block only on wakes
+// that may need it, so a resumed session that started on ordinary work gets it here.
+function withResumedConnectionGuidance(
+  context: Record<string, unknown> | null | undefined,
+  options: { resumedSession?: boolean },
+  wakePrompt: string,
+): string {
+  const connectionGuidance = options.resumedSession && wakePrompt.length > 0
+    ? asString(context?.paperclipConnectionGuidance, "").trim()
+    : "";
+  return joinPromptSections([wakePrompt, connectionGuidance]);
+}
+
 /**
  * Select Paperclip-owned sections together, at the actual provider attempt.
  * Assignment Markdown owns the brief; the wake renderer owns current events.
@@ -2400,25 +2457,18 @@ export function selectPaperclipPromptSections(
   // guidance itself, or when the task markdown above carries it.
   const handoffInPrompt = options.resumedSession !== true &&
     (options.includeCommunicationGuidance === false || taskContextNote.length > 0);
-  const wakePrompt = renderPaperclipWakePrompt(context?.paperclipWake, {
-    resumedSession: options.resumedSession,
-    includeExecutionContract: options.includeExecutionContract,
-    nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
-    conversationMode: context?.conversationMode === true,
-    suppressIssueDescription: taskContextNote.length > 0,
-    freshSessionHandoffMarkdown: handoffInPrompt
-      ? asString(context?.paperclipFreshSessionHandoffMarkdown, "").trim()
-      : "",
-  });
-  // A resumed turn with a wake prompt skips the prompt template, which is where
-  // fresh turns get the connection block. The server sets the block only on wakes
-  // that may need it, so a resumed session that started on ordinary work gets it here.
-  const connectionGuidance = options.resumedSession && wakePrompt.length > 0
-    ? asString(context?.paperclipConnectionGuidance, "").trim()
-    : "";
   return {
     taskContextNote,
-    wakePrompt: joinPromptSections([wakePrompt, connectionGuidance]),
+    wakePrompt: withResumedConnectionGuidance(context, options, renderPaperclipWakePrompt(context?.paperclipWake, {
+      resumedSession: options.resumedSession,
+      includeExecutionContract: options.includeExecutionContract,
+      nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
+      conversationMode: context?.conversationMode === true,
+      suppressIssueDescription: taskContextNote.length > 0,
+      freshSessionHandoffMarkdown: handoffInPrompt
+        ? asString(context?.paperclipFreshSessionHandoffMarkdown, "").trim()
+        : "",
+    })),
   };
 }
 
@@ -5110,12 +5160,25 @@ export async function runChildProcess(
     if (opts.localProcessSandbox?.homeDir) {
       mergedEnv.HOME = opts.localProcessSandbox.homeDir;
     }
+    const earlyStopReason = runSpawnStops.get(runId);
+    if (earlyStopReason !== undefined) {
+      reject(new RunStoppedBeforeSpawnError(runId, earlyStopReason));
+      return;
+    }
     void resolveSpawnTarget(command, args, opts.cwd, mergedEnv, {
       remoteExecution: opts.remoteExecution ?? null,
       remoteEnv: opts.remoteExecution ? opts.env : null,
       localProcessSandbox: opts.localProcessSandbox ?? null,
     })
       .then((target) => {
+        // No await between this check and spawn(), so a stop recorded before
+        // this point always prevents the process from starting.
+        const stopReason = runSpawnStops.get(runId);
+        if (stopReason !== undefined) {
+          void target.cleanup?.().catch(() => undefined);
+          reject(new RunStoppedBeforeSpawnError(runId, stopReason));
+          return;
+        }
         const processStdin = target.stdinPrefix ? target.stdinPrefix + (opts.stdin ?? "") : opts.stdin;
         const childEnv = { ...mergedEnv, ...target.env };
         for (const [key, value] of Object.entries(childEnv)) {

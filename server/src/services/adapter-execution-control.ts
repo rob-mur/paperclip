@@ -1,3 +1,4 @@
+import { clearRunProcessSpawnStop, stopRunProcessSpawn } from "@paperclipai/adapter-utils/server-utils";
 import { AdapterStopTimeoutError, type AdapterStopContext } from "./adapter-stop-timeout.js";
 import { createAdapterExecutionPhaseTracker } from "./adapter-execution-phase.js";
 
@@ -28,13 +29,20 @@ export function registerPreparationAbortController(
   return () => {
     if (preparationAbortControllers.get(runId) === controller) {
       preparationAbortControllers.delete(runId);
+      clearRunProcessSpawnStop(runId);
     }
   };
 }
 
 export function abortRunPreparation(runId: string, reason: string): boolean {
   const controller = preparationAbortControllers.get(runId);
-  if (!controller || controller.signal.aborted) return false;
+  if (!controller) return false;
+  // Adapters that ignore the abort signal still reach runChildProcess; the
+  // spawn stop keeps them from starting a process for a cancelled run, and
+  // ends a process that started before the stop was recorded. A repeat Stop
+  // reaches this too, so it can end a process the first Stop missed.
+  stopRunProcessSpawn(runId, reason);
+  if (controller.signal.aborted) return false;
   controller.abort(new Error(reason));
   return true;
 }
