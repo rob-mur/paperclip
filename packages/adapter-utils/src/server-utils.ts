@@ -2379,6 +2379,20 @@ export function selectPaperclipTaskMarkdown(
   return compact || full;
 }
 
+// A resumed turn with a wake prompt skips the prompt template, which is where
+// fresh turns get the connection block. The server sets the block only on wakes
+// that may need it, so a resumed session that started on ordinary work gets it here.
+function withResumedConnectionGuidance(
+  context: Record<string, unknown> | null | undefined,
+  options: { resumedSession?: boolean },
+  wakePrompt: string,
+): string {
+  const connectionGuidance = options.resumedSession && wakePrompt.length > 0
+    ? asString(context?.paperclipConnectionGuidance, "").trim()
+    : "";
+  return joinPromptSections([wakePrompt, connectionGuidance]);
+}
+
 /**
  * Select Paperclip-owned sections together, at the actual provider attempt.
  * Assignment Markdown owns the brief; the wake renderer owns current events.
@@ -2400,25 +2414,18 @@ export function selectPaperclipPromptSections(
   // guidance itself, or when the task markdown above carries it.
   const handoffInPrompt = options.resumedSession !== true &&
     (options.includeCommunicationGuidance === false || taskContextNote.length > 0);
-  const wakePrompt = renderPaperclipWakePrompt(context?.paperclipWake, {
-    resumedSession: options.resumedSession,
-    includeExecutionContract: options.includeExecutionContract,
-    nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
-    conversationMode: context?.conversationMode === true,
-    suppressIssueDescription: taskContextNote.length > 0,
-    freshSessionHandoffMarkdown: handoffInPrompt
-      ? asString(context?.paperclipFreshSessionHandoffMarkdown, "").trim()
-      : "",
-  });
-  // A resumed turn with a wake prompt skips the prompt template, which is where
-  // fresh turns get the connection block. The server sets the block only on wakes
-  // that may need it, so a resumed session that started on ordinary work gets it here.
-  const connectionGuidance = options.resumedSession && wakePrompt.length > 0
-    ? asString(context?.paperclipConnectionGuidance, "").trim()
-    : "";
   return {
     taskContextNote,
-    wakePrompt: joinPromptSections([wakePrompt, connectionGuidance]),
+    wakePrompt: withResumedConnectionGuidance(context, options, renderPaperclipWakePrompt(context?.paperclipWake, {
+      resumedSession: options.resumedSession,
+      includeExecutionContract: options.includeExecutionContract,
+      nativeWakeReaderAvailable: options.nativeWakeReaderAvailable,
+      conversationMode: context?.conversationMode === true,
+      suppressIssueDescription: taskContextNote.length > 0,
+      freshSessionHandoffMarkdown: handoffInPrompt
+        ? asString(context?.paperclipFreshSessionHandoffMarkdown, "").trim()
+        : "",
+    })),
   };
 }
 
