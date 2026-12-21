@@ -2494,14 +2494,13 @@ export function heartbeatService(
           agentId: agent.id,
         })
       ) {
-        const claimsReviewIssue = issueContext.status === "in_review";
         try {
           await timePreparation("issue_checkout", () => issuesSvc.checkout(
             issueId,
             agent.id,
             typeof context.workspaceReconstructionActionId === "string"
               ? ["todo"]
-              : ["todo", "backlog", "blocked", ...(claimsReviewIssue ? ["in_review"] : [])],
+              : ["todo", "backlog", "blocked", ...(issueContext?.status === "in_review" ? ["in_review"] : [])],
             run.id,
           ));
           context[PAPERCLIP_HARNESS_CHECKOUT_KEY] = true;
