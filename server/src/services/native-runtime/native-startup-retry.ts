@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { and, desc, eq, gte, inArray, ne, or, sql } from "drizzle-orm";
 import { connectionGrants, heartbeatRuns, type Db } from "@paperclipai/db";
-import { aiRoutingHarness, readProviderFailure, type ProviderFailure } from "@paperclipai/shared";
+import { readProviderFailure, type ProviderFailure } from "@paperclipai/shared";
 import { logger } from "../../middleware/logger.js";
+import { aiRoutingHarness } from "@paperclipai/shared";
 import { infrastructureRetryDelayMs, PROVIDER_LIMIT_DEFAULT_COOLDOWN_MS } from "../system-recovery-state.js";
 import { isProviderQuotaActionRequired, parseProviderQuotaClockReset } from "../provider-quota-reset.js";
 import { ANTIGRAVITY_CLI_QUOTA_SCOPE } from "../antigravity-swarm-refusal.js";
@@ -135,12 +136,9 @@ function recordedGrantId(contextSnapshot: unknown): string | null {
  * Whether evidence recorded on `evidenceGrantId` (null: the host's account)
  * still describes the credential the agent would use now.
  */
-function evidenceApplies(
-  evidenceGrantId: string | null, evidenceHarness: string | null, credential: ProviderLimitCredential, activeGrantIds: ReadonlySet<string>,
-) {
-  if (evidenceGrantId === null) {
-    return credential.kind === "host" && (credential.harness === null || evidenceHarness === null || evidenceHarness === credential.harness);
-  }
+function evidenceApplies(evidenceGrantId: string | null, credential: ProviderLimitCredential, activeGrantIds: ReadonlySet<string>) {
+  // credentialEvidenceFilter already left out host rows from another harness.
+  if (evidenceGrantId === null) return credential.kind === "host";
   if (!activeGrantIds.has(evidenceGrantId)) return false;
   if (credential.kind === "grants") return credential.grantIds.includes(evidenceGrantId);
   return credential.kind === "unresolved";
@@ -251,7 +249,7 @@ export async function agentProviderLimitCooldown(db: Db, input: {
     ))).map(row => row.id));
   for (const row of rows) {
     // Another credential's outcome says nothing about this one.
-    if (!evidenceApplies(recordedGrantId(row.contextSnapshot), row.harness, input.credential, activeGrantIds)) continue;
+    if (!evidenceApplies(recordedGrantId(row.contextSnapshot), input.credential, activeGrantIds)) continue;
     // The provider accepted work after this point, so its allowance was restored.
     if (row.status === "succeeded") break;
     const failure = readProviderFailure(row.providerFailure);
