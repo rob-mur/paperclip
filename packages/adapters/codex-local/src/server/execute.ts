@@ -12,8 +12,7 @@ import { inferOpenAiCompatibleBiller, resolveManagedOpenAiBilling, type AdapterE
 import { buildCodexAuthInboundProvision } from "./codex-auth-merge-scripts.js";
 import { copyBackCodexAuth } from "./codex-auth-copyback.js";
 import { prepareCodexSshSessionState } from "./ssh-session-state.js";
-import { readCodexSshHostHome, readCodexSshHostProfile, buildCodexSshHostRuntimeInstall } from "./ssh-host-runtime.js";
-import { shellQuote } from "@paperclipai/adapter-utils/ssh";
+import { readCodexSshHostHome, readCodexSshHostProfile, buildCodexSshHostRuntimeInstall, buildCodexSshHostRuntimeCleanup, withRemoteShellError } from "./ssh-host-runtime.js";
 import {
   ensureCodexAuthCacheEntryDir,
   isCodexAuthCacheEnabled,
@@ -788,13 +787,12 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
   // error), never only the happy path.
   let stagedCodexHomeDir: string | null = null;
   let sshHostHome: Awaited<ReturnType<typeof readCodexSshHostHome>> | null = null;
-  let sshHostProfilePath: string | null = null;
   let sshSessionState: Awaited<ReturnType<typeof prepareCodexSshSessionState>> | null = null;
   let observabilityProfile: Awaited<ReturnType<typeof prepareCodexObservabilityProfile>> | null = null;
   let observabilityPreparationFailed = false;
   const runSshHostConfigurationCommand = async (command: string) => {
     const result = await runAdapterExecutionTargetShellCommand(runId, executionTarget, command, { cwd: "/", env: {}, timeoutSec: 15 });
-    if (result.exitCode !== 0 || result.timedOut) throw new Error("Cannot read remote Codex configuration");
+    if (result.exitCode !== 0 || result.timedOut) throw new Error(withRemoteShellError("Cannot read remote Codex configuration", result));
     return result;
   };
   try {
@@ -805,7 +803,6 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
         run: runSshHostConfigurationCommand,
       });
       await fs.writeFile(path.join(stagedCodexHomeDir, "config.toml"), sshHostHome.config, { mode: 0o600 });
-      await fs.writeFile(path.join(stagedCodexHomeDir, ".paperclip-native-config-before"), sshHostHome.config, { mode: 0o600 });
     }
     const runtimeConfigurationHome = stagedCodexHomeDir ?? effectiveCodexHome;
     if (ctx.observability) {
@@ -923,8 +920,8 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
                 // `auth.json` at), not the in-sandbox symlink.
                 restore: useSshHostAuth ? async ({ assetDir }) => {
                   const result = await runAdapterExecutionTargetShellCommand(runId, executionTarget,
-                    `rm -rf -- ${shellQuote(assetDir)}${sshHostProfilePath ? ` && rm -f -- ${shellQuote(sshHostProfilePath)}` : ""}`, { cwd: "/", env: {}, timeoutSec: 15 });
-                  if (result.exitCode !== 0 || result.timedOut) throw new Error("Cannot remove remote Codex runtime files");
+                    buildCodexSshHostRuntimeCleanup({ home: sshHostHome!.home, assetDir }), { cwd: "/", env: {}, timeoutSec: 15 });
+                  if (result.exitCode !== 0 || result.timedOut) throw new Error(withRemoteShellError("Cannot remove remote Codex runtime files", result));
                 } : async ({ assetDir, readFile }) => {
                   try { await copyBackCodexAuth({
                     readSandboxAuth: () => readFile(path.posix.join(sshSessionState?.home ?? assetDir, "auth.json")),
@@ -949,10 +946,9 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
           try {
             if (sshHostHome) {
               const result = await runAdapterExecutionTargetShellCommand(runId, executionTarget,
-                buildCodexSshHostRuntimeInstall({ ...sshHostHome, assetDir: prepared.assetDirs.home!, profileFilename: observabilityProfile?.filename }),
+                buildCodexSshHostRuntimeInstall({ home: sshHostHome.home, assetDir: prepared.assetDirs.home! }),
                 { cwd: "/", env: {}, timeoutSec: 15 });
-              if (result.exitCode !== 0 || result.timedOut) throw new Error("Cannot install remote Codex runtime configuration");
-              sshHostProfilePath = observabilityProfile ? path.posix.join(sshHostHome.home, observabilityProfile.filename) : null;
+              if (result.exitCode !== 0 || result.timedOut) throw new Error(withRemoteShellError("Cannot install remote Codex runtime configuration", result));
             }
           } catch (error) {
             try { await prepared.restoreWorkspace(line => onLog("stdout", line)); }
@@ -1082,7 +1078,7 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       if (executionTarget?.kind === "remote" && executionTarget.transport === "ssh" && executionTarget.spec.useHostAuth === false && config.managedAiConnection && preparedExecutionTargetRuntime?.runtimeRootDir) Object.assign(env, managedRemoteHomeEnvironment(preparedExecutionTargetRuntime.runtimeRootDir));
       if (useSshHostAuth) {
         if (!sshHostHome) throw new Error("Remote Codex home was not resolved");
-        env.CODEX_HOME = sshHostHome.home;
+        env.CODEX_HOME = preparedExecutionTargetRuntime!.assetDirs.home!;
       } else env.CODEX_HOME = remoteCodexHome ?? effectiveCodexHome;
       if (ctx.observability && (observabilityProfile || observabilityPreparationFailed)) applyObservabilityEnvironment(env, ctx.observability);
       if (authToken) {
