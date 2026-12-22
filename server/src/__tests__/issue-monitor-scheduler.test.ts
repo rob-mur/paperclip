@@ -86,6 +86,20 @@ describeIssueMonitorDatabase("issue monitor scheduler", () => {
     expect(activity).toContain("issue.monitor_triggered");
   });
 
+  it("wakes the agent for its own monitor on a chat that waits for the person", async () => {
+    const { issueId, agentId } = await seedFixture({ issueStatus: "in_review" });
+    await db.update(issues).set({ conversationAgentId: agentId, conversationUserId: "owner-user",
+      conversationState: "waiting" }).where(eq(issues.id, issueId));
+
+    const result = await heartbeatService(db).tickIssueMonitors(new Date("2026-04-11T12:31:00.000Z"));
+
+    expect(result.triggered).toBe(1);
+    const [issue] = await db.select().from(issues).where(eq(issues.id, issueId));
+    expect(issue.monitorNextCheckAt).toBeNull();
+    const wakes = await db.select().from(agentWakeupRequests).where(eq(agentWakeupRequests.agentId, agentId));
+    expect(wakes.map(wake => wake.reason)).toEqual(["issue_monitor_due"]);
+  });
+
   it("preserves a due monitor through native execution and dispatches once after release", async () => {
     const { companyId, issueId, agentId, nextCheckAt } = await seedFixture();
     const runId = randomUUID();
