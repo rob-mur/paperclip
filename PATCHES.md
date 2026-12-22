@@ -221,6 +221,7 @@ daily routine starts it once a day, after the release track.
 | 52 | Bug fix. Short SSH commands (`runSshCommand`) share one SSH connection per host and connection config (`ControlMaster=auto`, `ControlPersist=60`, keepalives every 5 s, socket in a private 0700 directory). Before, each call made a new login; the callback bridge makes several per agent API request, so nine SSH runs made about 10 logins a second, every agent API call waited 2.5–3.5 s, about 1,000 bridge requests timed out in 30 minutes, and the ssh children used about half of the server's CPU (MAC-2368, MAC-2383). Owner's word: yes (owner, 2026-12-22, MAC-2383) | [#22048](https://github.com/paperclipai/paperclip/issues/22048), filed upstream; our evidence comment 2026-12-09 (MAC-316) | Upstream `runSshCommand` reuses one connection: ten sequential calls open at most one new sshd connection on the new tag without this commit |
 | 53 | Bug fix. The callback bridge worker doubles its sleep up to 1 s while its request queue stays empty, and goes back to the poll interval when a request arrives. Before, it listed the queue every 100 ms for the whole run, which on an SSH target is 10 remote commands a second per idle agent (MAC-2368, MAC-2383). Owner's word: yes (owner, 2026-12-22, MAC-2383) | [#22048](https://github.com/paperclipai/paperclip/issues/22048), same SSH login load | `sandbox-callback-bridge.test.ts` "polls an empty queue less and less often, and stops without waiting out the idle sleep" passes on the new tag without this commit |
 | 54 | Bug fix. A due task monitor wakes the agent on its chat while the chat waits for the person (`conversationState` "waiting"). Before, the wake guard for waiting chats did not count a monitor as a reason to wake, so the monitor was skipped on every tick without a receipt, retried every two hours for ever, showed as overdue, and "Check now" failed with "Monitor check failed" (MAC-2460). Owner's word: yes (owner, 2026-12-22, MAC-2460) | [#26799](https://github.com/paperclipai/paperclip/issues/26799), filed upstream 2026-12-22 | `issue-monitor-scheduler.test.ts` "wakes the agent for its own monitor on a chat that waits for the person" passes on the new tag without this commit |
+| 55 | Bug fix. Each `codex_local` run on an SSH host with host auth uses its own `CODEX_HOME`: the uploaded asset directory with the run's `config.toml` and skills. Every other entry of the native Codex home (`auth.json`, sessions, state) and every native skill is linked in, and new entries move back to the native home at cleanup. Before, all runs installed into the shared `~/.codex`; overlapping runs failed with "Codex configuration changed; retry this task" or replaced each other's config and skills, and the adapter dropped the shell error (MAC-1944, MAC-2506). Errors from the remote install now carry the shell's stderr. Owner's word: yes (owner, 2026-12-22, MAC-1944) | [#26827](https://github.com/paperclipai/paperclip/issues/26827), filed upstream 2026-12-22 | `execute.ssh-host-auth.test.ts` "gives overlapping runs on one host their own configuration and skills" passes on the new tag without this commit |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -849,6 +850,19 @@ not twice.
         "server/src/__tests__/issue-monitor-scheduler.test.ts"
       ],
       "name": "wakes the agent for its own monitor on a chat that waits for the person"
+    }
+  },
+  {
+    "row": 55,
+    "subjects": [
+      "Give each Codex SSH host-auth run its own CODEX_HOME"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapters/codex-local/src/server/execute.ssh-host-auth.test.ts"
+      ],
+      "name": "gives overlapping runs on one host their own configuration and skills"
     }
   }
 ]
