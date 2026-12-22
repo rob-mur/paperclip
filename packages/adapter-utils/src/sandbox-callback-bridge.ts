@@ -86,6 +86,10 @@ const BACKSTOP_WRITE_RETRY_MS = 50;
 // exponential ramp below it keeps a hard-down channel from burning an exec
 // call every poll interval.
 const MAX_TRANSIENT_ITERATION_BACKOFF_MS = 5_000;
+// Each poll of the request queue is a command in the sandbox; on an SSH target
+// that is a remote login. While the queue stays empty the worker doubles its
+// sleep up to this cap, and drops back to the poll interval on the next request.
+const MAX_IDLE_POLL_INTERVAL_MS = 1_000;
 // Host lease (MAC-357). The queue gateway runs under nohup, so a Paperclip
 // server that dies without its shutdown code never stops it. The host worker
 // touches the lease file at this interval for as long as it runs, and the
@@ -1025,6 +1029,8 @@ export async function startSandboxCallbackBridgeWorker(input: {
   }
 
   let stopping = false;
+  // Ends the idle sleep early, so stop() does not wait out a long poll gap.
+  let wakeIdleSleep: (() => void) | null = null;
   let inFlight = 0;
   let settled = false;
   let stopDeadline = Number.POSITIVE_INFINITY;
@@ -1655,6 +1661,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
       // successful iteration and fails the queued requests fast, while this loop
       // keeps probing for recovery.
       let consecutivePollFailures = 0;
+      let consecutiveIdlePolls = 0;
       while (true) {
         let fileNames: string[];
         try {
@@ -1697,9 +1704,22 @@ export async function startSandboxCallbackBridgeWorker(input: {
           if (stopping) {
             break;
           }
-          await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+          const idleSleepMs = Math.max(
+            pollIntervalMs,
+            Math.min(pollIntervalMs * 2 ** consecutiveIdlePolls, MAX_IDLE_POLL_INTERVAL_MS),
+          );
+          consecutiveIdlePolls += 1;
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, idleSleepMs);
+            wakeIdleSleep = () => {
+              clearTimeout(timer);
+              resolve();
+            };
+          });
+          wakeIdleSleep = null;
           continue;
         }
+        consecutiveIdlePolls = 0;
         for (const fileName of actionableFileNames) {
           if (stopping && Date.now() >= stopDeadline) break;
           inFlight += 1;
@@ -1775,6 +1795,7 @@ export async function startSandboxCallbackBridgeWorker(input: {
   return {
     stop: async (options = {}) => {
       stopping = true;
+      wakeIdleSleep?.();
       if (leaseTimer) clearInterval(leaseTimer);
       const drainMs = normalizeTimeoutMs(options.drainTimeoutMs, DEFAULT_BRIDGE_STOP_TIMEOUT_MS);
       stopDeadline = Date.now() + drainMs;
