@@ -2914,7 +2914,11 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
         && opts.requestedByActorType === "user" && source === "on_demand") ||
       hasInteractionContinuationWakeContext(enrichedContextSnapshot) ||
       reason === CHAT_COMPLETION_WAKE_REASON || isManualContextCompactionWake() ||
-      isHumanAnnotationQuestionWake(),
+      isHumanAnnotationQuestionWake() ||
+      // A due monitor someone scheduled on the task. Only the monitor
+      // dispatcher sets this guard, and it is matched to the task's stored
+      // schedule under the issue lock below.
+      opts.issueStateGuard?.monitorNextCheckAt !== undefined,
     );
     // Keep each request's own server-derived origin, including coalesced wakes.
     // A run's merged context cannot establish which caller authored one receipt.

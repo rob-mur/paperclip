@@ -220,6 +220,7 @@ daily routine starts it once a day, after the release track.
 | 51 | Bug fix. A run stopped while its adapter is still preparing (for example syncing an SSH workspace) no longer starts its process. Before, `claude_local` ignored the abort signal, spawned about 10 s after the Stop and recorded a process identity that cleared the run's stop evidence; the process then ran to the end and Retry waited for it (MAC-2023, MAC-2124). `abortRunPreparation` now records a per-run spawn stop in adapter-utils; `runChildProcess` checks it right before `spawn()` and rejects with `RunStoppedBeforeSpawnError`, and a child that already started gets SIGTERM, then SIGKILL. Owner's word on 2026-12-21 (MAC-2124) | [#15154](https://github.com/paperclipai/paperclip/issues/15154), open since 2026-10-05; same race, confirmed there on `claude_local` | Upstream fixes #15154: on the new tag without this commit, a run stopped while `claude_local` prepares never spawns and keeps its stop evidence. Check by hand at the weekly fork check, because our tests use names only this patch adds |
 | 52 | Bug fix. Short SSH commands (`runSshCommand`) share one SSH connection per host and connection config (`ControlMaster=auto`, `ControlPersist=60`, keepalives every 5 s, socket in a private 0700 directory). Before, each call made a new login; the callback bridge makes several per agent API request, so nine SSH runs made about 10 logins a second, every agent API call waited 2.5–3.5 s, about 1,000 bridge requests timed out in 30 minutes, and the ssh children used about half of the server's CPU (MAC-2368, MAC-2383). Owner's word: yes (owner, 2026-12-22, MAC-2383) | [#22048](https://github.com/paperclipai/paperclip/issues/22048), filed upstream; our evidence comment 2026-12-09 (MAC-316) | Upstream `runSshCommand` reuses one connection: ten sequential calls open at most one new sshd connection on the new tag without this commit |
 | 53 | Bug fix. The callback bridge worker doubles its sleep up to 1 s while its request queue stays empty, and goes back to the poll interval when a request arrives. Before, it listed the queue every 100 ms for the whole run, which on an SSH target is 10 remote commands a second per idle agent (MAC-2368, MAC-2383). Owner's word: yes (owner, 2026-12-22, MAC-2383) | [#22048](https://github.com/paperclipai/paperclip/issues/22048), same SSH login load | `sandbox-callback-bridge.test.ts` "polls an empty queue less and less often, and stops without waiting out the idle sleep" passes on the new tag without this commit |
+| 54 | Bug fix. A due task monitor wakes the agent on its chat while the chat waits for the person (`conversationState` "waiting"). Before, the wake guard for waiting chats did not count a monitor as a reason to wake, so the monitor was skipped on every tick without a receipt, retried every two hours for ever, showed as overdue, and "Check now" failed with "Monitor check failed" (MAC-2460). Owner's word: yes (owner, 2026-12-22, MAC-2460) | [#26799](https://github.com/paperclipai/paperclip/issues/26799), filed upstream 2026-12-22 | `issue-monitor-scheduler.test.ts` "wakes the agent for its own monitor on a chat that waits for the person" passes on the new tag without this commit |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -835,6 +836,19 @@ not twice.
         "packages/adapter-utils/src/sandbox-callback-bridge.test.ts"
       ],
       "name": "polls an empty queue less and less often, and stops without waiting out the idle sleep"
+    }
+  },
+  {
+    "row": 54,
+    "subjects": [
+      "Let a due monitor wake the agent on a chat that waits for the person"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/issue-monitor-scheduler.test.ts"
+      ],
+      "name": "wakes the agent for its own monitor on a chat that waits for the person"
     }
   }
 ]
