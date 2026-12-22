@@ -173,46 +173,60 @@ daily routine starts it once a day, after the release track.
 | 1 | Bug fix. Inbox lists open questions on tasks you are responsible for, and task navigation counts them as unread (MAC-92, MAC-244) | [#24370](https://github.com/paperclipai/paperclip/issues/24370), filed 2026-12-09 (MAC-357); fix in [#24672](https://github.com/paperclipai/paperclip/pull/24672), not merged (MAC-940) | Upstream Mine inbox lists an open-recipient pending request to the task's responsible person: `inbox-mine-candidates.test.ts` "lists an agent-created task with an open question…" passes on the new tag without this commit |
 | 2 | Carried feature. Agent runs can read and save instruction files through the bridge (MAC-94). Owner waived the week on 2026-12-08 (MAC-111) | PR [#24373](https://github.com/paperclipai/paperclip/pull/24373), opened 2026-12-09; also listed under "Related problems" in [#24230](https://github.com/paperclipai/paperclip/issues/24230) | Upstream bridge allowlist has GET/PUT `/api/agents/:id/instructions-bundle[/file]`: `sandbox-callback-bridge.test.ts` allows them on the new tag without this commit |
 | 3 | Carried feature. Agents that manage a run's agent can cancel that run; in practice only Chief of Staff (MAC-111). Owner waived the week on 2026-12-08 | Issue [#24371](https://github.com/paperclipai/paperclip/issues/24371), filed 2026-12-09, asks upstream whether to allow it. PR [#25073](https://github.com/paperclipai/paperclip/pull/25073), opened 2026-12-14 (MAC-951), not merged. Also listed under "Related problems" in [#24230](https://github.com/paperclipai/paperclip/issues/24230); upstream blocks this route on purpose | Upstream lets an agent with `tasks:manage_active_checkouts` cancel a run through the bridge (`POST /api/heartbeat-runs/:id/cancel`) |
-| 4 | Bug fix. SSH runs: stopping a run also stops the remote agent's process group; a finished Claude run stopped by Paperclip's own cleanup counts as a success and is never labelled `claude_auth_required` (MAC-111); releasing an SSH lease kills what is left of the run on the host and records a verified stop, so Retry after a stopped SSH run starts a new run (MAC-157); pausing an agent asks the host again for a cancelled SSH run whose lease was released without that verified stop, so the pause finishes once the host confirms (MAC-203). A test-only commit changes upstream's cleanup cases in `execute.max-turns-classification.test.ts` (from #17229) to expect this clean exit (MAC-1039). Owner waived the week on 2026-12-08 | [#24230](https://github.com/paperclipai/paperclip/issues/24230) | Upstream stops the remote process group for SSH targets on terminal cleanup, timeout and cancel, no longer fails or auth-labels a successful Claude result stopped by its own cleanup, and records a verified stop for SSH leases so Retry after a stopped SSH run starts a new run and a pause after a cancelled SSH run finishes |
-| 5 | Carried feature. Agents can install plugins when an instance admin turns on "Can install plugins" for them; off for every agent by default (MAC-134). The grant counts only while the user who saved it is an instance admin, so invite defaults, company imports and plugins cannot open it (MAC-422). Owner waived the week on 2026-12-08 | PR [#24414](https://github.com/paperclipai/paperclip/pull/24414), opened 2026-12-10, for issue [#24238](https://github.com/paperclipai/paperclip/issues/24238) | Upstream lets an agent with an explicit grant install a plugin through the bridge (`POST /api/plugins/install`) |
+| 4 | Bug fix. SSH runs: stopping a run also stops the remote agent's process group; a finished Claude run stopped by Paperclip's own cleanup counts as a success and is never labelled `claude_auth_required` (MAC-111); releasing an SSH lease kills what is left of the run on the host and records a verified stop, so Retry after a stopped SSH run starts a new run (MAC-157); pausing an agent asks the host again for a cancelled SSH run whose lease was released without that verified stop, so the pause finishes once the host confirms (MAC-203). A test-only commit changes upstream's cleanup cases in `execute.max-turns-classification.test.ts` (from #17229) to expect this clean exit (MAC-1039). Owner waived the week on 2026-12-08 | [#24230](https://github.com/paperclipai/paperclip/issues/24230). Split into 4 upstream PRs (MAC-941), not merged: [#25062](https://github.com/paperclipai/paperclip/pull/25062) process group, opened 2026-12-14; [#25071](https://github.com/paperclipai/paperclip/pull/25071) Claude success after cleanup, opened 2026-12-14; [#25072](https://github.com/paperclipai/paperclip/pull/25072) verified stop on lease release, opened 2026-12-14; [#25239](https://github.com/paperclipai/paperclip/pull/25239) pause re-checks the stop, stacked on #25072, opened 2026-12-15 | Upstream stops the remote process group for SSH targets on terminal cleanup, timeout and cancel, no longer fails or auth-labels a successful Claude result stopped by its own cleanup, and records a verified stop for SSH leases so Retry after a stopped SSH run starts a new run and a pause after a cancelled SSH run finishes |
+| 5 | Carried feature. Agents can install plugins when an instance admin turns on "Can install plugins" for them; off for every agent by default (MAC-134). The grant counts only while the user who saved it is an instance admin, so invite defaults and plugins cannot open it (MAC-422). A company import never saves it, and only a standard agent key can use it: `skill_test` and `task_bridge` keys get 403. When the run or key has a responsible user, that user must be an instance admin too, and the agent page shows the switch as on only while the grant works (MAC-1725). An agent whose effective trust is not standard (a low-trust review agent, run or task, or a denied policy) gets 403 (MAC-1777). Owner waived the week on 2026-12-08 | PR [#24414](https://github.com/paperclipai/paperclip/pull/24414), opened 2026-12-10, for issue [#24238](https://github.com/paperclipai/paperclip/issues/24238) | Upstream lets an agent with an explicit grant install a plugin through the bridge (`POST /api/plugins/install`) |
 | 6 | Carried feature. Agent runs can create a company skill through the bridge (MAC-89). The company skill policy still decides; agent edits stay refused | PR [#24413](https://github.com/paperclipai/paperclip/pull/24413), opened 2026-12-10 (owner approved, MAC-490); refs issue [#18941](https://github.com/paperclipai/paperclip/issues/18941), open since 2026-11-04 | Upstream bridge allowlist has `POST /api/companies/:id/skills`: `sandbox-callback-bridge.test.ts` allows it on the new tag without this commit |
-| 7 | Bug fix. SSH workspace and archive uploads fail only that transfer when ssh drops its stdin (EPIPE), instead of crashing the server and every run in flight (MAC-400). A directory sync also stops `tar` when ssh exits with an error, so the sync rejects and does not hang (MAC-942) | PR [#24697](https://github.com/paperclipai/paperclip/pull/24697), opened 2026-12-12 (owner approved, MAC-154 / MAC-942), for issue [#11943](https://github.com/paperclipai/paperclip/issues/11943), open since 2026-08-22 | Upstream `syncDirectoryToSsh` and the SSH archive upload handle an error on ssh's stdin: `ssh-stdin-epipe.test.ts` passes on the new tag without this commit |
-| 8 | Bug fix. SSH runs: workspace sync to and from the host skips build output (Git-ignored paths, and `node_modules`, `vendor`, `dist`, `build`, `out`, `coverage`, `.next`, `.turbo`, `.cache`, `target`, `.devenv`, `.direnv` outside Git checkouts) at any depth, including clones inside a plain issue folder, so cargo `target/` dirs no longer fill the server disk (MAC-231). Owner waived the week on 2026-12-09 | [#24368](https://github.com/paperclipai/paperclip/issues/24368), filed 2026-12-09; fix in [#25019](https://github.com/paperclipai/paperclip/pull/25019), not merged (MAC-943) | Upstream SSH workspace sync skips Git-ignored paths and heavy build dirs in both directions: `ssh-fixture.test.ts` "keeps build output and Git-ignored paths out of SSH sync…" passes on the new tag without this commit |
-| 9 | Backport. Backport of upstream's own fix: the lease of a dead SSH run settles even while other leases name the same remote folder (MAC-373) | [#22548](https://github.com/paperclipai/paperclip/pull/22548), merged 2026-12-05 for [#22622](https://github.com/paperclipai/paperclip/issues/22622) (first reported as [#20861](https://github.com/paperclipai/paperclip/issues/20861) on 2026-11-11) | The new upstream stable tag contains `22bf6e53cd8b` (`git merge-base --is-ancestor 22bf6e53cd8b <tag>`); first expected in v2026.1209.0 |
-| 10 | Bug fix. The pending_cleanup sweep releases the lease of a dead SSH run once the host confirms none of the run's processes remain, so a task blocked by "has not released its environment lease" can continue (MAC-373). Uses the verified stop from patch 4 | [#15676](https://github.com/paperclipai/paperclip/issues/15676), open since 2026-10-09 | The SSH driver upstream cleans up a pending_cleanup SSH lease: `environment-run-lease-ownership.test.ts` "releases a stopped SSH run's lease…" passes on the new tag without this commit. If patch 4 is dropped first, rebuild this one on upstream's verified SSH stop |
+| 7 | Bug fix. SSH workspace and archive uploads fail only that transfer when ssh drops its stdin (EPIPE), instead of crashing the server and every run in flight (MAC-400). A directory sync also stops `tar` when ssh exits with an error, so the sync rejects and does not hang (MAC-942). A sync whose ssh or tar is stopped by a signal rejects instead of reporting success, and a dropped stdin rejects with ssh's own error, not a bare `write EPIPE` (Greptile on the upstream PR, MAC-1858) | PR [#24697](https://github.com/paperclipai/paperclip/pull/24697), opened 2026-12-12 (owner approved, MAC-154 / MAC-942), for issue [#11943](https://github.com/paperclipai/paperclip/issues/11943), open since 2026-08-22 | Upstream `syncDirectoryToSsh` and the SSH archive upload handle an error on ssh's stdin: `ssh-stdin-epipe.test.ts` passes on the new tag without this commit |
+| 8 | Bug fix. SSH runs: workspace sync to and from the host skips build output (Git-ignored paths, and `node_modules`, `vendor`, `dist`, `build`, `out`, `coverage`, `.next`, `.turbo`, `.cache`, `target`, `.devenv`, `.direnv` outside Git checkouts) at any depth, including clones inside a plain issue folder and the project repositories of a plain workspace (review on the upstream PR, MAC-1167), so cargo `target/` dirs no longer fill the server disk (MAC-231). The scan runs Git with `core.fsmonitor` and hooks turned off, so a `.git` a run copied back cannot run a program on the server; a workspace that is a folder inside a checkout follows that checkout's Git rules; files the run newly tracks under a skipped path come back; and the restore sends its skip list to the host in a file, not in one command argument (review on the upstream PR, MAC-1957). Owner waived the week on 2026-12-09 | [#24368](https://github.com/paperclipai/paperclip/issues/24368), filed 2026-12-09; fix in [#25019](https://github.com/paperclipai/paperclip/pull/25019), not merged (MAC-943) | Upstream SSH workspace sync skips Git-ignored paths and heavy build dirs in both directions: `ssh-fixture.test.ts` "keeps build output and Git-ignored paths out of SSH sync…" passes on the new tag without this commit |
+| 10 | Bug fix. The pending_cleanup sweep releases the lease of a dead SSH run once the host confirms none of the run's processes remain, so a task blocked by "has not released its environment lease" can continue (MAC-373). Uses the verified stop from patch 4 | [#15676](https://github.com/paperclipai/paperclip/issues/15676), open since 2026-10-09. PR [#25291](https://github.com/paperclipai/paperclip/pull/25291), stacked on #25072, opened 2026-12-15 (MAC-955), not merged | The SSH driver upstream cleans up a pending_cleanup SSH lease: `environment-run-lease-ownership.test.ts` "releases a stopped SSH run's lease…" passes on the new tag without this commit. If patch 4 is dropped first, rebuild this one on upstream's verified SSH stop |
 | 11 | Bug fix. SSH runs: the queue bridge helper holds a host lease. The host worker renews it every 10 s, and the helper exits when it is older than 120 s, so a Paperclip server that dies without a clean shutdown no longer leaves one `paperclip-bridge-server.mjs` per run alive on the host (MAC-357) | [#24636](https://github.com/paperclipai/paperclip/pull/24636), opened 2026-12-12, for issue [#14704](https://github.com/paperclipai/paperclip/issues/14704) (open since 2026-11-01) | Upstream stops or expires the queue bridge helper after the host dies without a clean shutdown: a helper whose host is SIGKILLed exits on its own on the new tag without this commit |
-| 12 | Bug fix. Plugin UI slots load minified plugin bundles (`}from"react"`) and show an error when a module fails to load (PR #2). Added to the ledger on 2026-12-09 (MAC-357); its commit gets the trailers at the next rebase | PR [#25037](https://github.com/paperclipai/paperclip/pull/25037), opened 2026-12-13 (owner approved, MAC-154 / MAC-945), for issue [#6023](https://github.com/paperclipai/paperclip/issues/6023), open since 2026-05-15 | Upstream `rewriteBareSpecifiers` rewrites imports with no whitespace before the specifier: `slots-rewrite.test.ts` "rewrites the bare imports of a minified bundle" passes on the new tag without this commit |
+| 12 | Bug fix. Plugin UI slots load minified plugin bundles (`}from"react"`) and show an error, with a link to the plugin's settings, when a module fails to load (PR #2). The rewrite skips strings, template literals, comments and regular expressions, so a bundle with `/from"react"/` still loads (MAC-1955, Greptile on #25037). The tokenizer is in its own module, `ui/src/plugins/import-specifiers.ts`, so `slots.tsx` stays under 1,000 lines (MAC-1198, Greptile on #25037). Added to the ledger on 2026-12-09 (MAC-357); its commit gets the trailers at the next rebase | PR [#25037](https://github.com/paperclipai/paperclip/pull/25037), opened 2026-12-13 (owner approved, MAC-154 / MAC-945), for issue [#6023](https://github.com/paperclipai/paperclip/issues/6023), open since 2026-05-15 | Upstream `rewriteBareSpecifiers` rewrites imports with no whitespace before the specifier: `slots-rewrite.test.ts` "rewrites the bare imports of a minified bundle" passes on the new tag without this commit |
 | 13 | Bug fix. SSH runs: the queue bridge reads each request file as it is, without a second base64 pass, and its SSH output limit matches the bridge's 10 MiB envelope limit, so agents can upload files over about 580 KB (MAC-501, found on MAC-320). Port of upstream's open fix PR | [#14506](https://github.com/paperclipai/paperclip/issues/14506), open since 2026-09-29; fix in [#14533](https://github.com/paperclipai/paperclip/pull/14533), not merged | The new upstream stable tag contains #14533 or an equal fix: `ssh-fixture.test.ts` "forwards attachment uploads across the SSH queue size boundary…" passes on the new tag without this commit |
 | 14 | Bug fix. A comment or a reassignment that wakes the agent on a task in review moves the task to in progress, so the board no longer shows "In review" while the agent works. Monitor checks, children-done and mention wakes still leave the task in review, and so does a comment wake that reports a lost review path, so upstream's review-path recovery still runs (MAC-506, MAC-687) | [#24417](https://github.com/paperclipai/paperclip/issues/24417), filed 2026-12-10; PR [#25051](https://github.com/paperclipai/paperclip/pull/25051), opened 2026-12-14 (owner: "Open when ready", 2026-12-12, MAC-946) | Upstream claims an `in_review` task for `issue_commented` and `issue_assigned` wakes: `heartbeat-auto-checkout.test.ts` "claims a review issue when a … wake starts new work on it" passes on the new tag without this commit |
 | 15 | Carried feature. An agent can list fallback environments after its default one (`runtimeConfig.fallbackEnvironmentIds`). Each environment can have `capacity.maxConcurrentRuns` and `capacity.admissionCommand`; a run goes to the first environment that has room and admits it, and the environment that ran the task last time is tried first. Used so runs move to the work laptop or `dev-3` when `dev-1` is off (MAC-26). Port of upstream's open PR. Owner's word on 2026-12-10 (MAC-26) | PR [#17402](https://github.com/paperclipai/paperclip/pull/17402), open since 2026-10-24; same need as issue [#23973](https://github.com/paperclipai/paperclip/issues/23973) | The new upstream stable tag contains #17402 or an equal change: `environment-overflow.test.ts` passes on the new tag without this commit |
-| 16 | Bug fix. An agent cannot close a task as done when its closing comment, or another comment from the same run on that task, asks the user to decide or act ("Your decision", "Tell me which…", "Should I…?"). The update is refused and the agent is told to post a question card and move the task to in review, so the ask reaches the inbox (MAC-500, real case MAC-483). Owner's word on 2026-12-10 (MAC-500) | [#24426](https://github.com/paperclipai/paperclip/issues/24426), filed 2026-12-10; PR [#25035](https://github.com/paperclipai/paperclip/pull/25035), opened 2026-12-13 (owner: "Open when ready", 2026-12-12, MAC-947) | Upstream refuses or reroutes an agent's move to done whose closing comment asks the user for something: `issue-execution-policy-routes.test.ts` "agent closes an issue as done with an ask for the user" passes on the new tag without this commit |
-| 17 | Carried feature. A monitor can list the pull or merge requests it watches (`executionPolicy.monitor.targets`, on Forgejo, GitHub or GitLab). A scheduled check then reads them first and skips the agent run, without using up an attempt, while the head, state, CI, review and comment count are unchanged, CI is not failing and the base branch has not moved under a finished CI. First check, last attempt, timeout and a forge read error always wake the agent. Monitors without targets work as before. Saves about 28M tokens a month (MAC-572, MAC-604). Owner's word on 2026-12-10 (MAC-572) | PR [#24443](https://github.com/paperclipai/paperclip/pull/24443), opened 2026-12-10 (owner approved with the feature, MAC-572 / MAC-490) | Upstream skips an unchanged scheduled monitor check for declared PR targets: `issue-monitor-scheduler.test.ts` "skips an unchanged target without a run or an attempt…" passes on the new tag without this commit |
-| 18 | Carried feature. The Paperclip skill's `SKILL.md` keeps the hot path (about 54K characters, about 18.5K tokens, down from 84K) and moves 23 less common sections to `references/extended.md`, each listed under "Less Common Workflows" with when to read it. Saves about 64M weighted tokens a week (owner picked this lever on MAC-546, filed as MAC-570). On a rebase conflict, put upstream's new text in whichever file holds that section now | PR [#24503](https://github.com/paperclipai/paperclip/pull/24503), opened 2026-12-11 (owner approved with the feature, MAC-546 / MAC-490) | Upstream `SKILL.md` is no larger than 55,000 characters and links each moved section: `paperclip-skill-utils.test.ts` "keeps SKILL.md small and points to every section moved…" passes on the new tag without this commit |
+| 16 | Bug fix. An agent cannot close a task as done when its closing comment (or, when the update has none, the latest comment the same run posted on that task) asks the user to decide or act ("Your decision", "Tell me which…", "Should I…?"). The update is refused and the agent is told to post a question card and move the task to in review, so the ask reaches the inbox (MAC-500, real case MAC-483). An earlier ask the run settled itself no longer blocks, a native agent's final review approval is checked too, `~~~` fences and soft line breaks are handled, and the matcher's windows and input are bounded (Greptile and Superagent on the upstream PR, MAC-1958). Owner's word on 2026-12-10 (MAC-500) | [#24426](https://github.com/paperclipai/paperclip/issues/24426), filed 2026-12-10; PR [#25035](https://github.com/paperclipai/paperclip/pull/25035), opened 2026-12-13 (owner: "Open when ready", 2026-12-12, MAC-947); review answered 2026-12-20 (MAC-1958) | Upstream refuses or reroutes an agent's move to done whose closing comment asks the user for something: `issue-execution-policy-routes.test.ts` "agent closes an issue as done with an ask for the user" passes on the new tag without this commit |
+| 17 | Carried feature. A monitor can list the pull or merge requests it watches (`executionPolicy.monitor.targets`, each `{forge, repo, pr}` on Forgejo, GitHub or GitLab; the runner `set_task_monitor` tool accepts them). A scheduled check then reads them first and skips the agent run, without using up an attempt, while the head, state, CI (GitHub check runs and commit statuses, every page), review and comment count are unchanged, CI is not failing and the base branch has not moved under a finished CI. First check, last attempt, timeout, a forge read error, 24 skips in a row and all targets merged or closed always wake the agent. Each skip doubles the next interval up to 1 hour. The server reads a forge only at its operator origin (`PAPERCLIP_MONITOR_<FORGE>_BASE_URL`, default `api.github.com` and `gitlab.com`, none for Forgejo), and only for repos the operator lists in `PAPERCLIP_MONITOR_<FORGE>_REPOS` (any other repo wakes the agent), with no redirects, 4 monitors at a time under a 30 second limit, and each target once per tick, so a target cannot make the server call another host or read another repo with the server token (SSRF review on the upstream PR, MAC-1724). Monitors without targets work as before. Saves about 28M tokens a month (MAC-572, MAC-604). Owner's word on 2026-12-10 (MAC-572) | PR [#24443](https://github.com/paperclipai/paperclip/pull/24443), opened 2026-12-10 (owner approved with the feature, MAC-572 / MAC-490); review answered 2026-12-17 and 2026-12-18 (MAC-1724) | Upstream skips an unchanged scheduled monitor check for declared PR targets: `issue-monitor-change-gate-scheduler.test.ts` "skips an unchanged target without a run or an attempt…" passes on the new tag without this commit |
+| 18 | Carried feature. The Paperclip skill's `SKILL.md` keeps the hot path (about 50K characters, about 17K tokens, down from 84K) and moves 23 less common sections to `references/extended.md`, each listed under "Less Common Workflows" with when to read it. Saves about 64M weighted tokens a week (owner picked this lever on MAC-546, filed as MAC-570). The Generated Artifacts, Task Documents and Planning sections also move, to `references/artifacts.md`, `references/issue-documents.md` and `references/planning.md`, each with a one-line pointer in `SKILL.md` (owner approved, MAC-1673 lever 3, filed as MAC-1681). A small `paperclip-ask` skill (about 6K characters) holds the common steps: question cards, task monitors, task documents and the final disposition. Legacy adapters mount it by default next to the operational skill (`PAPERCLIP_ASK_SKILL_KEY` in `resolveLegacyPaperclipDesiredSkillNames`), and migration `0521_paperclip_ask_runtime_skill.sql` (0514 on `v2026.1207.0`; upstream `v2026.1214.0` already uses 0514–0520) adds it to the legacy skill list in `paperclip_agent_selects_runtime_skill` and `paperclip_skill_runtime_changed`, so a change to it invalidates their runtimes. If upstream redefines either function in a later migration, add a new fork migration after it that puts `paperclip-ask` back in the list. `SKILL.md` drops to about 24K characters: the Heartbeat Procedure and Issue-Thread Interactions move to `references/heartbeat.md` and `references/interactions.md`. Every shipped skill's description is a trigger of 100 characters or fewer, and the full skill's triggers name only rare operations (delegating, subtasks, hiring, routines, approvals, costs), so a run that only asks, waits or closes loads the small skill (owner approved, MAC-1759, filed as MAC-1770). On a rebase conflict, put upstream's new text in whichever file holds that section now | PR [#24503](https://github.com/paperclipai/paperclip/pull/24503), opened 2026-12-11 (owner approved with the feature, MAC-546 / MAC-490) | Upstream `SKILL.md` is no larger than 55,000 characters and links each moved section: `paperclip-skill-utils.test.ts` "keeps SKILL.md small and points to every section moved…" passes on the new tag without this commit |
 | 19 | Bug fix, tests only. The release onboarding e2e scenario starts on the company step even when an agentless company's Dashboard has left an onboarding draft, so fork PR CI no longer fails at random on it (MAC-524). Owner's word on 2026-12-10 (MAC-524). Upstream fixed the same race in [`fb6e5ff065`](https://github.com/paperclipai/paperclip/commit/fb6e5ff065eaa3b2320ef176d35c54cd253080bf) (#24476, on `master` 2026-12-11, in no stable tag yet): `openOnboarding()` clears the draft from an init script before the app starts. Since MAC-794 the patch makes the same change to `onboarding-scenario.ts` and `release-onboarding.spec.ts` as that commit, byte for byte, so it applies on upstream `master`. Our regression spec is in its own file, `release-onboarding-agentless.spec.ts` | [#24427](https://github.com/paperclipai/paperclip/issues/24427), filed 2026-12-10 (MAC-524); fixed upstream by #24476 | The new upstream stable tag contains `fb6e5ff065` (`git merge-base --is-ancestor fb6e5ff065 <tag>`). That tag's `onboarding-scenario.ts` is the one our spec "…starts a new company when an agentless company is selected" passes against in fork CI (MAC-794) |
 | 20 | Bug fix. A bundled skill (such as `paperclip`) moves to the files this build ships when they differ from the company head. The server publishes them as a new system version only when the head is a system version that is the newest non-release revision, and the shipped files match no saved version. A release snapshot or a version that a user or agent published stays the head (MAC-570). Owner's word on 2026-12-10 (MAC-570) | [#24477](https://github.com/paperclipai/paperclip/issues/24477), filed 2026-12-10 (MAC-570); fix in [#24482](https://github.com/paperclipai/paperclip/pull/24482) by another contributor, opened 2026-12-11, not merged. We track it and do not open our own PR (owner, 2026-12-12, MAC-948) | Upstream advances a system-published bundled head to new shipped files: `company-skills-service.test.ts` "publishes shipped files the company never had as the new head, once" passes on the new tag without this commit |
-| 21 | Bug fix. Adapter skill sync removes only links into the Paperclip checkout's own `.agents/skills`, not every link whose target has `/.agents/skills/` in it. Before this, the opencode, gemini, pi, cursor and acpx adapters deleted every device skill that `npx skills` links from `~/.agents/skills` (`ralph*`, `forge-*`, `review-*`). Pi now reads its home when it runs, not at import, and the adapter tests that ran a real `execute()` (`adapter-cost-failure-paths.test.ts` and 6 others) use a temp `HOME`, so a test run no longer writes into the real `~/.claude`, `~/.gemini`, `~/.cursor`, `~/.pi` or `~/.codex` (MAC-724, MAC-725) | [#24501](https://github.com/paperclipai/paperclip/issues/24501), filed 2026-12-11. Owner's word on 2026-12-11 (MAC-725) | Upstream keeps a skills-home link into a `.agents/skills` dir outside the Paperclip checkout: `paperclip-skill-utils.test.ts` "keeps device skills that npx skills links into ~/.agents/skills" passes on the new tag without this commit |
+| 21 | Bug fix. Adapter skill sync removes only links into the Paperclip checkout's own `.agents/skills`, not every link whose target has `/.agents/skills/` in it. Before this, the opencode, gemini, pi, cursor and acpx adapters deleted every device skill that `npx skills` links from `~/.agents/skills` (`ralph*`, `forge-*`, `review-*`). Pi now reads its home when it runs, not at import, and the adapter tests that ran a real `execute()` (`adapter-cost-failure-paths.test.ts` and 6 others) use a temp `HOME`, so a test run no longer writes into the real `~/.claude`, `~/.gemini`, `~/.cursor`, `~/.pi` or `~/.codex` (MAC-724, MAC-725) | [#24501](https://github.com/paperclipai/paperclip/issues/24501), filed 2026-12-11. Owner's word on 2026-12-11 (MAC-725). Fix in [#24612](https://github.com/paperclipai/paperclip/pull/24612) by another contributor, opened 2026-12-12, not merged. We track it and do not open our own PR (owner, 2026-12-14, MAC-949; follow-up MAC-1350) | Upstream keeps a skills-home link into a `.agents/skills` dir outside the Paperclip checkout: `paperclip-skill-utils.test.ts` "keeps device skills that npx skills links into ~/.agents/skills" passes on the new tag without this commit |
 | 22 | Bug fix. When the dispatch gate cancels a queued disposition repair before the agent starts, the run is recorded as never started, so recovery no longer holds the task and moves it to blocked after a clean finish (MAC-686, real case MAC-26). Port of upstream's open fix PR. Owner's word on 2026-12-10 (MAC-686) | [#16816](https://github.com/paperclipai/paperclip/issues/16816), open since 2026-10-19; fix in [#24384](https://github.com/paperclipai/paperclip/pull/24384), not merged | The new upstream stable tag contains #24384 or an equal fix: `heartbeat-disposition-repair-suppression.test.ts` passes on the new tag without this commit |
 | 23 | Bug fix. The assigned-work sweep counts a run that a person stopped as their stop even after the task moves to another agent. Before, a board-stopped task under a no-replay hold was retried every 15 minutes forever, with no notice, once it was reassigned (MAC-637, real case MAC-6). Its refusal backoff half is row 32 since MAC-1036. Owner's word on 2026-12-10 (MAC-637) | [#24504](https://github.com/paperclipai/paperclip/issues/24504), filed 2026-12-11 (MAC-637); fix in [#24638](https://github.com/paperclipai/paperclip/pull/24638), not merged (MAC-950) | Upstream's sweep treats a board-stopped run as a person's stop after reassignment: `assigned-work-invariant.test.ts` "a run a person stopped still counts as their stop after the task moves to another agent" passes on the new tag without this commit. The commit's own `Remove when:` trailer still names the backoff test too; the ledger is the one to follow |
 | 24 | Bug fix, tests only. The `pc` CLI test in `headless-e2e-sdk-cli.test.ts` bundles the CLI once with the shipped esbuild config and runs it with `node`, not `tsx`, about 20 times. It took about 63s against its 90s limit and timed out on slower CI runners, which failed fork PR CI at random. The wait for the `pc wait` request also races the CLI process, so an early CLI exit fails at once (MAC-397). Added to the ledger on 2026-12-11 (MAC-790); its commit has no `Upstream:` or `Remove when:` trailers | Upstream fixed the same failure in PR [#20275](https://github.com/paperclipai/paperclip/pull/20275), merged 2026-12-09 as `8062921c2a`: the test is split into five scenarios, each with its own 90s limit, with the same early-exit race. Our commit conflicts with it (MAC-790) | The new upstream stable tag contains `8062921c2a` (`git merge-base --is-ancestor 8062921c2a <tag>`). Drop the commit, do not port it: upstream's split fixes the timeout |
-| 25 | Carried feature. The wake prompt shows each comment, document and summary body once. The "Fresh session handoff" block keeps the bodies it carries, except the wake comments that the wake prompt quotes as labelled requests (those get `bodyInWakeRequest`). The wake JSON refers to handoff bodies by ID (`bodyInHandoff`, `completedWorkInHandoff`), an interaction outcome that repeats `humanResponses` gets `resultInHumanResponses`, and JSON fields that are `null`, `false` or empty, and `updatedAt` equal to `createdAt`, are left out. Offline replay: about 16% less prompt text, about 20M weighted tokens a week (MAC-805 L3a, MAC-854). Owner picked this lever on MAC-805 (2026-12-11) | Upstream PR to follow (owner approved with the feature, MAC-805 / MAC-490) | Upstream shows each body once in the wake prompt: `prompt-once.test.ts` "shows each comment, summary and answer once and keeps every ID" passes on the new tag without this commit |
-| 26 | Carried feature. A fresh agent session's first prompt leaves out the "Fresh session handoff" block, which repeats history the current request and continuation sections already carry (30.8% of wake prompt text). The instance setting `enableFreshSessionHandoff` (experimental, default off) puts it back without a deploy. Ships with MAC-854. Saves about 2.9M weighted tokens a day on top of MAC-854 (MAC-805 L3b, MAC-858). Owner's word on 2026-12-11 (MAC-805) | Upstream PR to follow (owner approved with the feature, MAC-805 / MAC-490) | Upstream leaves the handoff block out of a fresh wake prompt by default: `fresh-session-handoff-setting.test.ts` "leaves the handoff block out of a fresh wake prompt by default" passes on the new tag without this commit |
+| 25 | Carried feature. The wake prompt shows each comment, document and summary body once. The "Fresh session handoff" block keeps the bodies it carries, except the wake comments that the wake prompt quotes as labelled requests (those get `bodyInWakeRequest`). The wake JSON refers to handoff bodies by ID (`bodyInHandoff`, `completedWorkInHandoff`), an interaction outcome that repeats `humanResponses` gets `resultInHumanResponses`, and JSON fields that are `null`, `false` or empty, and `updatedAt` equal to `createdAt`, are left out. Offline replay: about 16% less prompt text, about 20M weighted tokens a week (MAC-805 L3a, MAC-854). Owner picked this lever on MAC-805 (2026-12-11) | PR [#25236](https://github.com/paperclipai/paperclip/pull/25236), opened 2026-12-15 (MAC-1285); refs [#14211](https://github.com/paperclipai/paperclip/issues/14211), [#14330](https://github.com/paperclipai/paperclip/issues/14330) | Upstream shows each body once in the wake prompt: `prompt-once.test.ts` "shows each comment, summary and answer once and keeps every ID" passes on the new tag without this commit |
+| 26 | Carried feature. A fresh agent session's first prompt leaves out the "Fresh session handoff" block, which repeats history the current request and continuation sections already carry (30.8% of wake prompt text). The instance setting `enableFreshSessionHandoff` (experimental, default off) puts it back without a deploy. Ships with MAC-854. Saves about 2.9M weighted tokens a day on top of MAC-854 (MAC-805 L3b, MAC-858). Owner's word on 2026-12-11 (MAC-805) | PR [#25074](https://github.com/paperclipai/paperclip/pull/25074), opened 2026-12-14 (owner approved with the feature, MAC-805 / MAC-490). Does not depend on row 25's PR | Upstream leaves the handoff block out of a fresh wake prompt by default: `native-session-handoff.test.ts` "leaves the handoff out without reading task history by default" (the test name in #25074) passes on the new tag without this commit |
 | 27 | Bug fix. When the control plane cancels a `workspace_busy` retry before it starts, the retry counts as never run for any adapter, not only `paperclip_runner`. Before this, the retry of a `claude_local` run that waited for a free environment run slot got an "outcome unknown" hold, and each later wake and Retry was refused with `execution_reconciliation_required`. Patch 15 makes these waits more common (MAC-872, real case MAC-861). Owner's word on 2026-12-11 (MAC-872) | [#24530](https://github.com/paperclipai/paperclip/issues/24530), filed 2026-12-11 (MAC-872) | Upstream admits a cancelled `workspace_busy` retry whose parent is a `claude_local` workspace wait: `explicit-native-continuation.test.ts` "admits a fresh direction after a cancelled workspace retry of a claude_local run" passes on the new tag without this commit |
-| 28 | Carried feature. A comment or background wake (monitor, retry, repair, recovery) for a task with no queued or running run waits a few minutes (5 by default) before its run starts. Later comment or background wakes for the same agent and task in that time join the held run. Assignments, approvals and runs a person starts by hand never wait. Instance → General has a switch for each kind and the minutes. Saved as `wakeHoldUntil` and `wakeHoldKind` on the queued run, so no migration (MAC-855). The waiting task shows which hold it is in and when the hold ends (MAC-1074). A run a person cancels while held ends cancelled, with no automatic retry (MAC-1074). Owner's word on 2026-12-11 (MAC-805) | Upstream PR to be opened (MAC-855) | The new upstream stable tag holds comment and background wakes the same way: `heartbeat-wake-hold.test.ts` passes on the new tag without this commit |
-| 29 | Backport. Backport of upstream's own fixes: a Claude run is labelled `claude_auth_required` only on provider evidence (the terminal result or the CLI's own diagnostics), not on words such as `unauthorized` in tool output or prompt text; and the hyphenated "You've hit your 5-hour limit" wording counts as a provider quota. Before this, a run that stopped on the 5-hour usage limit while its transcript held a `401 Unauthorized` was reported as a login failure and put a Connect card on its task (MAC-936). The test files match upstream's exactly, so on an upstream base that has both fixes the replay applies nothing. Patch 4's change to upstream's cleanup cases is its own row-4 commit, so it stays when this row goes (MAC-1039) | [#17229](https://github.com/paperclipai/paperclip/pull/17229) and [#18110](https://github.com/paperclipai/paperclip/pull/18110), both merged 2026-12-05 | The new upstream stable tag contains `e31445b43ad1` (`git merge-base --is-ancestor e31445b43ad1 <tag>`), which comes after `43a3b12bd73c`; first expected in v2026.1209.0. Drop the commit and its `fixup!` commits. Keep the row-4 commit `test(claude-local): upstream cleanup cases expect patch 4's clean exit (MAC-1039)`: without it, upstream's cleanup cases fail against patch 4 |
-| 30 | Bug fix. A run that waits for a free workspace or environment run slot is retried every one to two minutes with no limit, and each retry counted as one hop in the chat control recovery proof. After about two hours the proof hit its 64-hop limit, came back unresolved, and the queued run was never claimed; continuation wakes on the same task stalled too. A `workspace_busy` retry hop no longer counts toward the limit (a separate cap of 4096 bounds the walk), other automatic retries still fail closed, and the claim logs why it keeps a run queued. 31 queued runs were stranded on 2026-12-13 (MAC-1138). Owner's word on 2026-12-13 (MAC-1132) | [#25015](https://github.com/paperclipai/paperclip/issues/25015), filed 2026-12-13 (MAC-1138) | Upstream clears a long workspace wait: `run-authority-read-projections.test.ts` "clears a run that waited for a free slot through more retries than the ancestry limit" passes on the new tag without this commit |
+| 28 | Carried feature. A comment or background wake (monitor, retry, repair, recovery) for a task with no queued or running run waits a few minutes (5 by default) before its run starts. Later comment or background wakes for the same agent and task in that time join the held run. Assignments, approvals and runs a person starts by hand never wait. Instance → General has a switch for each kind and the minutes. Saved as `wakeHoldUntil` and `wakeHoldKind` on the queued run, so no migration (MAC-855). The waiting task shows which hold it is in and when the hold ends (MAC-1074). A run a person cancels while held ends cancelled, with no automatic retry (MAC-1074). Owner's word on 2026-12-11 (MAC-805) | PR [#25238](https://github.com/paperclipai/paperclip/pull/25238), opened 2026-12-15 (owner approved with the feature, MAC-805 / MAC-490) | The new upstream stable tag holds comment and background wakes the same way: `heartbeat-wake-hold.test.ts` passes on the new tag without this commit |
+| 30 | Bug fix. A run that waits for a free workspace or environment run slot is retried every one to two minutes with no limit, and each retry counted as one hop in the chat control recovery proof. After about two hours the proof hit its 64-hop limit, came back unresolved, and the queued run was never claimed; continuation wakes on the same task stalled too. A `workspace_busy` retry hop no longer counts toward the limit (a separate cap of 4096 bounds the walk), other automatic retries still fail closed, and the claim logs why it keeps a run queued. 31 queued runs were stranded on 2026-12-13 (MAC-1138). Owner's word on 2026-12-13 (MAC-1132). Second route (MAC-1156): the assigned-work sweep can continue one task up to 6 times an hour with no end, and after 64 automatic continuations in a row the walk ran out and the next one stayed queued (2.5 days in the upstream report). The walk now steps over a whole run of plain continuations (same agent, automatic `issue_continuation_needed` or `issue_status_changed`, no retry or native parent, no chat action, no coalesced user cause) in one hop, to the newest run on the issue with any other cause. A walk that still runs out of hops fails the run at the claim with the unresolved code instead of keeping it queued, so upstream's test "defers exhausted automatic ancestry…" in `heartbeat-process-recovery.helper.ts` now expects the failure. Owner's word on 2026-12-20 (MAC-1156) | [#25015](https://github.com/paperclipai/paperclip/issues/25015), filed 2026-12-13 (MAC-1138); second route reported there on 2026-12-17 | Upstream clears a long workspace wait and a long continuation chain: `run-authority-read-projections.test.ts` "clears a run that waited for a free slot through more retries than the ancestry limit" and "clears a continuation after more automatic continuations in a row than the ancestry limit" pass on the new tag without this commit |
 | 31 | Carried feature. On a self-hosted instance, `PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL` lists absolute plugin folders, separated by `:`. At each boot, before plugins load, the server installs each folder whose plugin is not installed and marks it `ready`, with no user and no HTTP call, the same way as bundled plugins. A present plugin is left as it is, except that a new version updates the stored manifest and `error` goes back to `ready`; an uninstalled plugin stays uninstalled; a bad folder logs an error and boot goes on. Lets immich-config install `rob.plan-usage` and `rob.gcp-alerts` with no manual step (MAC-959, MAC-960). Owner's word on 2026-12-12 (MAC-960) | [paperclipai/paperclip#25033](https://github.com/paperclipai/paperclip/pull/25033) (owner approved with the feature, MAC-960 / MAC-490) | Upstream installs operator-listed local plugin folders at boot: `local-plugin-autoinstall.test.ts` passes on the new tag without our commit |
 | 32 | Bug fix. Repeated refused continuations back off even when the assignee agent runs other work between tries: the refusal state key leaves out the agent row's `updatedAt`. Was the second half of row 23 until MAC-1036 (MAC-637, real case MAC-6). Owner's word on 2026-12-10 (MAC-637) | Fixed upstream by [#24332](https://github.com/paperclipai/paperclip/pull/24332) (`94a904fb60`, on `master` since 2026-12-09, in no stable tag yet), which rewrote the same state key with a wider fix. Our commit conflicts with it on `master` (MAC-1036) | The new upstream stable tag contains `94a904fb60` (`git merge-base --is-ancestor 94a904fb60 <tag>`). Drop the commit, do not port it: on upstream `master` our test "refused continuations back off even when the assignee agent runs other work between tries" passes without it (MAC-1036) |
 | 33 | Bug fix. An agent cannot move a task to blocked unless the task has an unresolved blocking task, a pending card or approval, or a user assignee. An unblock note that the agent owns itself is not enough, because it reaches nobody's inbox. The error tells the agent to post a question or confirmation card and move the task to in review, or to use a monitor and in review for a wait on an outside system (a blocked task cannot keep a monitor). Board users are not changed. The Paperclip skill and the runner API example no longer show a self-owned blocker. Second route next to row 16 (MAC-961, real case MAC-177). Owner's word on 2026-12-12 (MAC-958) | Upstream issue [#24637](https://github.com/paperclipai/paperclip/issues/24637), filed 2026-12-12 (MAC-961) | Upstream refuses an agent's move to blocked whose only wait path is a self-owned unblock note: `issue-execution-policy-routes.test.ts` "rejects a move whose only wait path is a self-owned unblock note" passes on the new tag without this commit |
-| 34 | Bug fix, CI only. When one workspace postinstall hook fails, `replayWorkspacePostinstalls` (`scripts/replay-workspace-postinstall.mjs`) now waits for the other hooks to exit before it fails. Before, it returned while they still ran, so the `policy` CI test removed its temp folder under a live hook and failed at random with `ENOTEMPTY`, and fork PRs could not go green. Came in with fork PR #2 (row 12) on 2026-12-09 as a CI repair; row 12's change did not cause the bug, so it has its own row (MAC-1203). Owner's word on 2026-12-14 (MAC-1203) | [#24338](https://github.com/paperclipai/paperclip/issues/24338), filed 2026-12-09 by someone else; open, no fix on `master` | Upstream waits for every workspace hook before it fails: `.github/scripts/tests/ci-dependency-cache.test.mjs` "replay-workspace-postinstall discovers repo hooks…" passes on the new tag with our `alpha-late` check and without this commit. The release track runs test checks with vitest, which cannot run this `node:test` file, so the check is `manual` (weekly fork check) |
-| 35 | Carried feature. A task drain can exempt named agents: `POST /api/instance/task-drain` takes `exemptAgentIds`; their wakes, runs, timers and monitors go on while every other agent is held, and `GET` reports the list and leaves their runs out of `activeRuns`. Before, a drain also held the replies to the agent the owner was working with (MAC-283, real case MAC-278). Owner's word on 2026-12-09 (MAC-283) | Issue [#24345](https://github.com/paperclipai/paperclip/issues/24345), filed 2026-12-09 (MAC-283); upstream PR to follow | Upstream `POST /api/instance/task-drain` accepts agents to exempt and dispatches their wakes during the drain: `heartbeat-task-drain-exemption.test.ts` passes on the new tag without this commit |
+| 34 | Bug fix, CI only. When one workspace postinstall hook fails, `replayWorkspacePostinstalls` (`scripts/replay-workspace-postinstall.mjs`) now waits for the other hooks to exit before it fails. Before, it returned while they still ran, so the `policy` CI test removed its temp folder under a live hook and failed at random with `ENOTEMPTY`, and fork PRs could not go green. Came in with fork PR #2 (row 12) on 2026-12-09 as a CI repair; row 12's change did not cause the bug, so it has its own row (MAC-1203). Owner's word on 2026-12-14 (MAC-1203) | [#24338](https://github.com/paperclipai/paperclip/issues/24338), filed 2026-12-09 by someone else; closed 2026-12-20. Fixed upstream by [#24411](https://github.com/paperclipai/paperclip/pull/24411) (`946d44bce7`, on `master` since 2026-12-20, in canaries only, in no stable tag yet), which makes the same change (`Promise.allSettled`). Our commit conflicts with it on `master` (MAC-2114) | Upstream waits for every workspace hook before it fails: `.github/scripts/tests/ci-dependency-cache.test.mjs` "replay-workspace-postinstall discovers repo hooks…" passes on the new tag with our `alpha-late` check and without this commit. Expected with the first stable tag that contains `946d44bce7` (`git merge-base --is-ancestor 946d44bce7 <tag>`): on upstream `master` `0f9786307d` the check passes without our commit, and fails on `946d44bce7^` (MAC-2114). Drop the commit then, do not port it. The release track runs test checks with vitest, which cannot run this `node:test` file, so its check is `ancestor` `946d44bce7` (MAC-2150) |
+| 35 | Carried feature. A task drain can exempt named agents: `POST /api/instance/task-drain` takes `exemptAgentIds`; their wakes, runs, timers and monitors go on while every other agent is held, and `GET` reports the list and leaves their runs out of `activeRuns`. Before, a drain also held the replies to the agent the owner was working with (MAC-283, real case MAC-278). Owner's word on 2026-12-09 (MAC-283) | Issue [#24345](https://github.com/paperclipai/paperclip/issues/24345), filed 2026-12-09 (MAC-283); PR [#26589](https://github.com/paperclipai/paperclip/pull/26589), opened 2026-12-21 (MAC-2186), draft until its CI is green; its review fixes (c8b46787e, 32e63233f4) carried here on 2026-12-21 (MAC-2217) | Upstream `POST /api/instance/task-drain` accepts agents to exempt and dispatches their wakes during the drain: `heartbeat-task-drain-exemption.test.ts` and `task-drain-exemption-admission.test.ts` pass on the new tag without this commit |
+| 36 | Bug fix, tests only. The GitHub webhook recovery test "reconstructs more than one page of GitHub recovery deadlines" moves fake time only to the coordinator's next wake, one batch at a time, and keeps the full request log. Before, it moved fake time 1 s per `vi.waitFor` poll, so on a slow runner the fixtures' first scan came due, sent `GET /app/hook/config`, and failed fork PR CI at random (MAC-436). Upstream PR #24055 plus the follow-up commit [`a36db5cc`](https://github.com/james8814/paperclip/commit/a36db5cceb0562e5a39defad90c7a9e87456ff61) that james8814 offered on it. Owner's word on 2026-12-14 (MAC-436) | PR [#24055](https://github.com/paperclipai/paperclip/pull/24055), opened 2026-12-07, not merged; no upstream issue | The new upstream stable tag has a merged fix for this test (#24055 or another), so its `github-webhook-recovery.integration.test.ts` no longer moves fake time 1 s per `vi.waitFor` poll. Drop the commit, do not port it |
+| 37 | Carried feature. "Copy as markdown" on a task copies the title and description, then every comment in order with its author and timestamp (UTC). A task with no comments copies the same text as before. Comments load from the API at copy time, so the copy holds the whole thread, not only the part the page has loaded (MAC-1514). Owner's word on 2026-12-15 (MAC-8) | Issue [#24202](https://github.com/paperclipai/paperclip/issues/24202), filed 2026-12-08. No upstream PR yet: the owner decides that on its own (MAC-1514) | Upstream "Copy as markdown" on a task includes the comment thread with authors and timestamps |
+| 38 | Carried feature. Agent runs can add a workspace to an existing project through the bridge (`POST /api/projects/:id/workspaces`), so an agent can attach a local folder with `git_worktree` isolation (MAC-89, MAC-186). The handler's project workspace write check still decides; project edits and workspace edits or deletes stay refused. Owner's word on 2026-12-09 (MAC-89, narrow fix; the owner chose to wait a week for upstream first) | PR [#25771](https://github.com/paperclipai/paperclip/pull/25771), opened 2026-12-17 (MAC-186), for issue [#24296](https://github.com/paperclipai/paperclip/issues/24296), filed 2026-12-09 | Upstream bridge allowlist has `POST /api/projects/:id/workspaces`: `sandbox-callback-bridge.test.ts` allows it on the new tag without this commit |
+| 39 | Carried feature. The default agent prompt shows the "Connection tools:" block (about 2,460 characters, about 980 tokens) only when the wake may need it: the task has a `connection_intent` card, a connection card woke the agent, the task title, description or wake comments mention connecting, an integration, OAuth, credentials, secrets, API keys or access, or the wake has no task. The server sets `context.paperclipConnectionGuidance`, and the template renders it. "Task question guidance" in the task markdown is cut from about 1.1k characters to a short pointer to the "Historical questions" rule in the `paperclip-ask` skill (row 18), which now also has the rule on dismissed questions. On 14 Dec, 961 runs carried the block and 2 used it, both on connection tasks. Offline replay: about 1.0M weighted units a day, up to 1.5M with the guidance cut (MAC-1673 lever 1). Owner's word on 2026-12-16 (MAC-1673) | PR [#25535](https://github.com/paperclipai/paperclip/pull/25535), opened 2026-12-16 (MAC-1706); no upstream issue | Upstream leaves the connection block out of an ordinary wake prompt by default. Check by hand: render the default prompt template for a task wake with no connection card or connection text on the new tag without this commit |
+| 40 | Carried feature. Plan-billed runs are stored at $0, so the Costs page, each agent, the dashboard, each project and a task's cost summary also show an "API-equivalent" cost: the usage at API prices, from the price Claude Code reported for the run or a list-price table (Opus 5.5: $4 / $0.20 / $8 / $20 per million input / cached input / cache write / output tokens). Worked out at read time; spend, budgets and accounting do not change, and there is no migration (MAC-1689). A cost event without a project counts toward its task's current project, so usage moves out of "Unattributed" when the task gets a project later; the stored event does not change. The dashboard has a "This month at API prices" panel with the top projects and agents and their share, and the Costs page sorts its agent and project lists by API-equivalent cost first, with a toggle for spend or tokens. Port of upstream's open PR #22745 for agents, dashboard and total, plus our extension for projects, tasks, the dashboard panel and the sort. Owner's word on 2026-12-16 (MAC-1689) | PR [#22745](https://github.com/paperclipai/paperclip/pull/22745) by another contributor, open, not reviewed (agents, dashboard, total). Our extension: PR [#25518](https://github.com/paperclipai/paperclip/pull/25518), opened 2026-12-16, stacked on #22745 | Upstream merges #22745 and #25518 or an equal change, with the task-project fallback, the dashboard panel and the sort: `server/src/__tests__/api-equivalent-costs.test.ts`, `ui/src/lib/cost-ranking.test.ts` and `ui/src/components/ApiEquivalentTopPanel.test.tsx` pass on the tag without our commits |
+| 41 | Bug fix. Agent runs can read agent commentary through the bridge (`GET /api/companies/:id/agent-commentary` and `GET …/agent-commentary/:id`). The server still decides: an agent reads its own entries, and every entry only with `commentary:view`. Before this, no sandboxed agent could read commentary back, even with the grant (MAC-1708). Owner's word on 2026-12-16 (MAC-1708) | [#25536](https://github.com/paperclipai/paperclip/issues/25536), filed 2026-12-16 (MAC-1708) | Upstream bridge allowlist has both GET commentary routes: `sandbox-callback-bridge.test.ts` allows them on the new tag without this commit |
+| 43 | Bug fix. A provider usage limit on the host's own sign-in holds only runs on the same harness. Claude Code and Codex sign in to different accounts, so a Codex limit no longer cancels the agent's Claude runs with `provider_limit_wait`, and the reverse. Each limit or success row takes its harness from the adapter dispatch recorded when the run was claimed and, on the runner, the provider it ran (the same names as `aiRoutingHarness`). A row with no recorded harness applies to every harness, as before. Real case: a Codex limit held the Paperclip Maintainer's Claude runs for two hours on 2026-12-17 (MAC-1762, found on MAC-1699). Owner asked for the fix on 2026-12-17 (MAC-1699) | Issue [#25856](https://github.com/paperclipai/paperclip/issues/25856), filed 2026-12-17 (MAC-1762); owner's word 2026-12-17 (MAC-1762) | Upstream keys host-account limit evidence by harness: `provider-limit-harness.test.ts` passes on the new tag without this commit |
+| 44 | Backport, tests only. Backport of the test half of upstream's own fix: the raw peer in the remote HTTP test "gives up on a peer that dribbles response headers forever" waits for the request before it trickles header lines. Before, it wrote response bytes as soon as the client connected. Node 24.24.0 ([nodejs/node@0351773c63](https://github.com/nodejs/node/commit/0351773c63)) resets a client socket that gets response bytes before its request is sent, so on CI (Node 24.24.0 from `.nvmrc`) the test got `ECONNRESET` instead of `remote_http_response_timeout` and failed every fork PR's server shard 4/8. It passed on Node 24.22.3. The transport code is unchanged | [#24369](https://github.com/paperclipai/paperclip/pull/24369), merged 2026-12-09 | The new upstream stable tag contains `6e82fd20ac` (`git merge-base --is-ancestor 6e82fd20ac <tag>`); v2026.1214.0 does not |
+| 45 | Carried feature. Agent runs can update an agent through the bridge (`PATCH /api/agents/:id`). An agent that an instance admin gives "Can configure any agent, host commands included" (`agents:configure_host_commands`, flag `canConfigureAgentHostCommands`) can also change host-command settings (local adapter `extraArgs`, `command`, `args`, `cwd`, `env` and workspaceStrategy commands) on any agent in its company. On that route the grant also stands in for `agents:configure`. The same grant lets the agent save a company skill file through the bridge (`PATCH /api/companies/:id/skills/:id/files`) when the skill policy denies it by default. An explicit deny rule still wins. Same conditions as row 5: off by default, counts only while the user who saved it is an instance admin, a company import never saves it, only a standard key can use it, and a responsible user on the run must be an instance admin too. Other operator-only refusals stay (MAC-1782). An instance admin can also turn on "Can press Retry on tasks" for an agent (flag `canRetryTasks`): it saves upstream's `tasks:retry` grant unscoped, with that admin as grantor, and the bridge admits `POST /api/issues/:id/retry`, so the agent's run presses Retry as that person, at most 3 times per task a day, never on chat tasks (MAC-1782). Owner's word on 2026-12-18 (MAC-1772) | [#26590](https://github.com/paperclipai/paperclip/pull/26590), opened 2026-12-21 (carried feature, owner approved with the feature, MAC-490, MAC-2187) | Upstream lets an agent with an explicit grant PATCH another agent's adapterConfig host-command keys (extraArgs) and save a company skill file through the bridge, and lets a board user save `tasks:retry` for an agent from the agent page with the bridge admitting `POST /api/issues/:id/retry` |
+| 46 | Bug fix. An agent key can switch an agent between `claude_local` and `codex_local` when the agent has saved `env` or `cwd`. Both adapters run on the same host, so the guard no longer refuses the values the server carries across. Claude launch args (`extraArgs`) stay out of Codex. On each switch, `extraArgs` and `env` come back exactly from the agent's last configuration revision on the target adapter, so an `env` override added on Codex does not reach Claude; a redacted copy that differs from the current value refuses the switch. An `aiConnection` that does not fit the target adapter is dropped from `runtimeConfig` unless the request sets one. An agent key still cannot set new `extraArgs` or `env`, and a switch from `paperclip_runner` onto a local adapter keeps the full check (MAC-1754, MAC-1753). Owner's word on 2026-12-17 (MAC-1754) | [#25857](https://github.com/paperclipai/paperclip/issues/25857), filed 2026-12-17 (MAC-1754) | `agent-permissions-routes.test.ts` "claude_local and codex_local switches by an agent key (MAC-1754)" passes on the new tag without this commit |
+| 47 | Bug fix. Codex CLI runs on an SSH environment with remote host authentication use the worker's existing login. The VPS credential check previously blocked the provider switch from running Codex on dev-1 (MAC-1699). | [#24183](https://github.com/paperclipai/paperclip/pull/24183), open | The SSH host-auth case in `server/src/__tests__/heartbeat-project-env.test.ts` passes on the new tag without this commit |
+| 48 | Carried feature. Before each fresh Claude session, the runner starts Claude Code once on the run's host with the agent's own flags, an API address that refuses connections and no retries, reads the exact skill listing from the session file, and deletes that file (no model call, no tokens, about 0.4 to 1.5 s). It puts that listing in the system prompt under "Skills you can invoke" and starts the run with `SLASH_COMMAND_TOOL_CHAR_BUDGET=1`, so Claude Code lists every skill, plugin skills included, by name only. The section is the listing's own text, so it stays byte-stable between runs of one agent. A resumed session hides descriptions only if it started with the listing (`skillListingInSystemPrompt` in the session params). If the probe fails, or the agent uses Bedrock, Vertex or Foundry, the run starts as before. Saves about 0.8M weighted units a day (MAC-1759 lever C, MAC-1789). Owner's word on 2026-12-18 (MAC-1759, design picked on MAC-1789) | Upstream PR paperclipai/paperclip#26120 (carried feature, owner approved with the feature, MAC-490) | Upstream puts Claude Code's skill listing in the cached system prompt. Check by hand: on the new tag without this commit, a fresh run's first request carries skill descriptions only in the system block |
+| 49 | Bug fix, tests only. The runner-e2e test "does not accept cancelled status as native Stop acknowledgement" (`tests/runner-e2e/github-review-journey.test.ts`) gives `stopOwnedGitHubReviewRun` a 1 s deadline instead of 1 ms. With 1 ms the deadline could pass during the first run read and the cancel request, so `awaitJourneyCondition` never polled and the test failed at random with only one `GET`, failing fork PR CI. Owner's word on 2026-12-21 (MAC-2150, MAC-2218) | [#26593](https://github.com/paperclipai/paperclip/issues/26593), filed 2026-12-21 (MAC-2150) | The upstream test no longer passes a 1 ms deadline, or `awaitJourneyCondition` checks once before it looks at the deadline. Check by hand: our commit is the fix, so the test passes on any tag most of the time |
+| 50 | Bug fix, tests only. The e2e test `mobile-card-scroll.spec.ts` dismisses a Paperclip announcement through a "Dismiss announcement" locator handler, as `board-attachment-receipts.spec.ts` does, and checks the card is visible before each touch swipe so the handler gets its turn (raw CDP touch events skip locator handlers). Before, the e2e server loaded the live announcement feed, and the "Introducing Slack" announcement could open over the approval card on the mobile viewport. The swipes then landed on it, the card stopped scrolling and the Chat case failed at random in `e2e shard (3/4)`; on 2026-12-21 it failed on 4 fork PRs (MAC-2214). Owner's word on 2026-12-21 (MAC-2214) | [#26594](https://github.com/paperclipai/paperclip/issues/26594), filed 2026-12-21 (MAC-2214) | The new upstream stable tag has a merged fix for #26594: its `mobile-card-scroll.spec.ts` dismisses or waits out the announcement, or its e2e web server no longer loads the live announcement feed. Drop the commit, do not port it |
+| 51 | Bug fix. A run stopped while its adapter is still preparing (for example syncing an SSH workspace) no longer starts its process. Before, `claude_local` ignored the abort signal, spawned about 10 s after the Stop and recorded a process identity that cleared the run's stop evidence; the process then ran to the end and Retry waited for it (MAC-2023, MAC-2124). `abortRunPreparation` now records a per-run spawn stop in adapter-utils; `runChildProcess` checks it right before `spawn()` and rejects with `RunStoppedBeforeSpawnError`, and a child that already started gets SIGTERM, then SIGKILL. Owner's word on 2026-12-21 (MAC-2124) | [#15154](https://github.com/paperclipai/paperclip/issues/15154), open since 2026-10-05; same race, confirmed there on `claude_local` | Upstream fixes #15154: on the new tag without this commit, a run stopped while `claude_local` prepares never spawns and keeps its stop evidence. Check by hand at the weekly fork check, because our tests use names only this patch adds |
 
-Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31 and 35) each get an upstream PR. The owner's
+Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
 MAC-490). Their `Upstream:` link changes to that PR when it is open.
 
 Planned at the next rebase (owner, 2026-12-09, MAC-357):
 
-- Rows 2 and 6 become one "bridge allowlist additions" commit.
+- Rows 2, 6, 38 and 41 become one "bridge allowlist additions" commit (rows
+  38 and 41 added 2026-12-16, MAC-186, MAC-1708).
 - Row 12's commit gets its `Upstream:` and `Remove when:` trailers, and its
   empty-state text change on the Installed plugins tab comes out. That change
   is not a bug fix.
@@ -224,40 +238,579 @@ not twice.
 
 ```release-track
 [
-  { "row": 1, "subjects": ["fix(inbox): list open questions on tasks the person is responsible for"], "check": { "kind": "test", "files": ["server/src/__tests__/inbox-mine-candidates.test.ts"], "name": "lists an agent-created task with an open question for the person responsible for it" } },
-  { "row": 2, "subjects": ["Allow agent runs to read and save instruction files through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
-  { "row": 3, "subjects": ["Let authorized agents cancel heartbeat runs through the bridge"], "check": { "kind": "manual", "note": "upstream lets an agent with tasks:manage_active_checkouts cancel a run through the bridge" } },
-  { "row": 4, "subjects": ["Stop the remote process group when an SSH agent run is stopped", "test(claude-local): upstream cleanup cases expect patch 4's clean exit (MAC-1039)"], "check": { "kind": "manual", "note": "needs a real SSH host; checked at the weekly fork check" } },
-  { "row": 5, "subjects": ["Let an agent with an explicit grant install plugins", "test(runner-e2e): refresh SDK public source pins for fork patches"], "check": { "kind": "manual", "note": "upstream lets an agent with an explicit grant install a plugin through the bridge" } },
-  { "row": 6, "subjects": ["Let agent runs create a company skill through the bridge"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/sandbox-callback-bridge.test.ts"], "name": "permits the documented heartbeat surface and denies unrelated routes" } },
-  { "row": 7, "subjects": ["Fail only the SSH transfer when ssh drops its stdin, not the server (#5)"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-stdin-epipe.test.ts"] } },
-  { "row": 8, "subjects": ["Skip build output when syncing an SSH workspace to and from the host"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-fixture.test.ts"], "name": "keeps build output and Git-ignored paths out of SSH sync in both directions, at any depth" } },
-  { "row": 9, "subjects": ["fix(recovery): settle SSH leases that share one workspace path (#22548)"], "check": { "kind": "ancestor", "commit": "22bf6e53cd8b" } },
-  { "row": 10, "subjects": ["Release a dead SSH run's lease from the pending_cleanup sweep"], "check": { "kind": "test", "files": ["server/src/__tests__/environment-run-lease-ownership.test.ts"], "name": "releases a stopped SSH run's lease while other runs use the same remote folder" } },
-  { "row": 11, "subjects": ["Stop the SSH bridge helper once its host is gone"], "check": { "kind": "manual", "note": "needs a SIGKILLed host; checked at the weekly fork check" } },
-  { "row": 12, "subjects": ["Load minified plugin UI modules and show load errors in the outlet"], "check": { "kind": "test", "files": ["ui/src/plugins/slots-rewrite.test.ts"], "name": "rewrites the bare imports of a minified bundle" } },
-  { "row": 13, "subjects": ["Let the SSH queue bridge carry uploads over 580 KB"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/ssh-fixture.test.ts"], "name": "forwards attachment uploads across the SSH queue size boundary and recovers after rejection" } },
-  { "row": 14, "subjects": ["Move a review task to in progress when a comment or reassignment wakes its agent"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-auto-checkout.test.ts"], "name": "claims a review issue when a" } },
-  { "row": 15, "subjects": ["Let agent runs fall back to other environments when the default one is off"], "check": { "kind": "test", "files": ["server/src/services/heartbeat/environment-overflow.test.ts"] } },
-  { "row": 16, "subjects": ["Refuse an agent's move to done when its closing comment asks the user"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-execution-policy-routes.test.ts"], "name": "agent closes an issue as done with an ask for the user" } },
-  { "row": 17, "subjects": ["Skip monitor wakes when the watched PR or CI has not changed (#20)"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-monitor-scheduler.test.ts"], "name": "skips an unchanged target without a run or an attempt and reschedules the next check" } },
-  { "row": 18, "subjects": ["Slim the Paperclip skill: move less common workflows to references/extended.md"], "check": { "kind": "test", "files": ["server/src/__tests__/paperclip-skill-utils.test.ts"], "name": "keeps SKILL.md small and points to every section moved to references/extended.md" } },
-  { "row": 19, "subjects": ["test(e2e): release onboarding scenario clears a mounted wizard's draft"], "check": { "kind": "ancestor", "commit": "fb6e5ff065" } },
-  { "row": 20, "subjects": ["fix(skills): bundled skills move to new shipped files"], "check": { "kind": "test", "files": ["server/src/__tests__/company-skills-service.test.ts"], "name": "publishes shipped files the company never had as the new head, once" } },
-  { "row": 21, "subjects": ["Keep device skills linked from ~/.agents/skills when adapters sync skills"], "check": { "kind": "test", "files": ["server/src/__tests__/paperclip-skill-utils.test.ts"], "name": "keeps device skills that npx skills links into ~/.agents/skills" } },
-  { "row": 22, "subjects": ["fix(recovery): record a suppressed disposition repair as never started"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-disposition-repair-suppression.test.ts"], "name": "cancels the repair with a never-started receipt, without calling the adapter or holding the task" } },
-  { "row": 23, "subjects": ["Count a person's stop after a hand-off; stop the refusal backoff reset"], "check": { "kind": "test", "files": ["server/src/__tests__/assigned-work-invariant.test.ts"], "name": "a run a person stopped still counts as their stop after the task moves to another agent" } },
-  { "row": 24, "subjects": ["test(headless-e2e): run the pc CLI from a one-time esbuild bundle (MAC-397)"], "check": { "kind": "ancestor", "commit": "8062921c2a" } },
-  { "row": 25, "subjects": ["Show each comment and summary body once in the wake prompt", "fix(ci): render a wake continuation that has no messages array (#45)"], "check": { "kind": "test", "files": ["packages/adapter-utils/src/prompt-once.test.ts"], "name": "shows each comment, summary and answer once and keeps every ID" } },
-  { "row": 26, "subjects": ["Leave the Fresh session handoff block out of wake prompts by default", "fix(ci): pin the new instance setting files in the SDK source registry (#44)"], "check": { "kind": "test", "files": ["server/src/__tests__/fresh-session-handoff-setting.test.ts"], "name": "leaves the handoff block out of a fresh wake prompt by default" } },
-  { "row": 27, "subjects": ["Count a cancelled workspace retry of any adapter as never started"], "check": { "kind": "test", "files": ["server/src/services/explicit-native-continuation.test.ts"], "name": "admits a fresh direction after a cancelled workspace retry of a claude_local run" } },
-  { "row": 28, "subjects": ["Hold background and comment wakes for a few minutes before a run starts", "fix(ci): start e2e wakes at once and pin the new instance setting files (#48)"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-wake-hold.test.ts"] } },
-  { "row": 29, "subjects": ["fix(claude-local): classify auth from provider evidence (backport #17229, #18110)"], "check": { "kind": "ancestor", "commit": "e31445b43ad1" } },
-  { "row": 30, "subjects": ["Keep a long workspace wait from stranding its queued run"], "check": { "kind": "test", "files": ["server/src/__tests__/run-authority-read-projections.test.ts"], "name": "clears a run that waited for a free slot through more retries than the ancestry limit" } },
-  { "row": 31, "subjects": ["Install local plugin folders at boot from PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL"], "check": { "kind": "test", "files": ["server/src/__tests__/local-plugin-autoinstall.test.ts"] } },
-  { "row": 32, "subjects": ["Keep the agent row's updatedAt out of the refusal state key"], "check": { "kind": "ancestor", "commit": "94a904fb60" } },
-  { "row": 33, "subjects": ["Refuse an agent's move to blocked when nothing will end the wait"], "check": { "kind": "test", "files": ["server/src/__tests__/issue-execution-policy-routes.test.ts"], "name": "rejects a move whose only wait path is a self-owned unblock note" } },
-  { "row": 34, "subjects": ["fix(ci): wait for all workspace postinstall hooks before failing replay"], "check": { "kind": "manual", "note": "upstream fixes #24338: ci-dependency-cache.test.mjs (node:test, not vitest) passes with the alpha-late check on the new tag without our commit" } },
-  { "row": 35, "subjects": ["Let a task drain exempt named agents"], "check": { "kind": "test", "files": ["server/src/__tests__/heartbeat-task-drain-exemption.test.ts"] } }
+  {
+    "row": 1,
+    "subjects": [
+      "fix(inbox): list open questions on tasks the person is responsible for"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/inbox-mine-candidates.test.ts"
+      ],
+      "name": "lists an agent-created task with an open question for the person responsible for it"
+    }
+  },
+  {
+    "row": 2,
+    "subjects": [
+      "Allow agent runs to read and save instruction files through the bridge"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/sandbox-callback-bridge.test.ts"
+      ],
+      "name": "permits the documented heartbeat surface and denies unrelated routes"
+    }
+  },
+  {
+    "row": 3,
+    "subjects": [
+      "Let authorized agents cancel heartbeat runs through the bridge"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream lets an agent with tasks:manage_active_checkouts cancel a run through the bridge"
+    }
+  },
+  {
+    "row": 4,
+    "subjects": [
+      "Stop the remote process group when an SSH agent run is stopped",
+      "test(claude-local): upstream cleanup cases expect patch 4's clean exit (MAC-1039)"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "needs a real SSH host; checked at the weekly fork check"
+    }
+  },
+  {
+    "row": 5,
+    "subjects": [
+      "Let an agent with an explicit grant install plugins"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream lets an agent with an explicit grant install a plugin through the bridge"
+    }
+  },
+  {
+    "row": 6,
+    "subjects": [
+      "Let agent runs create a company skill through the bridge"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/sandbox-callback-bridge.test.ts"
+      ],
+      "name": "permits the documented heartbeat surface and denies unrelated routes"
+    }
+  },
+  {
+    "row": 7,
+    "subjects": [
+      "Fail only the SSH transfer when ssh drops its stdin, not the server (#5)"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/ssh-stdin-epipe.test.ts"
+      ]
+    }
+  },
+  {
+    "row": 8,
+    "subjects": [
+      "Skip build output when syncing an SSH workspace to and from the host"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/ssh-fixture.test.ts"
+      ],
+      "name": "keeps build output and Git-ignored paths out of SSH sync in both directions, at any depth"
+    }
+  },
+  {
+    "row": 10,
+    "subjects": [
+      "Release a dead SSH run's lease from the pending_cleanup sweep"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/environment-run-lease-ownership.test.ts"
+      ],
+      "name": "releases a stopped SSH run's lease while other runs use the same remote folder"
+    }
+  },
+  {
+    "row": 11,
+    "subjects": [
+      "Stop the SSH bridge helper once its host is gone"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "needs a SIGKILLed host; checked at the weekly fork check"
+    }
+  },
+  {
+    "row": 12,
+    "subjects": [
+      "Load minified plugin UI modules and show load errors in the outlet"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "ui/src/plugins/slots-rewrite.test.ts"
+      ],
+      "name": "rewrites the bare imports of a minified bundle"
+    }
+  },
+  {
+    "row": 13,
+    "subjects": [
+      "Let the SSH queue bridge carry uploads over 580 KB"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/ssh-fixture.test.ts"
+      ],
+      "name": "forwards attachment uploads across the SSH queue size boundary and recovers after rejection"
+    }
+  },
+  {
+    "row": 14,
+    "subjects": [
+      "Move a review task to in progress when a comment or reassignment wakes its agent"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/heartbeat-auto-checkout.test.ts"
+      ],
+      "name": "claims a review issue when a"
+    }
+  },
+  {
+    "row": 15,
+    "subjects": [
+      "Let agent runs fall back to other environments when the default one is off"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/services/heartbeat/environment-overflow.test.ts"
+      ]
+    }
+  },
+  {
+    "row": 16,
+    "subjects": [
+      "Refuse an agent's move to done when its closing comment asks the user"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/issue-execution-policy-routes.test.ts"
+      ],
+      "name": "agent closes an issue as done with an ask for the user"
+    }
+  },
+  {
+    "row": 17,
+    "subjects": [
+      "Skip monitor wakes when the watched PR or CI has not changed (#20)"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/issue-monitor-change-gate-scheduler.test.ts"
+      ],
+      "name": "skips an unchanged target without a run or an attempt and backs off the next check"
+    }
+  },
+  {
+    "row": 18,
+    "subjects": [
+      "Slim the Paperclip skill: move less common workflows to references/extended.md",
+      "fix(ci): narrow skill description to string before length checks (#117)"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/paperclip-skill-utils.test.ts"
+      ],
+      "name": "keeps SKILL.md small and points to every section moved to references/extended.md"
+    }
+  },
+  {
+    "row": 19,
+    "subjects": [
+      "test(e2e): release onboarding scenario clears a mounted wizard's draft"
+    ],
+    "check": {
+      "kind": "ancestor",
+      "commit": "fb6e5ff065"
+    }
+  },
+  {
+    "row": 20,
+    "subjects": [
+      "fix(skills): bundled skills move to new shipped files"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/company-skills-service.test.ts"
+      ],
+      "name": "publishes shipped files the company never had as the new head, once"
+    }
+  },
+  {
+    "row": 21,
+    "subjects": [
+      "Keep device skills linked from ~/.agents/skills when adapters sync skills"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/paperclip-skill-utils.test.ts"
+      ],
+      "name": "keeps device skills that npx skills links into ~/.agents/skills"
+    }
+  },
+  {
+    "row": 22,
+    "subjects": [
+      "fix(recovery): record a suppressed disposition repair as never started"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/heartbeat-disposition-repair-suppression.test.ts"
+      ],
+      "name": "cancels the repair with a never-started receipt, without calling the adapter or holding the task"
+    }
+  },
+  {
+    "row": 23,
+    "subjects": [
+      "Count a person's stop after a hand-off; stop the refusal backoff reset"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/assigned-work-invariant.test.ts"
+      ],
+      "name": "a run a person stopped still counts as their stop after the task moves to another agent"
+    }
+  },
+  {
+    "row": 24,
+    "subjects": [
+      "test(headless-e2e): run the pc CLI from a one-time esbuild bundle (MAC-397)"
+    ],
+    "check": {
+      "kind": "ancestor",
+      "commit": "8062921c2a"
+    }
+  },
+  {
+    "row": 25,
+    "subjects": [
+      "Show each comment and summary body once in the wake prompt",
+      "fix(ci): render a wake continuation that has no messages array (#45)"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/prompt-once.test.ts"
+      ],
+      "name": "shows each comment, summary and answer once and keeps every ID"
+    }
+  },
+  {
+    "row": 26,
+    "subjects": [
+      "Leave the Fresh session handoff block out of wake prompts by default"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/fresh-session-handoff-setting.test.ts"
+      ],
+      "name": "leaves the handoff block out of a fresh wake prompt by default"
+    }
+  },
+  {
+    "row": 27,
+    "subjects": [
+      "Count a cancelled workspace retry of any adapter as never started"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/services/explicit-native-continuation.test.ts"
+      ],
+      "name": "admits a fresh direction after a cancelled workspace retry of a claude_local run"
+    }
+  },
+  {
+    "row": 28,
+    "subjects": [
+      "Hold background and comment wakes for a few minutes before a run starts",
+      "fix(ci): start e2e wakes at once and pin the new instance setting files (#48)"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/heartbeat-wake-hold.test.ts"
+      ]
+    }
+  },
+  {
+    "row": 30,
+    "subjects": [
+      "Keep a long workspace wait from stranding its queued run"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/run-authority-read-projections.test.ts"
+      ],
+      "name": "clears a run that waited for a free slot through more retries than the ancestry limit|clears a continuation after more automatic continuations in a row than the ancestry limit"
+    }
+  },
+  {
+    "row": 31,
+    "subjects": [
+      "Install local plugin folders at boot from PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/local-plugin-autoinstall.test.ts"
+      ]
+    }
+  },
+  {
+    "row": 32,
+    "subjects": [
+      "Keep the agent row's updatedAt out of the refusal state key"
+    ],
+    "check": {
+      "kind": "ancestor",
+      "commit": "94a904fb60"
+    }
+  },
+  {
+    "row": 33,
+    "subjects": [
+      "Refuse an agent's move to blocked when nothing will end the wait"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/issue-execution-policy-routes.test.ts"
+      ],
+      "name": "rejects a move whose only wait path is a self-owned unblock note"
+    }
+  },
+  {
+    "row": 34,
+    "subjects": [
+      "fix(ci): wait for all workspace postinstall hooks before failing replay"
+    ],
+    "check": {
+      "kind": "ancestor",
+      "commit": "946d44bce7"
+    }
+  },
+  {
+    "row": 35,
+    "subjects": [
+      "Let a task drain exempt named agents"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/heartbeat-task-drain-exemption.test.ts",
+        "server/src/__tests__/task-drain-exemption-admission.test.ts"
+      ]
+    }
+  },
+  {
+    "row": 36,
+    "subjects": [
+      "test(chat): wait for each GitHub recovery batch, not 1 s per poll"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream merges a fix for the flaky GitHub recovery test (#24055 or another); a test check cannot tell: our test file is the fix, so it passes on any tag"
+    }
+  },
+  {
+    "row": 37,
+    "subjects": [
+      "Copy the full comment thread with Copy as markdown"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream Copy as markdown includes comments (#24202); a test check cannot tell: our test imports our own helper, which a clean tag does not have"
+    }
+  },
+  {
+    "row": 38,
+    "subjects": [
+      "Let agent runs add a workspace to a project through the bridge"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/sandbox-callback-bridge.test.ts"
+      ],
+      "name": "permits the documented heartbeat surface and denies unrelated routes"
+    }
+  },
+  {
+    "row": 39,
+    "subjects": [
+      "Show the Connection tools block in wake prompts only when a task needs it"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream leaves the connection block out of an ordinary wake prompt; a test check cannot tell: our test imports our own helper, which a clean tag does not have"
+    }
+  },
+  {
+    "row": 40,
+    "subjects": [
+      "feat(costs): show the API-equivalent cost of subscription usage",
+      "feat(costs): show the API-equivalent cost per project and per task"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/api-equivalent-costs.test.ts",
+        "ui/src/lib/cost-ranking.test.ts",
+        "ui/src/components/ApiEquivalentTopPanel.test.tsx"
+      ]
+    }
+  },
+  {
+    "row": 41,
+    "subjects": [
+      "Let agent runs read agent commentary through the bridge"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/sandbox-callback-bridge.test.ts"
+      ],
+      "name": "permits the documented heartbeat surface and denies unrelated routes"
+    }
+  },
+  {
+    "row": 43,
+    "subjects": [
+      "Hold provider limits per harness on the host's own sign-in"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/provider-limit-harness.test.ts"
+      ]
+    }
+  },
+  {
+    "row": 44,
+    "subjects": [
+      "test(server): start the dribbling peer after the request (backport #24369)"
+    ],
+    "check": {
+      "kind": "ancestor",
+      "commit": "6e82fd20ac"
+    }
+  },
+  {
+    "row": 45,
+    "subjects": [
+      "Let an agent with an explicit grant configure any agent's host settings"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream lets an agent with an explicit grant PATCH another agent's extraArgs and save a company skill file through the bridge, and a board user save tasks:retry for an agent with the bridge admitting POST /api/issues/:id/retry"
+    }
+  },
+  {
+    "row": 46,
+    "subjects": [
+      "Let an agent key switch an agent between claude_local and codex_local"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/agent-permissions-routes.test.ts"
+      ],
+      "name": "claude_local and codex_local switches by an agent key (MAC-1754)"
+    }
+  },
+  {
+    "row": 47,
+    "subjects": [
+      "Use the remote Codex login for SSH host authentication"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/heartbeat-project-env.test.ts"
+      ],
+      "name": "defers Codex credential checks to the ssh target when it can supply its own login"
+    }
+  },
+  {
+    "row": 48,
+    "subjects": [
+      "Move the Claude skill listing into the cached system prompt"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream puts Claude Code's skill listing in the system prompt; checked at the weekly fork check"
+    }
+  },
+  {
+    "row": 49,
+    "subjects": [
+      "test(runner-e2e): give the native Stop acknowledgement test a real deadline"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream's test no longer passes a 1 ms deadline, or awaitJourneyCondition checks once before the deadline; a test check cannot tell: the test passes most of the time with 1 ms"
+    }
+  },
+  {
+    "row": 50,
+    "subjects": [
+      "test(e2e): dismiss the live announcement in mobile-card-scroll"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream merges a fix for #26594 (the test handles the announcement, or e2e stops loading the live feed); a test check cannot tell: our test file is the fix, so it passes on any tag"
+    }
+  },
+  {
+    "row": 51,
+    "subjects": [
+      "Do not start the process of a run stopped during adapter preparation"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream stops runChildProcess from spawning for a run cancelled during preparation (#15154); our test imports names only this patch adds, so check by hand at the weekly fork check"
+    }
+  }
 ]
 ```
