@@ -1841,4 +1841,42 @@ describe("ssh env-lab fixture", () => {
     expect(recentSubjects).toContain("remote update a");
     expect(recentSubjects).toContain("remote update b");
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it("shares one SSH connection across short commands, and still runs commands past the session limit", async () => {
+    const rootDir = await createFixtureRootDir();
+    const started = await startSshEnvLabFixtureOrSkip(path.join(rootDir, "state.json"), "SSH connection reuse test");
+    if (!started) return;
+    const config = await buildSshEnvLabFixtureConfig(started);
+    const connections = async () =>
+      ((await readFile(started.sshdLogPath, "utf8").catch(() => "")).match(/Connection from /g) ?? []).length;
+    const before = await connections();
+
+    for (let i = 0; i < 10; i += 1) {
+      await expect(runSshCommand(config, `echo ${i}`)).resolves.toMatchObject({ stdout: `${i}\n` });
+    }
+    // At most one new connection: the fixture's own readiness check may
+    // already have opened the shared one.
+    expect(await connections() - before).toBeLessThanOrEqual(1);
+
+    // sshd allows 10 sessions per connection (MaxSessions). Commands past that
+    // fall back to their own connection instead of failing.
+    const results = await Promise.all(
+      Array.from({ length: 16 }, (_, i) => runSshCommand(config, `sleep 1; echo ${i}`, { timeoutMs: 30_000 })),
+    );
+    expect(results.map((result) => result.stdout)).toEqual(Array.from({ length: 16 }, (_, i) => `${i}\n`));
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
+  it("refuses commands once the fixture host is stopped, even over a shared SSH connection", async () => {
+    const rootDir = await createFixtureRootDir();
+    const statePath = path.join(rootDir, "state.json");
+    const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH stopped host test");
+    if (!started) return;
+    const config = await buildSshEnvLabFixtureConfig(started);
+    await expect(runSshCommand(config, "echo up")).resolves.toMatchObject({ stdout: "up\n" });
+
+    await stopSshEnvLabFixture(statePath);
+
+    await expect(runSshCommand(config, "echo still-up", { timeoutMs: 20_000 })).rejects.toThrow();
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
 });

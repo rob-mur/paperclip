@@ -218,6 +218,8 @@ daily routine starts it once a day, after the release track.
 | 49 | Bug fix, tests only. The runner-e2e test "does not accept cancelled status as native Stop acknowledgement" (`tests/runner-e2e/github-review-journey.test.ts`) gives `stopOwnedGitHubReviewRun` a 1 s deadline instead of 1 ms. With 1 ms the deadline could pass during the first run read and the cancel request, so `awaitJourneyCondition` never polled and the test failed at random with only one `GET`, failing fork PR CI. Owner's word on 2026-12-21 (MAC-2150, MAC-2218) | [#26593](https://github.com/paperclipai/paperclip/issues/26593), filed 2026-12-21 (MAC-2150) | The upstream test no longer passes a 1 ms deadline, or `awaitJourneyCondition` checks once before it looks at the deadline. Check by hand: our commit is the fix, so the test passes on any tag most of the time |
 | 50 | Bug fix, tests only. The e2e test `mobile-card-scroll.spec.ts` dismisses a Paperclip announcement through a "Dismiss announcement" locator handler, as `board-attachment-receipts.spec.ts` does, and checks the card is visible before each touch swipe so the handler gets its turn (raw CDP touch events skip locator handlers). Before, the e2e server loaded the live announcement feed, and the "Introducing Slack" announcement could open over the approval card on the mobile viewport. The swipes then landed on it, the card stopped scrolling and the Chat case failed at random in `e2e shard (3/4)`; on 2026-12-21 it failed on 4 fork PRs (MAC-2214). Owner's word on 2026-12-21 (MAC-2214) | [#26594](https://github.com/paperclipai/paperclip/issues/26594), filed 2026-12-21 (MAC-2214) | The new upstream stable tag has a merged fix for #26594: its `mobile-card-scroll.spec.ts` dismisses or waits out the announcement, or its e2e web server no longer loads the live announcement feed. Drop the commit, do not port it |
 | 51 | Bug fix. A run stopped while its adapter is still preparing (for example syncing an SSH workspace) no longer starts its process. Before, `claude_local` ignored the abort signal, spawned about 10 s after the Stop and recorded a process identity that cleared the run's stop evidence; the process then ran to the end and Retry waited for it (MAC-2023, MAC-2124). `abortRunPreparation` now records a per-run spawn stop in adapter-utils; `runChildProcess` checks it right before `spawn()` and rejects with `RunStoppedBeforeSpawnError`, and a child that already started gets SIGTERM, then SIGKILL. Owner's word on 2026-12-21 (MAC-2124) | [#15154](https://github.com/paperclipai/paperclip/issues/15154), open since 2026-10-05; same race, confirmed there on `claude_local` | Upstream fixes #15154: on the new tag without this commit, a run stopped while `claude_local` prepares never spawns and keeps its stop evidence. Check by hand at the weekly fork check, because our tests use names only this patch adds |
+| 52 | Bug fix. Short SSH commands (`runSshCommand`) share one SSH connection per host and connection config (`ControlMaster=auto`, `ControlPersist=60`, keepalives every 5 s, socket in a private 0700 directory). Before, each call made a new login; the callback bridge makes several per agent API request, so nine SSH runs made about 10 logins a second, every agent API call waited 2.5–3.5 s, about 1,000 bridge requests timed out in 30 minutes, and the ssh children used about half of the server's CPU (MAC-2368, MAC-2383). Owner's word: yes (owner, 2026-12-22, MAC-2383) | [#22048](https://github.com/paperclipai/paperclip/issues/22048), filed upstream; our evidence comment 2026-12-09 (MAC-316) | Upstream `runSshCommand` reuses one connection: ten sequential calls open at most one new sshd connection on the new tag without this commit |
+| 53 | Bug fix. The callback bridge worker doubles its sleep up to 1 s while its request queue stays empty, and goes back to the poll interval when a request arrives. Before, it listed the queue every 100 ms for the whole run, which on an SSH target is 10 remote commands a second per idle agent (MAC-2368, MAC-2383). Owner's word: yes (owner, 2026-12-22, MAC-2383) | [#22048](https://github.com/paperclipai/paperclip/issues/22048), same SSH login load | `sandbox-callback-bridge.test.ts` "polls an empty queue less and less often, and stops without waiting out the idle sleep" passes on the new tag without this commit |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -810,6 +812,29 @@ not twice.
     "check": {
       "kind": "manual",
       "note": "upstream stops runChildProcess from spawning for a run cancelled during preparation (#15154); our test imports names only this patch adds, so check by hand at the weekly fork check"
+    }
+  },
+  {
+    "row": 52,
+    "subjects": [
+      "Share one SSH connection per host for short SSH commands"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream runSshCommand reuses one SSH connection (#22048): ten sequential calls open at most one sshd connection; our ssh-fixture test skips without sshd and would pass on any tag, so check by hand at the weekly fork check"
+    }
+  },
+  {
+    "row": 53,
+    "subjects": [
+      "Poll an idle callback bridge queue less often"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapter-utils/src/sandbox-callback-bridge.test.ts"
+      ],
+      "name": "polls an empty queue less and less often, and stops without waiting out the idle sleep"
     }
   }
 ]
