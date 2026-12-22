@@ -1992,6 +1992,39 @@ describe("sandbox callback bridge", () => {
     }));
   });
 
+  it("polls an empty queue less and less often, and stops without waiting out the idle sleep", async () => {
+    const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-bridge-idle-poll-"));
+    cleanupDirs.push(rootDir);
+    const listJsonFiles = vi.fn(async () => [] as string[]);
+
+    const worker = await startSandboxCallbackBridgeWorker({
+      client: {
+        makeDir: async () => {},
+        makeDirs: async () => {},
+        listJsonFiles,
+        readTextFile: async () => {
+          throw new Error("unexpected readTextFile");
+        },
+        writeTextFile: async () => {},
+        rename: async () => {},
+        remove: async () => {},
+      },
+      queueDir: path.posix.join(rootDir, "queue"),
+      pollIntervalMs: 10,
+      authorizeRequest: async () => null,
+      handleRequest: async () => ({ status: 200, body: "ok" }),
+    });
+
+    // At a flat 10 ms the worker would poll about 150 times in 1.5 s. Doubling
+    // up to the 1 s cap gives 10+20+...+640 ms, then 1 s sleeps: under 12 polls.
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect(listJsonFiles.mock.calls.length).toBeLessThan(12);
+
+    const stopStartedAt = Date.now();
+    await worker.stop();
+    expect(Date.now() - stopStartedAt).toBeLessThan(500);
+  });
+
   it("creates the bridge queue directories in one directory-creation exec", async () => {
     const rootDir = await mkdtemp(path.join(os.tmpdir(), "paperclip-bridge-makedirs-"));
     cleanupDirs.push(rootDir);
