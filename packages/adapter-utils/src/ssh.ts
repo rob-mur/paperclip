@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { execFile, spawn } from "node:child_process";
 import { constants as fsConstants, createReadStream, createWriteStream, promises as fs } from "node:fs";
 import net from "node:net";
+import { createHash } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import { pipeline, Transform } from "node:stream";
@@ -1919,6 +1920,51 @@ const LOGIN_PROFILE_SOURCE_LINES = [
   'if [ -f "$HOME/.zprofile" ]; then command . "$HOME/.zprofile" >/dev/null 2>&1 || true; fi',
 ];
 
+// How long an idle shared SSH connection stays open after its last command.
+const SSH_CONTROL_PERSIST_SEC = 60;
+
+// The private directory that holds the shared-connection sockets. Anyone who
+// can open a socket can run commands on the host as this user, so the
+// directory must be ours, mode 0700, and not a symlink.
+async function sshControlSocketDir(): Promise<string> {
+  const uid = typeof process.getuid === "function" ? process.getuid() : null;
+  const dir = path.join(os.tmpdir(), `paperclip-ssh-mux-${uid ?? "user"}`);
+  await fs.mkdir(dir, { mode: 0o700 }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== "EEXIST") throw error;
+  });
+  const stat = await fs.lstat(dir);
+  if (!stat.isDirectory() || (uid !== null && stat.uid !== uid) || (stat.mode & 0o077) !== 0) {
+    throw new Error(`Unsafe SSH control socket directory: ${dir}`);
+  }
+  return dir;
+}
+
+// One shared connection per distinct connection config. The socket name hashes
+// every field that changes who we connect as or how we trust the host, so two
+// configs never share a connection. The name is short because a Unix socket
+// path is limited to about 104 bytes.
+async function sshControlMasterArgs(
+  config: Pick<SshConnectionConfig, "privateKey" | "knownHosts" | "strictHostKeyChecking" | "tailscaleSocket" | "tailscaleIdentity" | "host" | "port" | "username">,
+): Promise<string[]> {
+  if (process.platform === "win32") return [];
+  const key = createHash("sha256").update(JSON.stringify([
+    config.host, config.port, config.username, config.privateKey, config.knownHosts,
+    config.strictHostKeyChecking, config.tailscaleSocket ?? null, config.tailscaleIdentity ?? null,
+  ])).digest("hex").slice(0, 24);
+  const socketPath = path.join(await sshControlSocketDir(), key);
+  return [
+    "-o", "ControlMaster=auto",
+    "-o", `ControlPath=${socketPath.replaceAll("%", "%%")}`,
+    "-o", `ControlPersist=${SSH_CONTROL_PERSIST_SEC}`,
+    // Commands on a shared connection skip ConnectTimeout. If the network to
+    // the host drops, the shared connection must notice within about 15 s and
+    // close, so commands fail and the next one connects again, instead of
+    // hanging until their own timeout.
+    "-o", "ServerAliveInterval=5",
+    "-o", "ServerAliveCountMax=3",
+  ];
+}
+
 export async function runSshCommand(
   config: SshConnectionConfig,
   remoteCommand: string,
@@ -1962,6 +2008,12 @@ export async function runSshCommand(
     ].join(" && ");
 
     sshArgs.push(
+      // Short commands share one connection per host (#22048). The callback
+      // bridge runs several of these per agent request, and a new connection
+      // costs a key exchange each time. Long-lived run processes and streamed
+      // transfers keep their own connection, so they never hold a session slot
+      // on the shared one.
+      ...await sshControlMasterArgs(config),
       "-p",
       String(config.port),
       `${config.username}@${config.host}`,
@@ -2886,6 +2938,26 @@ async function escalateSshEnvLabFixtureShutdown(
   return !(await isSshEnvLabFixtureProcess(state));
 }
 
+// The per-connection sshd processes the listener has forked. sshd starts each
+// one in its own session and process group (group id = its pid), and the
+// child that holds the client's socket is in that group. They outlive the
+// listener unless signalled too.
+async function readSshEnvLabFixtureSessionPids(listenerPid: number): Promise<number[]> {
+  try {
+    const result = await execFileText("ps", ["-A", "-o", "pid=,ppid="], {
+      timeout: 5_000,
+      maxBuffer: 1024 * 1024,
+    });
+    return result.stdout
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter(([pid, ppid]) => ppid === listenerPid && Number.isSafeInteger(pid) && pid > 0)
+      .map(([pid]) => pid);
+  } catch {
+    return [];
+  }
+}
+
 // Accepts a state path or an already-read state so a caller that already
 // holds the fixture state in memory does not have to depend on the state
 // file, which a teardown step may have already removed.
@@ -2897,11 +2969,19 @@ export async function stopSshEnvLabFixture(
     : stateOrPath;
   if (!state) return false;
 
+  // A stopped host must also drop its open connections, as a real host that
+  // goes down does. Otherwise a shared SSH connection (ControlMaster) keeps
+  // reaching the "stopped" host through its surviving session process.
+  const sessionPids = (await isSshEnvLabFixtureProcess(state))
+    ? await readSshEnvLabFixtureSessionPids(state.pid)
+    : [];
+
   if (!(await escalateSshEnvLabFixtureShutdown(state))) {
     throw new Error(
       `SSH env-lab fixture did not stop: pid ${state.pid} on port ${state.port} is still running after SIGKILL.`,
     );
   }
+  for (const pid of sessionPids) signalFixtureProcess(-pid, "SIGKILL");
 
   // Remove the root directory only after the listener process is confirmed
   // gone. Removing it earlier would delete the state file the process needs
