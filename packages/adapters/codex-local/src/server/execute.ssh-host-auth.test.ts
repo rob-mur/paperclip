@@ -1,4 +1,4 @@
-import { cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { cp, lstat, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import os from "node:os";
@@ -119,11 +119,13 @@ describe("codex SSH host authentication", () => {
     if (mode === "failed_install_retry") {
       await mkdir(bin);
       await writeFile(failCopy, "fail once");
-      await writeFile(path.join(bin, "cp"), `#!/bin/sh
-case "$1" in */config.toml) if [ -f ${shellQuote(failCopy)} ]; then rm -f ${shellQuote(failCopy)}; echo 'fixture config copy failed' >&2; exit 71; fi ;; esac
-exec /bin/cp "$@"
+      await writeFile(path.join(bin, "ln"), `#!/bin/sh
+if [ -f ${shellQuote(failCopy)} ]; then rm -f ${shellQuote(failCopy)}; echo 'fixture link failed' >&2; exit 71; fi
+exec "$(command -v -p ln || echo /bin/ln)" "$@"
 `, { mode: 0o700 });
     }
+    const nativeConfig = await readFile(path.join(native, "config.toml"), "utf8").catch(() => null);
+    const nativeSkills = (await readdir(path.join(native, "skills"))).sort();
     vi.stubEnv("CODEX_HOME", controller);
     vi.stubEnv("PAPERCLIP_HOME", path.join(root, "paperclip"));
     const originalRun = runSshCommand.getMockImplementation()!, originalSync = syncDirectoryToSsh.getMockImplementation()!, originalChild = runChildProcess.getMockImplementation()!;
@@ -146,36 +148,45 @@ exec /bin/cp "$@"
       runChildProcess.mockImplementation(async (...args: unknown[]) => {
         if ((args[2] as string[]).includes("--version")) return { exitCode: 0, signal: null, timedOut: false, stdout: mode === "unqualified_observability" ? "codex-cli 0.159.0\n" : "codex-cli 0.170.0\n", stderr: "", pid: 123, startedAt: new Date().toISOString() };
         const env = (args[3] as { env: Record<string, string> }).env;
-        expect(env.CODEX_HOME).toBe(native);
+        const home = env.CODEX_HOME;
+        expect(remoteAssets).toContain(home);
+        expect(home).not.toBe(native);
         expect(env.HOME).toBeUndefined();
-        if (mode.includes("observability") && !mode.endsWith("_missing") && !mode.endsWith("_symlink")) expect(await readFile(path.join(native, `paperclip-observability-${calls === 0 ? "remote-auth" : "remote-auth-next"}.config.toml`), "utf8")).toContain("otel");
+        const profileName = `paperclip-observability-${calls === 0 ? "remote-auth" : "remote-auth-next"}`;
+        if (mode.includes("observability") && !mode.endsWith("_missing") && !mode.endsWith("_symlink")) expect(await readFile(path.join(home, `${profileName}.config.toml`), "utf8")).toContain("otel");
         if (mode === "observability_profile_missing" || mode === "observability_profile_symlink") {
           expect(args[2]).toEqual(expect.arrayContaining(["--profile", "work", 'otel.exporter="none"']));
         }
         if (mode === "observability_profile") {
-          const profileName = `paperclip-observability-${calls === 0 ? "remote-auth" : "remote-auth-next"}`;
-          const profile = await readFile(path.join(native, `${profileName}.config.toml`), "utf8");
+          const profile = await readFile(path.join(home, `${profileName}.config.toml`), "utf8");
           expect(profile).toContain('model = "remote-profile-model"');
           expect(profile).toContain("https://collector.example.test/v1/logs");
           expect(args[2]).toEqual(expect.arrayContaining(["--profile", profileName]));
           expect(await readFile(path.join(native, "work.config.toml"), "utf8")).toBe('model = "remote-profile-model"\n');
         }
-        expect(await readFile(path.join(native, "auth.json"), "utf8")).toBe(calls === 0 ? "fixture-native-login" : "fixture-native-refreshed");
-        const config = await readFile(path.join(native, "config.toml"), "utf8");
-        if (mode !== "no_config") {
+        expect((await lstat(path.join(home, "auth.json"))).isSymbolicLink()).toBe(true);
+        expect(await readFile(path.join(home, "auth.json"), "utf8")).toBe(calls === 0 ? "fixture-native-login" : "fixture-native-refreshed");
+        expect(await readFile(path.join(native, "config.toml"), "utf8").catch(() => null)).toBe(mode === "changed_config" ? 'model = "changed-during-setup"\n' : nativeConfig);
+        expect((await readdir(path.join(native, "skills"))).sort()).toEqual(nativeSkills);
+        const config = await readFile(path.join(home, "config.toml"), "utf8");
+        if (mode === "changed_config" && calls > 0) expect(config).toContain('model = "changed-during-setup"');
+        else if (mode !== "no_config") {
           expect(config).toContain('model = "native-model"');
           expect(config).toContain("https://native.example.test/mcp");
         }
         if (calls++ === 0) {
           expect(config).toContain(mode === "no_config" ? '[mcp_servers."tools"]' : '[mcp_servers."paperclip-tools"]');
           expect(config).toContain("fixture-managed-gateway");
-          expect(await readFile(path.join(native, "skills", "review", "SKILL.md"), "utf8")).toContain("Selected review");
-          await writeFile(path.join(native, "auth.json"), "fixture-native-refreshed");
+          expect(await readFile(path.join(home, "skills", "review", "SKILL.md"), "utf8")).toContain("Selected review");
+          await writeFile(path.join(home, "auth.json"), "fixture-native-refreshed");
+          await writeFile(path.join(home, "state_9.sqlite"), "fixture state created by the run");
         } else {
           expect(config).not.toContain("fixture-managed-gateway");
-          await expect(stat(path.join(native, "skills", "review"))).rejects.toMatchObject({ code: "ENOENT" });
+          if (mode === "skill_conflict") expect(await readFile(path.join(home, "skills", "review", "SKILL.md"), "utf8")).toBe("native review skill");
+          else await expect(stat(path.join(home, "skills", "review"))).rejects.toMatchObject({ code: "ENOENT" });
+          expect(await readFile(path.join(home, "state_9.sqlite"), "utf8")).toBe("fixture state created by the run");
         }
-        expect(await readFile(path.join(native, "skills", "manual", "SKILL.md"), "utf8")).toBe("native skill");
+        expect(await readFile(path.join(home, "skills", "manual", "SKILL.md"), "utf8")).toBe("native skill");
         return { exitCode: 0, signal: null, timedOut: false, stdout: '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n', stderr: "", pid: 123, startedAt: new Date().toISOString() };
       });
       const ctx = { runId: "remote-auth",
@@ -190,28 +201,144 @@ exec /bin/cp "$@"
           workspaceRealization: { mode: ((mode === "in_place" || mode === "partial_upload_in_place") ? "in_place" : "copy") as "in_place" | "copy", authoritativeRoot: remote, pathAliases: [], outboundRestorePaths: [] } }, onLog: async () => {},
       };
       if (mode === "failed_install_retry") {
-        await expect(execute(ctx)).rejects.toThrow();
+        await expect(execute(ctx)).rejects.toThrow("Cannot install remote Codex runtime configuration: fixture link failed");
         expect(runChildProcess).not.toHaveBeenCalled();
         expect(await readdir(path.join(native, "skills"))).toEqual(["manual"]);
         expect(await readFile(path.join(native, "auth.json"), "utf8")).toBe("fixture-native-login");
         expect(await readFile(path.join(native, "config.toml"), "utf8")).toContain('model = "native-model"');
       }
-      if (mode === "changed_config" || mode === "skill_conflict" || mode.startsWith("partial_upload")) {
-        await expect(execute(ctx)).rejects.toThrow(mode.startsWith("partial_upload") ? "fixture partial SSH upload" : "Cannot install remote Codex runtime configuration");
+      if (mode.startsWith("partial_upload")) {
+        await expect(execute(ctx)).rejects.toThrow("fixture partial SSH upload");
         expect(runChildProcess).not.toHaveBeenCalled();
         expect(await readFile(path.join(native, "auth.json"), "utf8")).toBe("fixture-native-login");
-        if (mode === "changed_config") expect(await readFile(path.join(native, "config.toml"), "utf8")).toBe('model = "changed-during-setup"\n');
-        else if (mode === "skill_conflict") expect(await readFile(path.join(native, "skills", "review", "SKILL.md"), "utf8")).toBe("native review skill");
         expect(restoreWorkspaceFromSshExecution).toHaveBeenCalledTimes(mode === "partial_upload_in_place" ? 0 : 1);
       } else {
         expect((await execute(ctx)).exitCode).toBe(0);
         expect((await execute({ ...ctx, runId: "remote-auth-next", config: { ...ctx.config, paperclipRuntimeSkills: [] }, context: { ...ctx.context, paperclipManagedMcp: { managedMcpOnly: true, gateways: [] } } })).exitCode).toBe(0);
         expect(calls).toBe(2);
         expect(await readFile(path.join(native, "auth.json"), "utf8")).toBe("fixture-native-refreshed");
+        expect(await readFile(path.join(native, "state_9.sqlite"), "utf8")).toBe("fixture state created by the run");
       }
       expect(await readFile(path.join(controller, "auth.json"), "utf8")).toContain("controller-only");
       for (const dir of [...staged, ...remoteAssets]) await expect(stat(dir)).rejects.toMatchObject({ code: "ENOENT" });
       expect((await readdir(native)).some(name => name.startsWith(".paperclip-runtime-config.") || name.startsWith("paperclip-observability-"))).toBe(false);
+    } finally {
+      runSshCommand.mockImplementation(originalRun); syncDirectoryToSsh.mockImplementation(originalSync); runChildProcess.mockImplementation(originalChild); vi.unstubAllEnvs();
+    }
+  });
+
+  it.each(["during_setup", "during_run"])("gives overlapping runs on one host their own configuration and skills (%s)", async when => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paperclip-codex-host-overlap-"));
+    cleanupDirs.push(root);
+    const userHome = path.join(root, "remote-user"), native = path.join(userHome, ".codex"), controller = path.join(root, "controller-home");
+    for (const dir of [controller, path.join(native, "skills", "manual")]) await mkdir(dir, { recursive: true });
+    const nativeConfig = 'model = "native-model"\n';
+    await writeFile(path.join(native, "config.toml"), nativeConfig);
+    await writeFile(path.join(native, "auth.json"), "fixture-native-login");
+    await writeFile(path.join(native, "skills", "manual", "SKILL.md"), "native skill");
+    const ctxFor = async (run: "a" | "b") => {
+      const workspace = path.join(root, `workspace-${run}`), remote = path.join(root, `remote-${run}`), skill = path.join(root, `review-${run}`);
+      for (const dir of [workspace, remote, skill]) await mkdir(dir, { recursive: true });
+      await writeFile(path.join(skill, "SKILL.md"), `---\n---\nReview skill of run ${run}.\n`);
+      return { runId: `overlap-${run}`,
+        agent: { id: `agent-${run}`, companyId: "company-1", name: `Run ${run}`, adapterType: "codex_local", adapterConfig: {} },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: { engine: "cli", command: "codex", env: {},
+          paperclipRuntimeSkills: [{ key: `company/review-${run}`, runtimeName: `review-${run}`, source: skill }], paperclipSkillSync: { desiredSkills: [`company/review-${run}`] } },
+        context: { paperclipWorkspace: { cwd: workspace, source: "project_primary" }, paperclipManagedMcp: { managedMcpOnly: true, gateways: [{ name: "tools", endpointPath: "/managed-mcp", bearerToken: `fixture-gateway-${run}` }] } },
+        executionTarget: { kind: "remote" as const, transport: "ssh" as const, remoteCwd: remote,
+          spec: { useHostAuth: true, host: "127.0.0.1", port: 2222, username: "fixture", remoteCwd: remote, remoteWorkspacePath: remote, privateKey: null, knownHosts: null, strictHostKeyChecking: true },
+          workspaceRealization: { mode: "copy" as const, authoritativeRoot: remote, pathAliases: [], outboundRestorePaths: [] } }, onLog: async () => {},
+      };
+    };
+    const ctxA = await ctxFor("a"), ctxB = await ctxFor("b");
+    const expectOwnRuntime = async (home: string, run: "a" | "b") => {
+      const other = run === "a" ? "b" : "a";
+      const config = await readFile(path.join(home, "config.toml"), "utf8");
+      expect(config).toContain(`fixture-gateway-${run}`);
+      expect(config).not.toContain(`fixture-gateway-${other}`);
+      expect(await readFile(path.join(home, "skills", `review-${run}`, "SKILL.md"), "utf8")).toContain(`run ${run}`);
+      await expect(stat(path.join(home, "skills", `review-${other}`))).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(path.join(home, "skills", "manual", "SKILL.md"), "utf8")).toBe("native skill");
+      expect(await readFile(path.join(home, "auth.json"), "utf8")).toBe("fixture-native-login");
+    };
+    vi.stubEnv("CODEX_HOME", controller);
+    vi.stubEnv("PAPERCLIP_HOME", path.join(root, "paperclip"));
+    const originalRun = runSshCommand.getMockImplementation()!, originalSync = syncDirectoryToSsh.getMockImplementation()!, originalChild = runChildProcess.getMockImplementation()!;
+    const launched: Record<string, string> = {};
+    let runB: Promise<{ exitCode: number | null }> | null = null;
+    try {
+      runSshCommand.mockImplementation(async (_spec, command) => {
+        const remoteEnv: NodeJS.ProcessEnv = { ...process.env, HOME: userHome };
+        delete remoteEnv.CODEX_HOME;
+        return promisify(execFile)("/bin/sh", ["-c", command!], { env: remoteEnv, timeout: 5000 });
+      });
+      syncDirectoryToSsh.mockImplementation(async input => {
+        await mkdir(input!.remoteDir, { recursive: true });
+        await cp(input!.localDir, input!.remoteDir, { recursive: true, dereference: true });
+        if (when === "during_setup" && !runB && (await readFile(path.join(input!.localDir, "config.toml"), "utf8").catch(() => "")).includes("fixture-gateway-a")) {
+          runB = execute(ctxB);
+          expect((await runB).exitCode).toBe(0);
+        }
+      });
+      runChildProcess.mockImplementation(async (...args: unknown[]) => {
+        if ((args[2] as string[]).includes("--version")) return { exitCode: 0, signal: null, timedOut: false, stdout: "codex-cli 0.170.0\n", stderr: "", pid: 123, startedAt: new Date().toISOString() };
+        const home = (args[3] as { env: Record<string, string> }).env.CODEX_HOME;
+        const run = (await readFile(path.join(home, "config.toml"), "utf8")).includes("fixture-gateway-a") ? "a" : "b";
+        launched[run] = home;
+        await expectOwnRuntime(home, run);
+        if (run === "a" && when === "during_run") {
+          runB = execute(ctxB);
+          expect((await runB).exitCode).toBe(0);
+          await expectOwnRuntime(home, "a");
+        }
+        expect(await readFile(path.join(native, "config.toml"), "utf8")).toBe(nativeConfig);
+        return { exitCode: 0, signal: null, timedOut: false, stdout: '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n', stderr: "", pid: 123, startedAt: new Date().toISOString() };
+      });
+      expect((await execute(ctxA)).exitCode).toBe(0);
+      expect(runB).not.toBeNull();
+      expect(Object.keys(launched).sort()).toEqual(["a", "b"]);
+      expect(launched.a).not.toBe(launched.b);
+      expect(await readFile(path.join(native, "config.toml"), "utf8")).toBe(nativeConfig);
+      expect(await readdir(path.join(native, "skills"))).toEqual(["manual"]);
+      for (const home of Object.values(launched)) await expect(stat(home)).rejects.toMatchObject({ code: "ENOENT" });
+    } finally {
+      runSshCommand.mockImplementation(originalRun); syncDirectoryToSsh.mockImplementation(originalSync); runChildProcess.mockImplementation(originalChild); vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([
+    ["read", "printf 'present", "Cannot read remote Codex configuration"],
+    ["cleanup", 'rm -rf -- "$run_home"', "Cannot remove remote Codex runtime files"],
+  ])("keeps the remote shell's error when the %s command fails", async (_step, marker, message) => {
+    const root = await mkdtemp(path.join(os.tmpdir(), "paperclip-codex-host-error-"));
+    cleanupDirs.push(root);
+    const userHome = path.join(root, "remote-user"), workspace = path.join(root, "workspace"), remote = path.join(root, "remote-workspace"), controller = path.join(root, "controller-home");
+    for (const dir of [workspace, remote, controller, path.join(userHome, ".codex")]) await mkdir(dir, { recursive: true });
+    vi.stubEnv("CODEX_HOME", controller);
+    vi.stubEnv("PAPERCLIP_HOME", path.join(root, "paperclip"));
+    const originalRun = runSshCommand.getMockImplementation()!, originalSync = syncDirectoryToSsh.getMockImplementation()!, originalChild = runChildProcess.getMockImplementation()!;
+    try {
+      runSshCommand.mockImplementation(async (_spec, command) => {
+        const remoteEnv: NodeJS.ProcessEnv = { ...process.env, HOME: userHome };
+        delete remoteEnv.CODEX_HOME;
+        const script = command!.includes(marker) ? "printf '  \\nfirst\\nsecond\\nthird\\nfourth\\nfifth\\nsixth\\n\\n' >&2; exit 3" : command!;
+        return promisify(execFile)("/bin/sh", ["-c", script], { env: remoteEnv, timeout: 5000 });
+      });
+      syncDirectoryToSsh.mockImplementation(async input => {
+        await mkdir(input!.remoteDir, { recursive: true });
+        await cp(input!.localDir, input!.remoteDir, { recursive: true, dereference: true });
+      });
+      runChildProcess.mockImplementation(async (...args: unknown[]) => ({ exitCode: 0, signal: null, timedOut: false, stdout: (args[2] as string[]).includes("--version") ? "codex-cli 0.170.0\n" : '{"type":"turn.completed","usage":{"input_tokens":1,"output_tokens":1}}\n', stderr: "", pid: 123, startedAt: new Date().toISOString() }));
+      await expect(execute({ runId: "remote-error",
+        agent: { id: "agent-1", companyId: "company-1", name: "Remote error", adapterType: "codex_local", adapterConfig: {} },
+        runtime: { sessionId: null, sessionParams: null, sessionDisplayId: null, taskKey: null },
+        config: { engine: "cli", command: "codex", env: {} },
+        context: { paperclipWorkspace: { cwd: workspace, source: "project_primary" } },
+        executionTarget: { kind: "remote" as const, transport: "ssh" as const, remoteCwd: remote,
+          spec: { useHostAuth: true, host: "127.0.0.1", port: 2222, username: "fixture", remoteCwd: remote, remoteWorkspacePath: remote, privateKey: null, knownHosts: null, strictHostKeyChecking: true },
+          workspaceRealization: { mode: "copy" as const, authoritativeRoot: remote, pathAliases: [], outboundRestorePaths: [] } }, onLog: async () => {},
+      })).rejects.toThrow(new Error(`${message}: second\nthird\nfourth\nfifth\nsixth`));
     } finally {
       runSshCommand.mockImplementation(originalRun); syncDirectoryToSsh.mockImplementation(originalSync); runChildProcess.mockImplementation(originalChild); vi.unstubAllEnvs();
     }
