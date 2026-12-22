@@ -2880,6 +2880,10 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     );
     const hasIndependentConversationWakeCause = () => Boolean(
       wakeCommentId || opts.taskRetryRequestId ||
+      // A due monitor someone scheduled on the task. Only the monitor
+      // dispatcher sets this guard, and it is matched to the task's stored
+      // schedule under the issue lock below.
+      opts.issueStateGuard?.monitorNextCheckAt !== undefined ||
       (reason === "onboarding_chat_greeting" && opts.manualUserWake === true
         && opts.requestedByActorType === "user" && source === "on_demand") ||
       hasInteractionContinuationWakeContext(enrichedContextSnapshot) ||
