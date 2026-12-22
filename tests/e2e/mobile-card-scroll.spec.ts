@@ -1,4 +1,4 @@
-import { expect, test, type APIResponse, type Locator, type Page } from "@playwright/test";
+import { expect, test, type APIResponse, type Page } from "@playwright/test";
 
 test.use({ viewport: { width: 390, height: 664 }, isMobile: true, hasTouch: true });
 
@@ -11,8 +11,8 @@ async function json(response: APIResponse) {
 // The e2e server loads the live announcement feed, and an announcement can open
 // over the card at any time. Raw CDP touch events skip locator handlers, so a
 // visibility check before each swipe gives the dismiss handler its turn.
-async function swipeUp(page: Page, card: Locator, x: number, y: number) {
-  await expect(card).toBeVisible();
+async function swipeUp(page: Page, x: number, y: number) {
+  await expect(page.getByTestId("task-chat-composer-takeover")).toBeVisible();
   const session = await page.context().newCDPSession(page);
   try {
     await session.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
@@ -85,12 +85,12 @@ for (const surface of ["Chat", "Tasks"]) test(`long mobile approval cards scroll
   expect.soft(before.top, "The expanded card must not start offscreen").toBeGreaterThanOrEqual(0);
   expect.soft(before.bottom, "The expanded card must fit in the visible viewport").toBeLessThanOrEqual(before.viewport);
   expect.soft(before.scrollHeight, "Long content must overflow inside the card").toBeGreaterThan(before.height);
-  await swipeUp(page, card, x, y);
+  await swipeUp(page, x, y);
   await expect.poll(() => card.evaluate(node => node.scrollTop)).toBeGreaterThan(40);
   for (let i = 0; i < 12; i++) {
     const more = await card.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
     if (more <= 5) break;
-    await swipeUp(page, card, x, y);
+    await swipeUp(page, x, y);
   }
   const action = card.getByRole("button", { name: "Approve test request", exact: true });
   await expect(action).toBeInViewport({ ratio: 1 });
