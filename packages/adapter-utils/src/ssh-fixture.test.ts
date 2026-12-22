@@ -1866,4 +1866,17 @@ describe("ssh env-lab fixture", () => {
     expect(results.map((result) => result.stdout)).toEqual(Array.from({ length: 16 }, (_, i) => `${i}\n`));
   }, SSH_FIXTURE_TEST_TIMEOUT_MS);
 
+  it("refuses commands once the fixture host is stopped, even over a shared SSH connection", async () => {
+    const rootDir = await createFixtureRootDir();
+    const statePath = path.join(rootDir, "state.json");
+    const started = await startSshEnvLabFixtureOrSkip(statePath, "SSH stopped host test");
+    if (!started) return;
+    const config = await buildSshEnvLabFixtureConfig(started);
+    await expect(runSshCommand(config, "echo up")).resolves.toMatchObject({ stdout: "up\n" });
+
+    await stopSshEnvLabFixture(statePath);
+
+    await expect(runSshCommand(config, "echo still-up", { timeoutMs: 20_000 })).rejects.toThrow();
+  }, SSH_FIXTURE_TEST_TIMEOUT_MS);
+
 });

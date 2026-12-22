@@ -464,6 +464,12 @@ async function sshControlMasterArgs(
     "-o", "ControlMaster=auto",
     "-o", `ControlPath=${socketPath.replaceAll("%", "%%")}`,
     "-o", `ControlPersist=${SSH_CONTROL_PERSIST_SEC}`,
+    // Commands on a shared connection skip ConnectTimeout. If the network to
+    // the host drops, the shared connection must notice within about 15 s and
+    // close, so commands fail and the next one connects again, instead of
+    // hanging until their own timeout.
+    "-o", "ServerAliveInterval=5",
+    "-o", "ServerAliveCountMax=3",
   ];
 }
 
@@ -2619,6 +2625,26 @@ async function escalateSshEnvLabFixtureShutdown(
   return !(await isSshEnvLabFixtureProcess(state));
 }
 
+// The per-connection sshd processes the listener has forked. sshd starts each
+// one in its own session and process group (group id = its pid), and the
+// child that holds the client's socket is in that group. They outlive the
+// listener unless signalled too.
+async function readSshEnvLabFixtureSessionPids(listenerPid: number): Promise<number[]> {
+  try {
+    const result = await execFileText("ps", ["-A", "-o", "pid=,ppid="], {
+      timeout: 5_000,
+      maxBuffer: 1024 * 1024,
+    });
+    return result.stdout
+      .split("\n")
+      .map((line) => line.trim().split(/\s+/).map(Number))
+      .filter(([pid, ppid]) => ppid === listenerPid && Number.isSafeInteger(pid) && pid > 0)
+      .map(([pid]) => pid);
+  } catch {
+    return [];
+  }
+}
+
 // Accepts a state path or an already-read state so a caller that already
 // holds the fixture state in memory does not have to depend on the state
 // file, which a teardown step may have already removed.
@@ -2630,11 +2656,19 @@ export async function stopSshEnvLabFixture(
     : stateOrPath;
   if (!state) return false;
 
+  // A stopped host must also drop its open connections, as a real host that
+  // goes down does. Otherwise a shared SSH connection (ControlMaster) keeps
+  // reaching the "stopped" host through its surviving session process.
+  const sessionPids = (await isSshEnvLabFixtureProcess(state))
+    ? await readSshEnvLabFixtureSessionPids(state.pid)
+    : [];
+
   if (!(await escalateSshEnvLabFixtureShutdown(state))) {
     throw new Error(
       `SSH env-lab fixture did not stop: pid ${state.pid} on port ${state.port} is still running after SIGKILL.`,
     );
   }
+  for (const pid of sessionPids) signalFixtureProcess(-pid, "SIGKILL");
 
   // Remove the root directory only after the listener process is confirmed
   // gone. Removing it earlier would delete the state file the process needs
