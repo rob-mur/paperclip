@@ -874,6 +874,49 @@ function isPlainBinding(
   return value.type === "plain" && "value" in value;
 }
 
+// Claude Code `--settings` JSON turns skills on or off by name under
+// `skillOverrides`. A skill name such as "aegis-token" looks like a secret
+// field, so its state was redacted, and the agent's saved launch args could no
+// longer be restored (MAC-2552). Keep entries whose value is an override state;
+// everything else in the settings is redacted as before.
+const SKILL_OVERRIDE_STATES = new Set(["on", "off", "user-invocable-only"]);
+
+function redactClaudeSettingsArg(arg: unknown): unknown {
+  if (typeof arg !== "string" || !arg.startsWith("{")) return sanitizeValue(arg);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(arg);
+  } catch {
+    return sanitizeValue(arg);
+  }
+  if (!isPlainObject(parsed) || !isPlainObject(parsed.skillOverrides) || JSON.stringify(parsed) !== arg) {
+    return sanitizeValue(arg);
+  }
+  const keptNames: string[] = [];
+  const masked: Record<string, unknown> = {};
+  for (const [name, state] of Object.entries(parsed.skillOverrides)) {
+    if (typeof state === "string" && SKILL_OVERRIDE_STATES.has(state)
+      && !looksLikeCredentialToken(name) && redactSensitiveText(name) === name) {
+      masked[`__skill_override_${keptNames.length}`] = state;
+      keptNames.push(name);
+    } else {
+      masked[name] = state;
+    }
+  }
+  let redacted: Record<string, unknown>;
+  try {
+    redacted = JSON.parse(redactSensitiveText(JSON.stringify({ ...parsed, skillOverrides: masked })));
+  } catch {
+    return sanitizeValue(arg);
+  }
+  const restored: Record<string, unknown> = {};
+  for (const [name, state] of Object.entries(redacted.skillOverrides as Record<string, unknown>)) {
+    const match = /^__skill_override_(\d+)$/.exec(name);
+    restored[match ? keptNames[Number(match[1])] : name] = state;
+  }
+  return JSON.stringify({ ...redacted, skillOverrides: restored });
+}
+
 function sanitizeCommandArgs(args: unknown[]): unknown[] {
   let redactNext = false;
   return args.map((arg) => {
@@ -970,6 +1013,10 @@ export function sanitizeRecord(
     }
     if (COMMAND_ARGS_PAYLOAD_KEY_RE.test(key) && Array.isArray(value)) {
       redacted[key] = sanitizeCommandArgs(value);
+      continue;
+    }
+    if (key === "extraArgs" && Array.isArray(value)) {
+      redacted[key] = value.map(redactClaudeSettingsArg);
       continue;
     }
     if (COMMAND_PAYLOAD_KEY_RE.test(key) && typeof value === "string") {

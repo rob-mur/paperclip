@@ -40,6 +40,20 @@ function receiptNotice(version: 1 | 2 = 1): Record<string, any> {
 }
 const receiptSchemaValue = (notice: Record<string, any>) => notice.details.find((detail: any) => detail.name === "schema").value;
 
+describe("claude_local and codex_local switches by an agent key (MAC-1754): skill overrides in --settings (MAC-2552)", () => {
+  it("keeps skill override states whose skill name contains a secret word", () => {
+    const settings = '{"skillOverrides":{"aegis-token":"off","review-me":"user-invocable-only"},"apiKey":"sk-live-abcdefghijkl"}';
+    const [, redacted] = sanitizeRecord({ extraArgs: ["--settings", settings] }).extraArgs as string[];
+    expect(JSON.parse(redacted)).toEqual({ skillOverrides: { "aegis-token": "off", "review-me": "user-invocable-only" }, apiKey: REDACTED_EVENT_VALUE });
+  });
+
+  it("still redacts a skill override value that is not an override state", () => {
+    const settings = '{"skillOverrides":{"aegis-token":"abcdefghijklmnop"}}';
+    const [, redacted] = sanitizeRecord({ extraArgs: ["--settings", settings] }).extraArgs as string[];
+    expect(redacted).not.toContain("abcdefghijklmnop");
+  });
+});
+
 describe("redaction", () => {
   it.each([1, 2, 3] as const)("preserves structured panel activation and redacts adjacent secrets in PRP v%s", version => {
     const event = { schema: `paperclip.prp.event.v${version}`, schemaVersion: version,
