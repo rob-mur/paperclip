@@ -136,14 +136,14 @@ describeEmbeddedPostgres("API-equivalent cost", () => {
     expect((await apiEquivalentByAgent(db, companyId)).get(agentId)).toMatchObject({ reportedCents: 200, listPriceCents: 2000 });
   });
 
-  it("does not add late usage deltas that the run's reported total already covers", async () => {
+  it("prices late subscription usage, which the run's reported total never includes", async () => {
     const { companyId, agentId } = await seed();
     const heartbeatRunId = await run(companyId, agentId, { costUsd: 4 });
     await db.insert(costEvents).values([
       event(companyId, agentId, { heartbeatRunId, inputTokens: MTOK }),
       event(companyId, agentId, { heartbeatRunId, idempotencyKey: `heartbeat:${heartbeatRunId}:late:receipt-1`, outputTokens: MTOK }),
     ]);
-    expect((await apiEquivalentByAgent(db, companyId)).get(agentId)).toMatchObject({ cents: 400, reportedCents: 400, listPriceCents: 0 });
+    expect((await apiEquivalentByAgent(db, companyId)).get(agentId)).toMatchObject({ cents: 2400, reportedCents: 400, listPriceCents: 2000 });
   });
 
   it("falls back to the next price field when one is out of range", async () => {
