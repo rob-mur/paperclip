@@ -282,12 +282,16 @@ export class WorkspaceBusyDeferral extends Error {
     deferralAttempt: number;
     wasIssueAssignee: boolean;
     holderEnded?: boolean;
+    /** Why each candidate environment refused the run (environment overflow). */
+    refusals?: string[];
   }) {
     super(input.holder
       ? `Shared ${input.executionWorkspaceId ? "execution" : "project"} workspace is busy: run ${input.holder.runId} (issue ${
         input.holder.issueIdentifier ?? input.holder.issueId
       }) ${input.holderEnded ? "ended, but its workspace save has not settled" : "is still running"}`
-      : `Environment ${input.capacityEnvironmentId} has no free run slot`,
+      : input.refusals?.length
+        ? `No environment admitted the run: ${input.refusals.join("; ")}`
+        : `Environment ${input.capacityEnvironmentId} has no free run slot`,
     );
     this.name = "WorkspaceBusyDeferral";
     this.holder = input.holder;
@@ -303,10 +307,12 @@ export function environmentCapacityDeferral(input: {
   run: Pick<typeof heartbeatRuns.$inferSelect, "scheduledRetryReason" | "scheduledRetryAttempt">;
   environmentId: string;
   wasIssueAssignee: boolean;
+  refusals?: string[];
 }): WorkspaceBusyDeferral {
   return new WorkspaceBusyDeferral({
     holder: null,
     capacityEnvironmentId: input.environmentId,
+    refusals: input.refusals,
     deferralAttempt:
       input.run.scheduledRetryReason === WORKSPACE_BUSY_RETRY_REASON ? (input.run.scheduledRetryAttempt ?? 0) : 0,
     wasIssueAssignee: input.wasIssueAssignee,

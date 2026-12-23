@@ -272,16 +272,17 @@ export async function selectHeartbeatEnvironment(db: Db, input: HeartbeatEnviron
   const fallbackEnvironmentIds = parseObject(agent.runtimeConfig).fallbackEnvironmentIds;
   if (selectedEnvironmentId && environmentResolution.source === "agent" && !controllerOnly && !managedSandboxOnly && !executionForcedToKubernetes &&
       Array.isArray(fallbackEnvironmentIds) && fallbackEnvironmentIds.length > 0) {
+    const refusals: string[] = [];
     const admitted = await selectOverflowEnvironmentId({
       primaryEnvironmentId: selectedEnvironmentId,
       fallbackEnvironmentIds: fallbackEnvironmentIds.filter((id): id is string => typeof id === "string"),
     }, environmentOverflowDeps(db, {
       companyId: agent.companyId, agentId: agent.id, runId: run.id, issueId,
       getEnvironment: async (id) => id === localEnvironment.id ? localEnvironment : await environmentsSvc.getById(id),
-    }));
+    }), refusals);
     if (!admitted) {
       throw environmentCapacityDeferral({
-        run, environmentId: selectedEnvironmentId, wasIssueAssignee: issueContext?.assigneeAgentId === agent.id,
+        run, environmentId: selectedEnvironmentId, wasIssueAssignee: issueContext?.assigneeAgentId === agent.id, refusals,
       });
     }
     selectedEnvironmentId = admitted;
