@@ -217,6 +217,21 @@ describeEmbeddedPostgres("API-equivalent cost", () => {
     expect(rows[0]?.apiEquivalent).toMatchObject({ cents: 2000, listPriceCents: 2000 });
   });
 
+  it("reads each report's rows and API-equivalent figure in one snapshot", async () => {
+    const { companyId, agentId } = await seed();
+    const issueId = randomUUID();
+    await db.insert(issues).values({ id: issueId, companyId, title: "Task", status: "todo", priority: "medium",
+      issueNumber: 1, identifier: "T-1" });
+    // Reads made on the outer handle, outside withAccountingReadSnapshot, fail.
+    const outsideSnapshot = () => { throw new Error("read outside the accounting snapshot"); };
+    const snapshotOnly = new Proxy(db, { get: (target, key, receiver) =>
+      ["select", "execute"].includes(key as string) ? outsideSnapshot : Reflect.get(target, key, receiver) });
+    const costs = costService(snapshotOnly);
+    await expect(costs.byAgent(companyId)).resolves.toBeDefined();
+    await expect(costs.byProject(companyId)).resolves.toBeDefined();
+    await expect(costs.issueTreeSummary(companyId, issueId)).resolves.toBeDefined();
+  });
+
   it("adds the figure to a task's cost summary, including its sub-tasks", async () => {
     const { companyId, agentId } = await seed();
     const parentId = randomUUID();
