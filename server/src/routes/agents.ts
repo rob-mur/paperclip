@@ -2929,17 +2929,19 @@ export function agentRoutes(
   // The launch args and env the agent last had on `adapterType`, from the
   // newest configuration revision saved while it ran on that adapter. Revisions
   // store redacted copies, so a redacted value comes back only when it is still
-  // the agent's current value; otherwise the switch is refused.
+  // the agent's current value; otherwise the switch is refused. A key the
+  // request sets is not read from history (MAC-2552).
   async function savedLocalHarnessSettings(
     agentId: string,
     adapterType: string,
     currentAdapterConfig: Record<string, unknown>,
+    requestedAdapterConfig: Record<string, unknown>,
   ): Promise<{ extraArgs: string[] | undefined; env: Record<string, unknown> | undefined } | undefined> {
     for (const revision of await svc.listConfigRevisions(agentId)) {
       const before = asRecord(revision.beforeConfig);
       if (before?.adapterType !== adapterType) continue;
       const saved = asRecord(before.adapterConfig) ?? {};
-      const extraArgs = saved.extraArgs;
+      const extraArgs = hasOwn(requestedAdapterConfig, "extraArgs") ? undefined : saved.extraArgs;
       if (extraArgs !== undefined && (!Array.isArray(extraArgs)
         || extraArgs.some(arg => typeof arg !== "string" || arg.includes(REDACTED_EVENT_VALUE)))) {
         throw unprocessable(
@@ -2947,7 +2949,7 @@ export function agentRoutes(
           + "so they cannot be restored exactly. An operator must set extraArgs on this switch.",
         );
       }
-      let env = saved.env === undefined ? undefined : asRecord(saved.env) ?? undefined;
+      let env = saved.env === undefined || hasOwn(requestedAdapterConfig, "env") ? undefined : asRecord(saved.env) ?? undefined;
       if (env && JSON.stringify(env).includes(REDACTED_EVENT_VALUE)) {
         if (!isDeepStrictEqual(env, sanitizeRecord(currentAdapterConfig).env)) {
           throw unprocessable(
@@ -6089,7 +6091,8 @@ export function agentRoutes(
         for (const key of LOCAL_HARNESS_CARRIED_HOST_KEYS) {
           if (existingAdapterConfig[key] !== undefined) savedHostSettings[key] = existingAdapterConfig[key];
         }
-        const saved = await savedLocalHarnessSettings(existing.id, requestedAdapterType, existingAdapterConfig);
+        const saved = await savedLocalHarnessSettings(
+          existing.id, requestedAdapterType, existingAdapterConfig, requestedAdapterConfig ?? {});
         if (saved) {
           for (const key of ["extraArgs", "env"] as const) {
             if (hasOwn(requestedAdapterConfig ?? {}, key)) continue;

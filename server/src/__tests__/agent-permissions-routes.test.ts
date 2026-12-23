@@ -1159,6 +1159,22 @@ describe("agent permission routes", () => {
       expect(mockAgentService.update).not.toHaveBeenCalled();
     });
 
+    it("lets an operator set extraArgs and env on the way back when the saved copy is redacted (MAC-2552)", async () => {
+      const operatorArgs = ["--settings", '{"skillOverrides":{"aegis-token":"off"}}'];
+      const operatorEnv = { CLOUDSDK_CORE_ACCOUNT: "operator@example.com" };
+      mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local", adapterConfig: { model: "gpt-6.2-sol" } });
+      mockAgentService.listConfigRevisions.mockResolvedValue([{ ...switchAwayRevision,
+        beforeConfig: { ...switchAwayRevision.beforeConfig, adapterConfig: {
+          extraArgs: ["--settings", '{"skillOverrides":{"aegis-token":"***REDACTED***"}}'], env: { API_TOKEN: "***REDACTED***" } } } }]);
+      const app = await createApp({ type: "board", userId: "admin-user", source: "session", isInstanceAdmin: true, companyIds: [companyId] });
+      const res = await requestApp(app, baseUrl => request(baseUrl).patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "claude_local", adapterConfig: { model: "claude-opus-5-5", extraArgs: operatorArgs, env: operatorEnv } }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(updatedAdapterConfig().extraArgs).toEqual(operatorArgs);
+      expect(updatedAdapterConfig().env).toEqual(operatorEnv);
+    });
+
     it("restores the exact Claude env on the way back, dropping an override added while on Codex", async () => {
       mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "codex_local",
         adapterConfig: { model: "gpt-6.2-sol", env: { ...savedEnv, OPENAI_BASE_URL: "https://example.invalid" } } });
