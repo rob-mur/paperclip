@@ -11,6 +11,8 @@ export interface EnvironmentOverflowDeps {
   getEnvironment(id: string): Promise<Environment | null>;
   findAffinityEnvironmentId(candidateIds: string[]): Promise<string | null>;
   countActiveLeases(environmentId: string): Promise<number>;
+  /** The runs holding an environment's active leases, named in a refusal. */
+  activeLeaseRunIds?(environmentId: string): Promise<string[]>;
   admit(command: string[]): Promise<boolean>;
 }
 
@@ -41,10 +43,12 @@ export function runAdmissionCommand(command: string[], timeoutMs = ADMISSION_TIM
   });
 }
 
+/** When `refusals` is given, each candidate that refuses the run adds a line
+ * saying why, so a full machine and an offline one read differently. */
 export async function selectOverflowEnvironmentId(input: {
   primaryEnvironmentId: string;
   fallbackEnvironmentIds: string[];
-}, deps: EnvironmentOverflowDeps): Promise<string | null> {
+}, deps: EnvironmentOverflowDeps, refusals?: string[]): Promise<string | null> {
   const candidateIds = [...new Set([input.primaryEnvironmentId, ...input.fallbackEnvironmentIds])];
   if (candidateIds.length === 1) return input.primaryEnvironmentId;
   const pinned = await deps.findAffinityEnvironmentId(candidateIds);
@@ -53,9 +57,20 @@ export async function selectOverflowEnvironmentId(input: {
     if (!environment || environment.status !== "active") continue;
     if (environment.driver !== "local" && environment.driver !== "ssh") continue;
     const capacity = parseObject(parseObject(environment.config).capacity) as EnvironmentCapacity;
-    if (capacity.maxConcurrentRuns !== undefined &&
-      await deps.countActiveLeases(id) >= capacity.maxConcurrentRuns) continue;
-    if (capacity.admissionCommand?.length && !(await deps.admit(capacity.admissionCommand))) continue;
+    const name = environment.name ?? id;
+    if (capacity.maxConcurrentRuns !== undefined) {
+      const active = await deps.countActiveLeases(id);
+      if (active >= capacity.maxConcurrentRuns) {
+        const holders = refusals && deps.activeLeaseRunIds ? await deps.activeLeaseRunIds(id) : [];
+        refusals?.push(`${name}: ${active} of ${capacity.maxConcurrentRuns} run slots taken${
+          holders.length ? ` (runs ${holders.join(", ")})` : ""}`);
+        continue;
+      }
+    }
+    if (capacity.admissionCommand?.length && !(await deps.admit(capacity.admissionCommand))) {
+      refusals?.push(`${name}: admission check \`${capacity.admissionCommand.join(" ")}\` refused it`);
+      continue;
+    }
     return id;
   }
   return null;
@@ -89,6 +104,11 @@ export function environmentOverflowDeps(db: Db, input: {
       const [row] = await db.select({ value: count() }).from(environmentLeases)
         .where(and(eq(environmentLeases.environmentId, environmentId), eq(environmentLeases.status, "active")));
       return Number(row?.value ?? 0);
+    },
+    async activeLeaseRunIds(environmentId) {
+      const rows = await db.select({ runId: environmentLeases.heartbeatRunId }).from(environmentLeases)
+        .where(and(eq(environmentLeases.environmentId, environmentId), eq(environmentLeases.status, "active")));
+      return rows.map((row) => row.runId ?? "none");
     },
     admit: (command) => runAdmissionCommand(command),
   };
