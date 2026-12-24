@@ -222,6 +222,7 @@ daily routine starts it once a day, after the release track.
 | 53 | Bug fix. The callback bridge worker doubles its sleep up to 1 s while its request queue stays empty, and goes back to the poll interval when a request arrives. Before, it listed the queue every 100 ms for the whole run, which on an SSH target is 10 remote commands a second per idle agent (MAC-2368, MAC-2383). Owner's word: yes (owner, 2026-12-22, MAC-2383) | [#22048](https://github.com/paperclipai/paperclip/issues/22048), same SSH login load | `sandbox-callback-bridge.test.ts` "polls an empty queue less and less often, and stops without waiting out the idle sleep" passes on the new tag without this commit |
 | 54 | Bug fix. A due task monitor wakes the agent on its chat while the chat waits for the person (`conversationState` "waiting"). Before, the wake guard for waiting chats did not count a monitor as a reason to wake, so the monitor was skipped on every tick without a receipt, retried every two hours for ever, showed as overdue, and "Check now" failed with "Monitor check failed" (MAC-2460). Owner's word: yes (owner, 2026-12-22, MAC-2460) | [#26799](https://github.com/paperclipai/paperclip/issues/26799), filed upstream 2026-12-22 | `issue-monitor-scheduler.test.ts` "wakes the agent for its own monitor on a chat that waits for the person" passes on the new tag without this commit |
 | 55 | Bug fix. Each `codex_local` run on an SSH host with host auth uses its own `CODEX_HOME`: the uploaded asset directory with the run's `config.toml` and skills. Every other entry of the native Codex home (`auth.json`, sessions, state) and every native skill is linked in, and new entries move back to the native home at cleanup. Before, all runs installed into the shared `~/.codex`; overlapping runs failed with "Codex configuration changed; retry this task" or replaced each other's config and skills, and the adapter dropped the shell error (MAC-1944, MAC-2506). Errors from the remote install now carry the shell's stderr. Owner's word: yes (owner, 2026-12-22, MAC-1944) | [#26827](https://github.com/paperclipai/paperclip/issues/26827), filed upstream 2026-12-22 | `execute.ssh-host-auth.test.ts` "gives overlapping runs on one host their own configuration and skills" passes on the new tag without this commit |
+| 56 | Bug fix. Agent keys cannot save a host-run workspace command in `metadata.runtimeConfig`. `collectProjectWorkspaceCommandPaths` now also checks `metadata.runtimeConfig.workspaceRuntime`, so workspace create, workspace update and project create with a workspace return 403. Before, the check read only top-level `runtimeConfig`, the service saved `metadata` as sent, and startup recovery ran its services on the host. Found by the Superagent review on #25771 (MAC-1735, MAC-2714). Owner's word: yes (owner, 2026-12-24, MAC-2714) | [#27116](https://github.com/paperclipai/paperclip/pull/27116), opened upstream 2026-12-24 | `workspace-runtime-routes-authz.test.ts` "rejects agent callers that smuggle project workspace service commands through metadata.runtimeConfig" passes on the new tag without this commit |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -864,6 +865,19 @@ not twice.
         "packages/adapters/codex-local/src/server/execute.ssh-host-auth.test.ts"
       ],
       "name": "gives overlapping runs on one host their own configuration and skills"
+    }
+  },
+  {
+    "row": 56,
+    "subjects": [
+      "Reject agent host commands sent in workspace metadata.runtimeConfig"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/workspace-runtime-routes-authz.test.ts"
+      ],
+      "name": "rejects agent callers that smuggle project workspace service commands through metadata.runtimeConfig"
     }
   }
 ]
