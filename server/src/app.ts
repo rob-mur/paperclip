@@ -241,7 +241,6 @@ import {
   resolveManagedBundledPluginKeys,
 } from "./services/bundled-plugins.js";
 import { createBundledPluginPackageResolver } from "./services/bundled-plugin-package.js";
-import { ensureLocalPluginAutoInstalls, parseLocalPluginAutoInstallPaths } from "./services/local-plugin-autoinstall.js";
 import { readDistributionPluginCatalog, distributionPluginActivationGuard } from "./services/distribution-plugin-catalog.js";
 import {
   createPluginWorkerManager,
@@ -249,6 +248,7 @@ import {
 } from "./services/plugin-worker-manager.js";
 import { createPluginJobScheduler } from "./services/plugin-job-scheduler.js";
 import { pluginJobStore } from "./services/plugin-job-store.js";
+import { ensureLocalPluginAutoInstalls, parseLocalPluginAutoInstallPaths } from "./services/local-plugin-autoinstall.js";
 import { createPluginToolDispatcher } from "./services/plugin-tool-dispatcher.js";
 import { createToolGatewayService } from "./services/tool-gateway.js";
 import { toolAccessService } from "./services/tool-access.js";
