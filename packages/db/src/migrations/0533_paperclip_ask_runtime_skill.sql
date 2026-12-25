@@ -1,5 +1,8 @@
--- paperclip:migration-compat online_compatible: both functions keep their signatures and only add paperclip-ask to the legacy skill list, so the previous release calls them unchanged; CREATE OR REPLACE FUNCTION holds no table lock.
+-- paperclip:migration-compat online_compatible: both functions keep their signatures and only add paperclip-ask to the legacy skill list, so the previous release calls them unchanged; CREATE OR REPLACE FUNCTION holds no table lock, and the final DO block only reads pg_proc.
 -- Legacy adapters mount paperclip-ask by default, so its changes invalidate their runtimes too (MAC-1770).
+-- The final DO block makes the startup history repair run this file instead of
+-- recording it unrun: that repair counts CREATE OR REPLACE FUNCTION as applied
+-- when the function merely exists (MAC-2926).
 CREATE OR REPLACE FUNCTION paperclip_agent_selects_runtime_skill(config jsonb, adapter text, skill_key text, skill_slug text) RETURNS boolean
 LANGUAGE sql IMMUTABLE SET search_path = public, pg_temp AS $$
   SELECT (adapter <> 'paperclip_runner' AND skill_key IN
@@ -45,5 +48,15 @@ BEGIN
   END LOOP;
   IF TG_OP = 'DELETE' THEN RETURN OLD; END IF;
   RETURN NEW;
+END;
+$$;
+--> statement-breakpoint
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+    WHERE n.nspname = 'public' AND p.proname IN ('paperclip_agent_selects_runtime_skill', 'paperclip_skill_runtime_changed')
+      AND position('paperclipai/paperclip/paperclip-ask' in p.prosrc) = 0) THEN
+    RAISE EXCEPTION 'paperclip-ask is missing from the legacy runtime skill functions';
+  END IF;
 END;
 $$;
