@@ -1233,6 +1233,7 @@ export const PERMISSION_KEYS = [
   "agents:create",
   "agents:read",
   "agents:configure",
+  "agents:configure_host_commands",
   "agents:suggest-changes",
   "skills:create",
   "skills:suggest-changes",
@@ -1245,6 +1246,7 @@ export const PERMISSION_KEYS = [
   "commentary:view",
   "tools:use",
   "tools:manage_runtime",
+  "plugins:install",
   "inbox:manage",
   "users:invite",
   "users:manage_permissions",
@@ -1253,8 +1255,6 @@ export const PERMISSION_KEYS = [
   "tasks:manage_active_checkouts",
   "tasks:retry",
   "joins:approve",
-  "plugins:install",
-  "agents:configure_host_commands",
 ] as const;
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 
