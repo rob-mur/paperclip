@@ -62,6 +62,7 @@ import {
 import { buildSkillLibraryManifestMarkdown } from "@paperclipai/adapter-utils/skill-library-manifest";
 import {
   SKILL_LISTING_HIDDEN_ENV,
+  SkillListingProbeStopped,
   probeClaudeSkillListing,
   renderSkillListingSection,
 } from "./skill-listing-probe.js";
@@ -976,9 +977,10 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
       // A fresh session reads Claude Code's exact skill listing with a
       // no-token probe and carries it in the cached system prompt. If the
       // probe fails, the run starts with Claude Code's own listing as before.
-      const skillListing = resumeSessionId
-        ? null
-        : await probeClaudeSkillListing({
+      let skillListing: string | null = null;
+      if (!resumeSessionId) {
+        try {
+          skillListing = await probeClaudeSkillListing({
             runId,
             target: runtimeExecutionTarget,
             command,
@@ -988,6 +990,17 @@ export async function execute(ctx: AdapterExecutionContext): Promise<AdapterExec
             env,
             localProcessSandbox,
           });
+        } catch (error) {
+          if (!(error instanceof SkillListingProbeStopped)) throw error;
+          // Stopped during the probe: end the run as stopped, without starting Claude.
+          return {
+            proc: { ...error.proc, stdout: "", stderr: "" },
+            parsedStream: parseClaudeStreamJson(""),
+            parsed: null,
+            hadToolUseOrIncompleteHistory: false,
+          };
+        }
+      }
       const skillListingSection = skillListing ? renderSkillListingSection(skillListing) : null;
       attemptSkillListingInSystemPrompt = resumeSessionId
         ? resumedSkillListingInSystemPrompt
