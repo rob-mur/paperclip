@@ -1904,9 +1904,11 @@ export function agentRoutes(
     throw forbidden(`User access required: only a user can terminate an agent. Ask a person with user access to open ${profile} and choose Terminate from its actions menu.`);
   }
 
-  // agentPatch is true only for PATCH /agents/:id. It lets the authorization
-  // service accept the agents:configure_host_commands grant for this route.
-  async function assertCanUpdateAgent(req: Request, targetAgent: { id: string; companyId: string }, agentPatch = false) {
+  // PATCH /agents/:id marks its requests here. Only for them does the
+  // authorization service accept the agents:configure_host_commands grant.
+  const agentPatchRequests = new WeakSet<Request>();
+
+  async function assertCanUpdateAgent(req: Request, targetAgent: { id: string; companyId: string }) {
     if (!hasCompanyAccess(req, targetAgent.companyId)) {
       throw notFound("Agent not found");
     }
@@ -1915,7 +1917,7 @@ export function agentRoutes(
       actor: req.actor,
       action: "agent_config:update",
       resource: { type: "agent", companyId: targetAgent.companyId, agentId: targetAgent.id },
-      ...(agentPatch && req.actor.type === "agent" ? { scope: { [AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG]: true } } : {}),
+      ...(agentPatchRequests.has(req) && req.actor.type === "agent" ? { scope: { [AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG]: true } } : {}),
     });
     if (decision.allowed) return;
     throw forbidden(decision.explanation, authorizationDeniedDetails(decision));
@@ -1923,13 +1925,13 @@ export function agentRoutes(
 
   async function assertCanConfigureAgentSetup(req: Request, targetAgent: {
     id: string; companyId: string; createdByUserId?: string | null; lifecycleState?: string; pauseReason?: string | null;
-  }, allowCompleted = false, agentPatch = false) {
+  }, allowCompleted = false) {
     if (req.actor.type === "board" && req.actor.userId && targetAgent.createdByUserId === req.actor.userId
       && (allowCompleted || isAgentSetupDraft(targetAgent))) {
       await assertCanCreateAgentsForCompany(req, targetAgent.companyId);
       return;
     }
-    await assertCanUpdateAgent(req, targetAgent, agentPatch);
+    await assertCanUpdateAgent(req, targetAgent);
   }
 
   router.post("/agents/:id/qualify-runner", validate(qualifyAgentRunnerSchema), async (req, res) => {
@@ -5918,6 +5920,7 @@ export function agentRoutes(
   });
 
   router.patch("/agents/:id", (req, _res, next) => {
+    agentPatchRequests.add(req);
     if (req.body?.permissions && typeof req.body.permissions === "object" && hasOwn(req.body.permissions, "interactions")) {
       throw unprocessable("Use /api/agents/:id/interaction-permissions to change interaction permissions");
     }
@@ -5938,7 +5941,7 @@ export function agentRoutes(
     }
 
     const runtimeSettings = req.body.runtimeSettings;
-    if (runtimeSettings) await assertCanConfigureAgentSetup(req, existing, false, true);
+    if (runtimeSettings) await assertCanConfigureAgentSetup(req, existing);
     const patchData = runtimeSettings
       ? prepareRuntimeSettingsPatch(existing, req.body)
       : { ...(req.body as Record<string, unknown>) };
@@ -5950,7 +5953,7 @@ export function agentRoutes(
       throw conflict("Agent configuration changed while you were editing. Reload the saved configuration and apply your changes again.");
     }
     if (expectedConfigurationRevision) {
-      await assertCanConfigureAgentSetup(req, existing, false, true);
+      await assertCanConfigureAgentSetup(req, existing);
       const displayed = redactAgentConfiguration(existing)!;
       for (const key of ["adapterConfig", "runtimeConfig", "metadata"] as const) {
         if (hasOwn(patchData, key)) {
@@ -6007,7 +6010,7 @@ export function agentRoutes(
       && [undefined, "acpx"].includes(requestedRunnerConfig.provider as string | undefined)
       && [undefined, "grok"].includes(requestedRunnerConfig.acpxAgent as string | undefined);
     if (runner !== undefined || convertingPi || convertingGrok) {
-      await assertCanConfigureAgentSetup(req, existing, false, true);
+      await assertCanConfigureAgentSetup(req, existing);
       const config = hasOwn(patchData, "adapterConfig") ? { ...(replaceAdapterConfig ? {} : existing.adapterConfig), ...asRecord(patchData.adapterConfig) } : existing.adapterConfig;
       Object.assign(patchData, await resolveNewAgentRunnerForCompany(db, existing.companyId, {
         adapterType: convertingPi || convertingGrok ? existing.adapterType : typeof patchData.adapterType === "string" ? patchData.adapterType : existing.adapterType,
@@ -6208,7 +6211,7 @@ export function agentRoutes(
     }
     const nextAiBinding = aiRuntimeConnectionBindingSchema.safeParse(requestedRuntimeConfig ? requestedRuntimeConfig.aiConnection : existing.runtimeConfig.aiConnection).data;
     if (nextAiBinding) {
-      await assertCanConfigureAgentSetup(req, existing, false, true);
+      await assertCanConfigureAgentSetup(req, existing);
       const changed = !isDeepStrictEqual(nextAiBinding, existing.runtimeConfig.aiConnection);
       if (changed && req.actor.type === "agent") {
         await connectionManagementService(db).authorize(req.actor, "connections:profiles", {
@@ -6264,7 +6267,7 @@ export function agentRoutes(
     if (profileOnlyChange) {
       await assertCanApplyAgentProfileChange(req, existing);
     } else {
-      await assertCanConfigureAgentSetup(req, existing, false, true);
+      await assertCanConfigureAgentSetup(req, existing);
     }
 
     const actor = getActorInfo(req);
