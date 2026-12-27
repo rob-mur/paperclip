@@ -40,12 +40,12 @@ import type {
 } from "@paperclipai/shared";
 import { pluginsApi, type PluginUiContribution } from "@/api/plugins";
 import { authApi } from "@/api/auth";
+import { Link } from "@/lib/router";
+import { rewriteImportSpecifiers } from "./import-specifiers";
 import { describeError, isTransientError } from "@/api/errors";
 import { queryViewKind } from "@/components/QueryView";
 import { queryKeys } from "@/lib/queryKeys";
 import { rememberPluginModuleUrl } from "@/lib/plugin-module-origins";
-import { Link } from "@/lib/router";
-import { rewriteImportSpecifiers } from "./import-specifiers";
 import { cn } from "@/lib/utils";
 import {
   PluginBridgeContext,
