@@ -2854,6 +2854,8 @@ export function agentRoutes(
     });
   }
 
+  const OFF_HOST_ADAPTER_TYPES = new Set(["cursor_cloud", "openclaw_gateway", "headless", "http"]);
+
   function assertNoAgentProcessAdapterMutation(req: Request, adapterType: string, mutatesConfiguration: boolean) {
     if (req.actor.type !== "agent" || adapterType !== "process" || !mutatesConfiguration) return;
     throw forbidden("Agent keys cannot configure host-executed process adapters.");
@@ -6060,15 +6062,17 @@ export function agentRoutes(
     // An agent runs in its own environment, or else in the instance default
     // environment. With neither, or with a local one, it runs its commands on
     // the Paperclip host. Moving an agent there from an isolated place (a
-    // sandbox, plugin or SSH environment) needs the
-    // host-command grant, so a sandboxed run cannot take an agent out of its
-    // sandbox. Judge the adapter config the server will save, and run this
+    // sandbox, plugin or SSH environment, or an adapter that starts no host
+    // process) needs the host-command grant, so a sandboxed run cannot take an
+    // agent out of its sandbox. This tag has no adapterStartsNoHostProcess, so
+    // OFF_HOST_ADAPTER_TYPES lists the adapters upstream marks that way. Judge the adapter config the server will save, and run this
     // before anything is saved or installed, so a refused PATCH leaves no
     // secret or provider behind. An unknown environment is left to the
     // selection checks.
     const assertAgentMayLeaveSandbox = async (nextAdapterType: string, nextAdapterConfig: Record<string, unknown>) => {
       if (req.actor.type !== "agent") return;
       const runsOnHost = async (adapterType: string, adapterConfig: Record<string, unknown>, environmentId: string | null) => {
+        if (OFF_HOST_ADAPTER_TYPES.has(adapterType)) return false;
         const effectiveId = environmentId ?? (await instanceSettings.get()).defaultEnvironmentId ?? null;
         return effectiveId === null || (await environmentsSvc.getById(effectiveId))?.driver === "local";
       };
