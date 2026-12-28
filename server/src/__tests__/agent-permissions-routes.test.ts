@@ -2974,6 +2974,20 @@ describe("agent permission routes", () => {
       expect(mockAgentService.update).not.toHaveBeenCalled();
     });
 
+    it.each(["cursor_cloud", "openai_dot", "grok_bot", "muse"])("refuses switching a %s runner peer to a host adapter without the host-command grant", async (provider) => {
+      mockAgentService.getById.mockResolvedValue({ ...peerAgent, adapterType: "paperclip_runner",
+        adapterConfig: { provider }, defaultEnvironmentId: null });
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "codex_local", adapterConfig: {} }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.error).toContain("out of its sandbox");
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
     it("refuses a sandbox exit before saving any secret from the patch", async () => {
       mockAgentService.getById.mockResolvedValue({ ...peerAgent, defaultEnvironmentId: "sandbox-env" });
       mockEnvironmentService.getById.mockImplementation(async (id: string) => (id === "sandbox-env"
