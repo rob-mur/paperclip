@@ -5994,7 +5994,9 @@ export function agentRoutes(
     // from the patch so it never reaches the update values.
     const applyStoredClaudeLogin = patchData.applyStoredClaudeLogin === true;
     delete patchData.applyStoredClaudeLogin;
-    const hostCommandsAllowed = (hasOwn(patchData, "adapterConfig") || hasOwn(patchData, "adapterType"))
+    // Runner selection below can fill in adapterType and adapterConfig, so a
+    // runner-only change needs the grant check too.
+    const hostCommandsAllowed = (hasOwn(patchData, "adapterConfig") || hasOwn(patchData, "adapterType") || runner !== undefined)
       && await agentMayConfigureHostCommands(req, existing.companyId);
     if (hasOwn(patchData, "adapterConfig")) {
       const adapterConfig = asRecord(patchData.adapterConfig);
@@ -6076,10 +6078,9 @@ export function agentRoutes(
       if (req.actor.type !== "agent") return;
       const runsOnHost = async (adapterType: string, adapterConfig: Record<string, unknown>, environmentId: string | null) => {
         if (OFF_HOST_ADAPTER_TYPES.has(adapterType) || isProviderApiSetupDraft({ adapterType, adapterConfig })) return false;
-        // External bridges (Dot, Grok Bot, Muse) are controller-only runs, except
-        // Dot with workspace access, which uses the environment's workspace.
-        const externalProvider = heartbeatExternalProvider({ run: { runtimeMode: null, runnerProfileJson: null }, agent: { adapterType, adapterConfig } });
-        if (externalProvider && !(externalProvider === "openai_dot" && adapterConfig.dotWorkspaceAccess === true)) return false;
+        // External bridges (Dot, Grok Bot, Muse) run no host command. Dot with
+        // workspace access runs workspace commands only inside bubblewrap.
+        if (heartbeatExternalProvider({ run: { runtimeMode: null, runnerProfileJson: null }, agent: { adapterType, adapterConfig } })) return false;
         const effectiveId = environmentId ?? (await instanceSettings.get()).defaultEnvironmentId ?? null;
         return effectiveId === null || (await environmentsSvc.getById(effectiveId))?.driver === "local";
       };
