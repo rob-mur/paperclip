@@ -6,10 +6,10 @@ import { hoistModuleGraph } from "./helpers/hoist-module-graph.js";
 
 const mockAgentService = vi.hoisted(() => ({
   create: vi.fn(),
+  listConfigRevisions: vi.fn(),
   getById: vi.fn(),
   update: vi.fn(),
   resolveByReference: vi.fn(),
-  listConfigRevisions: vi.fn(),
 }));
 
 const mockBuiltInAgentService = vi.hoisted(() => ({
