@@ -1347,7 +1347,8 @@ export function agentRoutes(
       ? await access.isInstanceAdmin(pluginInstallGrant.grantedByUserId)
       : false;
     // Same rule for the host-command grant: on only while PATCH would accept it.
-    const hostCommandGrant = grants.find((grant) => grant.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY);
+    const hostCommandGrant = grants.find((grant) => grant.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY
+      && (!grant.scope || Object.keys(grant.scope).length === 0));
     const canConfigureAgentHostCommands = hostCommandGrant
       ? await access.isInstanceAdmin(hostCommandGrant.grantedByUserId)
       : false;
@@ -2695,12 +2696,16 @@ export function agentRoutes(
     req: Request,
     targetAgent: { id: string; companyId: string },
     targetKeys: string[],
+    agentPatch = false,
   ) {
     if (!hasCompanyAccess(req, targetAgent.companyId)) {
       throw notFound("Agent not found");
     }
     assertCompanyAccess(req, targetAgent.companyId);
-    const changeScope = { requiresChangeGrant: true };
+    const changeScope = {
+      requiresChangeGrant: true,
+      ...(agentPatch && req.actor.type === "agent" ? { [AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG]: true } : {}),
+    };
     const decision = await access.decide({
       actor: req.actor,
       action: "agent_config:update",
@@ -2752,11 +2757,13 @@ export function agentRoutes(
   async function assertCanApplyAgentProfileChange(
     req: Request,
     targetAgent: { id: string; companyId: string },
+    agentPatch = false,
   ) {
     await assertCanApplyProtectedAgentChange(
       req,
       targetAgent,
       [agentProfileChangeTargetKey(targetAgent.id)],
+      agentPatch,
     );
   }
 
@@ -5461,6 +5468,7 @@ export function agentRoutes(
         AGENT_HOST_COMMAND_GRANT_KEY,
         canConfigureAgentHostCommands,
         req.actor.type === "board" ? (req.actor.userId ?? null) : null,
+        null,
       );
     }
 
@@ -5474,6 +5482,7 @@ export function agentRoutes(
         "tasks:retry",
         canRetryTasks,
         req.actor.type === "board" ? (req.actor.userId ?? null) : null,
+        null,
       );
     }
 
@@ -6265,7 +6274,7 @@ export function agentRoutes(
       (AGENT_PROFILE_CHANGE_CONSENT_FIELDS as readonly string[]).includes(key),
     );
     if (profileOnlyChange) {
-      await assertCanApplyAgentProfileChange(req, existing);
+      await assertCanApplyAgentProfileChange(req, existing, true);
     } else {
       await assertCanConfigureAgentSetup(req, existing);
     }
