@@ -28,6 +28,7 @@ import {
   AGENT_HOST_COMMAND_GRANT_KEY,
   AGENT_HOST_COMMAND_GRANT_SCOPE_FLAG,
   agentHostCommandGrantApplies,
+  hostCommandGrantInstanceAdminCheck,
 } from "../services/agent-host-command-grant.js";
 import { aiConnectionRouterService, poolMemberRuntimeConfig } from "../services/ai-connection-router.js";
 import { connectionIntentService } from "../services/connection-intents.js";
@@ -1349,8 +1350,8 @@ export function agentRoutes(
     // Same rule for the host-command grant: on only while PATCH would accept it.
     const hostCommandGrant = grants.find((grant) => grant.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY
       && (!grant.scope || Object.keys(grant.scope).length === 0));
-    const canConfigureAgentHostCommands = hostCommandGrant
-      ? await access.isInstanceAdmin(hostCommandGrant.grantedByUserId)
+    const canConfigureAgentHostCommands = hostCommandGrant?.grantedByUserId
+      ? await hostCommandGrantInstanceAdminCheck(db, (userId) => access.isInstanceAdmin(userId))(hostCommandGrant.grantedByUserId)
       : false;
     // The Retry grant counts only while it has no scope and the user who saved
     // it is still an active member of the company (agentTaskRetryActor).
@@ -2849,7 +2850,7 @@ export function agentRoutes(
     return agentHostCommandGrantApplies({
       actor: req.actor,
       grant: grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY),
-      isInstanceAdmin: (userId) => access.isInstanceAdmin(userId),
+      isInstanceAdmin: hostCommandGrantInstanceAdminCheck(db, (userId) => access.isInstanceAdmin(userId)),
     });
   }
 
@@ -6197,6 +6198,27 @@ export function agentRoutes(
       });
     }
     const nextAiConfig = (patchData.adapterConfig ?? existing.adapterConfig) as Record<string, unknown>;
+    // An agent runs in its own environment, or else in the instance default
+    // environment. With neither, or with a local one, it runs its commands on
+    // the Paperclip host. Moving an agent there from an isolated place (a
+    // sandbox, plugin or SSH environment, or a provider API) needs the
+    // host-command grant, so a sandboxed run cannot take an agent out of its
+    // sandbox. Judge the patch as it will be saved, after the server's own
+    // changes to it. An unknown environment is left to the selection checks.
+    if (req.actor.type === "agent" && (touchesAdapterConfiguration || hasOwn(patchData, "defaultEnvironmentId"))) {
+      const runsOnHost = async (adapterType: string, adapterConfig: Record<string, unknown>, environmentId: string | null) => {
+        const effectiveId = environmentId ?? (await instanceSettings.get()).defaultEnvironmentId ?? null;
+        return effectiveId === null || (await environmentsSvc.getById(effectiveId))?.driver === "local";
+      };
+      const nextEnvironmentId = hasOwn(patchData, "defaultEnvironmentId")
+        ? (typeof patchData.defaultEnvironmentId === "string" ? patchData.defaultEnvironmentId : null)
+        : existing.defaultEnvironmentId ?? null;
+      if (await runsOnHost(requestedAdapterType, nextAiConfig, nextEnvironmentId)
+        && !await runsOnHost(existing.adapterType, asRecord(existing.adapterConfig) ?? {}, existing.defaultEnvironmentId ?? null)
+        && !(hostCommandsAllowed || await agentMayConfigureHostCommands(req, existing.companyId))) {
+        throw forbidden(`Only an operator, or an agent with ${AGENT_HOST_COMMAND_GRANT_KEY}, can move an agent out of its sandbox onto the Paperclip host.`);
+      }
+    }
     if (touchesAdapterConfiguration || hasOwn(patchData, "defaultEnvironmentId")) {
       await assertAntigravityCandidateCoversEnvironment(existing.companyId, requestedAdapterType, nextAiConfig,
         hasOwn(patchData, "defaultEnvironmentId") ? patchData.defaultEnvironmentId as string | null : existing.defaultEnvironmentId);
