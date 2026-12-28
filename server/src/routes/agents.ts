@@ -1,7 +1,8 @@
 import { resolveLoginEnvironmentTarget } from "../services/login-environment.js";
 import { supportsUnscopedHeartbeat } from "../services/heartbeat-policy.js";
 import { checkAgentProtectedEnvironmentKeys } from "../services/protected-environment-keys.js";
-import { assertProviderApiPlacementPolicy, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
+import { assertProviderApiPlacementPolicy, isProviderApiSetupDraft, managedCursorApiDefaultEnabled, resolveProviderApiPlacement } from "../services/native-runtime/provider-api-placement.js";
+import { heartbeatExternalProvider } from "../services/heartbeat/external-provider.js";
 import { isObjectJournalBusyError } from "../services/object-byte-journal.js";
 import { readTaskPanelActivations } from "../services/plugin-task-panels.js";
 import { enqueueNativeRuntimeResponse } from "../services/native-runtime/native-runtime-response-delivery.js";
@@ -5993,7 +5994,9 @@ export function agentRoutes(
     // from the patch so it never reaches the update values.
     const applyStoredClaudeLogin = patchData.applyStoredClaudeLogin === true;
     delete patchData.applyStoredClaudeLogin;
-    const hostCommandsAllowed = (hasOwn(patchData, "adapterConfig") || hasOwn(patchData, "adapterType"))
+    // Runner selection below can fill in adapterType and adapterConfig, so a
+    // runner-only change needs the grant check too.
+    const hostCommandsAllowed = (hasOwn(patchData, "adapterConfig") || hasOwn(patchData, "adapterType") || runner !== undefined)
       && await agentMayConfigureHostCommands(req, existing.companyId);
     if (hasOwn(patchData, "adapterConfig")) {
       const adapterConfig = asRecord(patchData.adapterConfig);
@@ -6062,17 +6065,22 @@ export function agentRoutes(
     // An agent runs in its own environment, or else in the instance default
     // environment. With neither, or with a local one, it runs its commands on
     // the Paperclip host. Moving an agent there from an isolated place (a
-    // sandbox, plugin or SSH environment, or an adapter that starts no host
-    // process) needs the host-command grant, so a sandboxed run cannot take an
-    // agent out of its sandbox. This tag has no adapterStartsNoHostProcess, so
-    // OFF_HOST_ADAPTER_TYPES lists the adapters upstream marks that way. Judge the adapter config the server will save, and run this
-    // before anything is saved or installed, so a refused PATCH leaves no
+    // sandbox, plugin or SSH environment, a provider API such as Cursor Cloud,
+    // an external bridge such as Dot, or an adapter that starts no host process)
+    // needs the host-command grant, so a sandboxed run cannot take an agent out
+    // of its sandbox. This tag has no adapterStartsNoHostProcess, so
+    // OFF_HOST_ADAPTER_TYPES lists the adapters upstream marks that way. Judge
+    // the adapter config the server will save, and run this before anything is
+    // saved or installed, so a refused PATCH leaves no
     // secret or provider behind. An unknown environment is left to the
     // selection checks.
     const assertAgentMayLeaveSandbox = async (nextAdapterType: string, nextAdapterConfig: Record<string, unknown>) => {
       if (req.actor.type !== "agent") return;
       const runsOnHost = async (adapterType: string, adapterConfig: Record<string, unknown>, environmentId: string | null) => {
-        if (OFF_HOST_ADAPTER_TYPES.has(adapterType)) return false;
+        if (OFF_HOST_ADAPTER_TYPES.has(adapterType) || isProviderApiSetupDraft({ adapterType, adapterConfig })) return false;
+        // External bridges (Dot, Grok Bot, Muse) run no host command. Dot with
+        // workspace access runs workspace commands only inside bubblewrap.
+        if (heartbeatExternalProvider({ run: { runtimeMode: null, runnerProfileJson: null }, agent: { adapterType, adapterConfig } })) return false;
         const effectiveId = environmentId ?? (await instanceSettings.get()).defaultEnvironmentId ?? null;
         return effectiveId === null || (await environmentsSvc.getById(effectiveId))?.driver === "local";
       };
