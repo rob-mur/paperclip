@@ -2,7 +2,7 @@ import { sql, type SQL } from "drizzle-orm";
 import type { Db } from "@paperclipai/db";
 import type { ApiEquivalent } from "@paperclipai/shared";
 import type { CostDateRange } from "./cost-date-range.js";
-import { priceAtListPrice } from "./model-list-prices.js";
+import { priceAtListPrice, resolveListPriceModel } from "./model-list-prices.js";
 
 type Row = {
   group_key: string | null;
@@ -15,6 +15,8 @@ type Row = {
   cache_write_tokens: string | number;
   output_tokens: string | number;
   unknown_events: string | number;
+  token_events: string | number;
+  unknown_billing_events: string | number;
 };
 
 const DECIMAL_PATTERN = "^[+]?([0-9]{1,15}([.][0-9]{0,15})?|[.][0-9]{1,15})([eE][+-]?[0-9]{1,2})?$";
@@ -81,6 +83,33 @@ export function apiEquivalentByProject(db: Db, companyId: string, range?: CostDa
   });
 }
 
+export type BudgetScope = { companyId: string; scopeType: string; scopeId: string };
+
+/**
+ * The API-equivalent cost a budget counts for one scope. An event counts
+ * toward its own project, else its task's current project. It skips the Costs
+ * page's last fallback (the one project a receipt-less run touched), which
+ * scans the activity log and only applies to old events.
+ * `unpricedEventCount` counts events a budget cannot price: tokens on a model
+ * with no list price, and usage-less events whose billing is unknown.
+ * Usage-less plan and API events cost nothing at API prices.
+ */
+export async function apiEquivalentForScope(db: Db, scope: BudgetScope, range?: CostDateRange) {
+  const where = scope.scopeType === "project"
+    ? sql`and (e.project_id = ${scope.scopeId}::uuid or (e.project_id is null and ei.project_id = ${scope.scopeId}::uuid))`
+    : scope.scopeType === "agent" ? sql`and e.agent_id = ${scope.scopeId}::uuid` : sql``;
+  const rows = await apiEquivalentRows(db, scope.companyId, range, { key: sql`null::text`, where,
+    joins: scope.scopeType === "project" ? sql`left join issues ei on ei.id = e.issue_id and ei.company_id = ${scope.companyId}` : undefined });
+  const total = emptyApiEquivalent();
+  let unpricedEventCount = 0;
+  for (const row of rows) {
+    add(total, row);
+    unpricedEventCount += Number(row.unknown_billing_events) || 0;
+    if (row.source === "table" && resolveListPriceModel(row.model) === null) unpricedEventCount += Number(row.token_events) || 0;
+  }
+  return { cents: total.cents, unpricedEventCount };
+}
+
 /** Totals the events whose task is one of `issueIds` (a subquery of issue ids). */
 export async function apiEquivalentForIssues(db: Db, companyId: string, issueIds: SQL): Promise<ApiEquivalent> {
   const grouped = await apiEquivalentGrouped(db, companyId, undefined, {
@@ -91,6 +120,16 @@ export async function apiEquivalentForIssues(db: Db, companyId: string, issueIds
 }
 
 async function apiEquivalentGrouped(db: Db, companyId: string, range: CostDateRange | undefined, grouping: Grouping): Promise<Map<string | null, ApiEquivalent>> {
+  const result = new Map<string | null, ApiEquivalent>();
+  for (const row of await apiEquivalentRows(db, companyId, range, grouping)) {
+    const entry = result.get(row.group_key) ?? emptyApiEquivalent();
+    add(entry, row);
+    result.set(row.group_key, entry);
+  }
+  return result;
+}
+
+async function apiEquivalentRows(db: Db, companyId: string, range: CostDateRange | undefined, grouping: Grouping): Promise<Row[]> {
   const from = range?.from ? sql`and e.occurred_at >= ${range.from.toISOString()}::timestamptz` : sql``;
   const to = range?.to ? sql`and e.occurred_at <= ${range.to.toISOString()}::timestamptz` : sql``;
   const usd = (value: SQL) => sql`case when length(trim(${value})) <= 40 and trim(${value}) ~ ${DECIMAL_PATTERN} then trim(${value})::numeric end`;
@@ -138,16 +177,13 @@ async function apiEquivalentGrouped(db: Db, companyId: string, range: CostDateRa
       coalesce(sum(cached_input_tokens), 0)::text as cached_input_tokens,
       coalesce(sum(cache_write_tokens), 0)::text as cache_write_tokens,
       coalesce(sum(output_tokens), 0)::text as output_tokens,
-      count(*) filter (where unknown_usage and input_tokens + cached_input_tokens + output_tokens = 0)::int as unknown_events
+      count(*) filter (where unknown_usage and input_tokens + cached_input_tokens + output_tokens = 0)::int as unknown_events,
+      count(*) filter (where input_tokens + cached_input_tokens + output_tokens > 0)::int as token_events,
+      count(*) filter (where unknown_usage and input_tokens + cached_input_tokens + output_tokens = 0
+        and billing_type not in ('metered_api', 'api', 'subscription', 'subscription_included', 'subscription_overage'))::int as unknown_billing_events
     from sourced
     group by group_key, model, source`);
-  const result = new Map<string | null, ApiEquivalent>();
-  for (const row of rows as unknown as Row[]) {
-    const entry = result.get(row.group_key) ?? emptyApiEquivalent();
-    add(entry, row);
-    result.set(row.group_key, entry);
-  }
-  return result;
+  return rows as unknown as Row[];
 }
 
 export function sumApiEquivalents(values: Iterable<ApiEquivalent>): ApiEquivalent {

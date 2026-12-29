@@ -1,6 +1,7 @@
 import { addCents, normalizeCents, usdToUnits, unitsToCents, type BudgetAttemptBreakdown } from "@paperclipai/shared";
 import { and, eq, gte, inArray, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import { budgetPolicies, budgetReservations, budgetRunAttempts, browserUseRuns, browserUseSessions, costEvents, heartbeatRuns, issues, type Db } from "@paperclipai/db";
+import { apiEquivalentForScope } from "./api-equivalent-costs.js";
 import { withBudgetSpan } from "./budget-tracing.js";
 
 export interface BudgetExposure {
@@ -246,7 +247,19 @@ async function readObservedSpends(
       select row_to_json(attempts) as attempts from (${attemptQuery}) attempts`);
     attempts = attemptRow?.attempts ?? {};
   }
+  // API-equivalent budgets read the Costs page figure: settled usage at API
+  // prices. Plan runs hold no reservation, so there is no held or live amount.
+  const apiEquivalent = await Promise.all(policies.map((policy, index) => policy.metric !== "api_equivalent_cents" ? null
+    : apiEquivalentForScope(db, policy, policy.windowKind === "lifetime" ? undefined : { from: windows[index].start, to: windows[index].end })));
   return policies.map((policy, index) => {
+    const api = apiEquivalent[index];
+    if (api) {
+      const totalExact = normalizeCents(api.cents.toFixed(7));
+      return { windowStart: windows[index].start, windowEnd: windows[index].end,
+        ledgerCents: totalExact, liveObservedCents: "0.0000000", effectiveHeldCents: "0.0000000",
+        total: Number(totalExact), totalExact, pendingRunCount: 0, pendingTerminalRunCount: 0,
+        unpricedEventCount: api.unpricedEventCount, unknownBrowserRunCount: 0 };
+    }
     if (policy.metric === "attempted_runs") {
       const count = Number(attempts[`count${index}`] ?? 0);
       const totalExact = normalizeCents(String(count));

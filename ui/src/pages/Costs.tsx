@@ -1149,7 +1149,9 @@ export function Costs({
                                 ? (windowKind) => policyMutation.mutate({ summary, changes: { amount: summary.amount, windowKind } })
                                 : undefined
                             }
-                            onReservationChange={(reservationCents) => policyMutation.mutate({ summary, changes: { reservationCents } })}
+                            onReservationChange={summary.metric === "billed_cents"
+                              ? (reservationCents) => policyMutation.mutate({ summary, changes: { reservationCents } })
+                              : undefined}
                             onUnpricedUsagePolicyChange={(unpricedUsagePolicy) => policyMutation.mutate({ summary, changes: { unpricedUsagePolicy } })}
                             isSaving={policyMutation.isPending}
                             onSave={(amount) =>

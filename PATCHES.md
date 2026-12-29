@@ -222,8 +222,9 @@ daily routine starts it once a day, after the release track.
 | 57 | Bug fix. Every test file in adapter-utils and the adapter packages runs with a temporary `HOME` and `USERPROFILE`, and with tool home variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME` and others) cleared, through one vitest setup file, `packages/adapter-utils/vitest.isolated-home.ts`. Before, `cursor-local` `execute-cancel-retry.test.ts` and `pi-local` `execute.bootstrap.test.ts` still ran a real `execute()` against the real home after row 21. Any new adapter test could do the same and remove the device skills in `~/.claude/skills` (MAC-1713, MAC-2227). Owner's word: yes (owner, 2026-12-28, MAC-1713) | [#27673](https://github.com/paperclipai/paperclip/issues/27673), filed upstream 2026-12-28. Fix in [#27674](https://github.com/paperclipai/paperclip/pull/27674) | `vitest-isolated-home.test.ts` "runs each test file with a temporary HOME and no tool home overrides" passes on the new tag without this commit |
 | 58 | Bug fix. A Claude safeguard refusal ("safeguards flagged this session", `stop_reason: "refusal"`) is recorded as `claude_refusal` with family `model_refusal`, and recovery never retries it. Before, the transient detector scanned the whole stdout, matched `rateLimitType` in the CLI's `rate_limit_event` telemetry line that every run writes, and won over the refusal check. So each refused run was filed as `claude_transient_upstream` and run again, refusing the same way each time (MAC-3601, MAC-3602). The transient detector now treats a refusal as deterministic, like max-turns, and `claude_refusal` joins the non-retryable continuation codes. Added alone under 55 live patches (MAC-3491) | [#23040](https://github.com/paperclipai/paperclip/issues/23040) | Upstream records a refusal as `claude_refusal` and does not retry it: the "a Claude refusal" tests in `execute.auth-classification.test.ts` and `disposition-repair.test.ts` pass on the new tag without this commit |
 | 59 | Bug fix. A `claude_local` run whose session used no Claude model is recorded with provider and biller `unknown`, not Anthropic. Claude Code can point at an Anthropic-compatible gateway that serves other models; the adapter recorded the right model (from `modelUsage`) but hard-coded the provider, so a `gpt-6.2-sol` run showed as Anthropic in the cost views (MAC-3621, MAC-3666). The adapter entry now relabels every usage checkpoint and the result, on both the CLI and ACP lanes, when no reported model is a Claude id or family alias. Claude runs, and runs that also used a Claude model, keep their label. A run labelled `unknown` no longer counts against the Anthropic subscription, because subscription attribution needs the provider to match. Added alone under 55 live patches (MAC-3491) | [#17805](https://github.com/paperclipai/paperclip/issues/17805) (existing issue, same bug through a z.ai gateway); fix in PR [#27783](https://github.com/paperclipai/paperclip/pull/27783), opened 2026-12-29 | Upstream does not record Anthropic for a non-Claude session: `execute.served-provider.test.ts` passes on the new tag without this commit |
+| 60 | Carried feature. A budget can count API-equivalent spend instead of billed spend: `metric: "api_equivalent_cents"` on a project, agent or company policy, with any window including `rolling_7d`. It counts the figure row 40 shows on the Costs page, so plan-billed runs stored at $0 use up the budget, and the 80% warning and the hard stop at 100% work as for billed spend. A Codex run reports no price and is stored `unpriced`; its tokens are priced from the list-price table, so it no longer counts as unpriced usage. Only tokens on a model with no list price, and usage-less events of unknown billing, count as unpriced. The metric has no reservations: a run in flight counts once its usage is recorded. Billed-spend budgets do not change (MAC-3759). Owner's word on 2026-12-29 (MAC-3731, one-off exception to the maintenance-only rule) | None yet. Builds on row 40 (#22745, #25518); an upstream PR can stack on #25518 once the owner approves it | Upstream ships an equal budget metric: `server/src/__tests__/budget-api-equivalent.test.ts` passes on the tag without our commit |
 
-Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
+Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45, 48 and 60) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
 MAC-490). Their `Upstream:` link changes to that PR when it is open.
 
@@ -874,6 +875,18 @@ not twice.
         "packages/adapters/claude-local/src/server/execute.served-provider.test.ts"
       ],
       "name": "claude_local provider for the model that served the run"
+    }
+  },
+  {
+    "row": 60,
+    "subjects": [
+      "feat(budgets): let budgets count API-equivalent spend"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "server/src/__tests__/budget-api-equivalent.test.ts"
+      ]
     }
   }
 ]
