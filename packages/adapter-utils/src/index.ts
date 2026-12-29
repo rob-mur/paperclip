@@ -90,7 +90,7 @@ export type {
   RuntimeStatusSink,
   RuntimeStatusUpdate,
 } from "./runtime-progress.js";
-export { inferOpenAiCompatibleBiller, resolveManagedOpenAiBilling } from "./billing.js";
+export { inferOpenAiCompatibleBiller, isOpenRouterFreeModel, resolveManagedOpenAiBilling } from "./billing.js";
 export {
   ADAPTER_LOGIN_PANEL_MODES,
   ADAPTER_LOGIN_TIMEOUT_POLICIES,
