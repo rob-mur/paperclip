@@ -127,8 +127,11 @@ const mockAnnotationService = vi.hoisted(() => ({
 
 const mockAccessService = vi.hoisted(() => ({
   canUser: vi.fn(),
+  listPrincipalGrants: vi.fn(),
+  isInstanceAdmin: vi.fn(),
 }));
 
+const personDirectsRun = vi.hoisted(() => ({ value: true }));
 const mockLogActivity = vi.hoisted(() => vi.fn());
 const mockTrackRoutineCreated = vi.hoisted(() => vi.fn());
 const mockGetTelemetryClient = vi.hoisted(() => vi.fn());
@@ -136,10 +139,10 @@ const mockGetTelemetryClient = vi.hoisted(() => vi.fn());
 function registerModuleMocks() {
   vi.doMock("../routes/authz.js", async () => vi.importActual("../routes/authz.js"));
   // Whether the person directed the run reads the database these tests mock away; routines-e2e covers it.
-  // Here every run with a person was directed by them.
+  // Here every run with a person was directed by them, unless a test sets personDirectsRun to false.
   vi.doMock("../routes/agent-person-authz.js", () => ({
     agentPersonInCompany: async (_db: unknown, req: { actor: { type: string; onBehalfOfUserId?: string; onBehalfOfMemberships?: Array<{ companyId: string; status?: string; membershipRole?: string | null }> } }, companyId: string) => {
-      if (req.actor.type !== "agent" || !req.actor.onBehalfOfUserId) return null;
+      if (req.actor.type !== "agent" || !req.actor.onBehalfOfUserId || !personDirectsRun.value) return null;
       const membership = req.actor.onBehalfOfMemberships?.find((item) => item.companyId === companyId && item.status === "active");
       return membership ? { userId: req.actor.onBehalfOfUserId, role: membership.membershipRole ?? null } : null;
     },
@@ -240,7 +243,10 @@ describe("routine routes", () => {
       source: "manual",
       status: "issue_created",
     });
+    personDirectsRun.value = true;
     mockAccessService.canUser.mockResolvedValue(false);
+    mockAccessService.listPrincipalGrants.mockResolvedValue([]);
+    mockAccessService.isInstanceAdmin.mockResolvedValue(false);
     mockLogActivity.mockResolvedValue(undefined);
     mockRoutineService.getDescriptionDocument.mockResolvedValue({
       id: "99999999-9999-4999-8999-999999999999",
@@ -610,6 +616,31 @@ describe("routine routes", () => {
       onBehalfOfMemberships: [{ companyId, membershipRole: "owner", status: "active" }],
     });
     expect((await request(forOther).patch(`/api/routines/${routineId}`).send({ title: "x" })).status).toBe(403);
+  });
+
+  it("lets an agent with a working host-command grant manage another agent's routine in a run no person directed", async () => {
+    const othersRoutine = { ...routine, assigneeAgentId: otherAgentId, responsibleUserId: "owner" };
+    mockRoutineService.update.mockResolvedValue({ ...othersRoutine, title: "Weekly fork check" });
+    // The run works for the owner, but the owner did not direct it (a routine, a monitor or another agent woke it).
+    personDirectsRun.value = false;
+    const app = await createApp({
+      type: "agent", agentId, companyId, onBehalfOfUserId: "owner",
+      onBehalfOfMemberships: [{ companyId, membershipRole: "owner", status: "active" }],
+    });
+    const edit = () => request(app).patch(`/api/routines/${routineId}`)
+      .send({ title: "Weekly fork check", status: "active", assigneeAgentId: projectId });
+    // Turning it on and handing it to a third agent go through the tasks:assign check too.
+    mockRoutineService.get.mockResolvedValue({ ...othersRoutine, status: "paused" });
+
+    expect((await edit()).status).toBe(403);
+
+    const grant = { permissionKey: "agents:configure_host_commands", scope: null, grantedByUserId: "owner" };
+    mockAccessService.listPrincipalGrants.mockResolvedValue([grant]);
+    expect((await edit()).status).toBe(403); // the grantor is no longer an instance admin
+    mockAccessService.isInstanceAdmin.mockImplementation(async (userId: string) => userId === "owner");
+    expect((await edit()).status).toBe(200);
+    expect(mockAccessService.listPrincipalGrants).toHaveBeenCalledWith(companyId, "agent", agentId);
+    expect((await request(app).patch(`/api/routines/${routineId}`).send({ responsibleUserId: "owner" })).status).toBe(403);
   });
 
   it("prevents even the assigned agent from transferring routine responsibility", async () => {
