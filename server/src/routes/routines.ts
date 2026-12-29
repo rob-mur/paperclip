@@ -23,6 +23,11 @@ import { instanceSettingsService as experimentSettings } from "../services/insta
 import { dashboardOwner } from "./responsibility-owner.js";
 import { responsibilitiesDisabledError } from "../services/responsibilities-disabled.js";
 import { agentPersonInCompany } from "./agent-person-authz.js";
+import {
+  AGENT_HOST_COMMAND_GRANT_KEY,
+  agentHostCommandGrantApplies,
+  hostCommandGrantInstanceAdminCheck,
+} from "../services/agent-host-command-grant.js";
 import { assertCompanyAccess, getAccessibleResource, getActorInfo, hasCompanyAccess } from "./authz.js";
 import { badRequest, forbidden, unauthorized, unprocessable, unsupportedMediaType } from "../errors.js";
 import { getTelemetryClient } from "../telemetry.js";
@@ -151,12 +156,28 @@ export function routineRoutes(
   }
 
   /**
+   * Fork patch (MAC-3739): an agent with a working agents:configure_host_commands
+   * grant may already reconfigure every agent in the company, so it may also
+   * manage every routine, in any run. Responsibility changes stay people-only.
+   */
+  async function agentManagesEveryRoutine(req: Request, companyId: string) {
+    if (req.actor.type !== "agent" || !req.actor.agentId || req.actor.companyId !== companyId) return false;
+    const grants = await access.listPrincipalGrants(companyId, "agent", req.actor.agentId);
+    return agentHostCommandGrantApplies({
+      actor: req.actor,
+      grant: grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY),
+      isInstanceAdmin: hostCommandGrantInstanceAdminCheck(db, (userId) => access.isInstanceAdmin(userId)),
+    });
+  }
+
+  /**
    * What a person needs tasks:assign for (who runs a routine, turning it on,
    * its schedule): an agent may do it on a routine it runs and keeps running,
    * and on any other only when the person it acts for may assign tasks.
    */
   async function assertAgentCanAssign(req: Request, routine: { companyId: string; responsibleUserId: string | null }, runsIt: boolean) {
     if (req.actor.type !== "agent" || runsIt) return;
+    if (await agentManagesEveryRoutine(req, routine.companyId)) return;
     const actsFor = await agentActsForRoutinePerson(req, routine);
     if (!actsFor || !(await access.canUser(routine.companyId, actsFor, "tasks:assign"))) {
       throw forbidden("Agents can change who runs a routine, turn it on or change its schedule only on routines they run, unless the person they act for may assign tasks");
@@ -170,7 +191,8 @@ export function routineRoutes(
     if (req.actor.type === "board") return routine;
     if (req.actor.type !== "agent" || !req.actor.agentId) throw unauthorized();
     // An agent manages its own routines, and those of the person its run works for.
-    if (routine.assigneeAgentId !== req.actor.agentId && !(await agentActsForRoutinePerson(req, routine))) {
+    if (routine.assigneeAgentId !== req.actor.agentId && !(await agentActsForRoutinePerson(req, routine))
+      && !(await agentManagesEveryRoutine(req, routine.companyId))) {
       throw forbidden("Agents can only manage routines assigned to themselves, or routines the person they work for is responsible for");
     }
     return routine;
