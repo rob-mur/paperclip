@@ -655,6 +655,8 @@ const NON_RETRYABLE_CONTINUATION_ERROR_CODES = new Set<string>([
   "project_access_denied",
   "configuration_incomplete",
   "native_provider_model_rejected",
+  // A model refusal repeats: the same request refuses again.
+  "claude_refusal",
   "provider_tool_definition_invalid",
   NATIVE_SANDBOX_DISK_FULL,
   "adapter_engine_unavailable",

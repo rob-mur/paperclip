@@ -572,8 +572,10 @@ export function isClaudeTransientUpstreamError(input: {
   errorMessage?: string | null;
 }): boolean {
   const parsed = input.parsed ?? null;
-  // Deterministic failures are handled by their own classifiers.
-  if (parsed && (isClaudeMaxTurnsResult(parsed) || isClaudeUnknownSessionError(parsed) || isClaudePoisonedPreviousMessageIdError(parsed) || isClaudeImageProcessingError(parsed))) {
+  // Deterministic failures are handled by their own classifiers. A refusal
+  // repeats on retry, and the CLI's rate-limit telemetry line in stdout would
+  // otherwise match the transient marker.
+  if (parsed && (isClaudeRefusalResult(parsed) || isClaudeMaxTurnsResult(parsed) || isClaudeUnknownSessionError(parsed) || isClaudePoisonedPreviousMessageIdError(parsed) || isClaudeImageProcessingError(parsed))) {
     return false;
   }
   const loginMeta = detectClaudeLoginRequired({
