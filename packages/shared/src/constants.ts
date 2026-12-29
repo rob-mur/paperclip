@@ -1258,9 +1258,13 @@ export const PERMISSION_KEYS = [
 ] as const;
 export type PermissionKey = (typeof PERMISSION_KEYS)[number];
 
-// Saved only by an instance admin through the agent's own permission switch.
-// Invite defaults, company imports and the generic grant APIs refuse these keys.
-export const INSTANCE_ADMIN_ONLY_PERMISSION_KEYS: readonly PermissionKey[] = ["agents:configure_host_commands"];
+// Saved only through the agent's own permission switch, and they count only
+// when an instance admin saved them. Invite defaults, company imports and the
+// generic grant APIs refuse these keys.
+export const INSTANCE_ADMIN_ONLY_PERMISSION_KEYS: readonly PermissionKey[] = [
+  "agents:configure_host_commands",
+  "plugins:install",
+];
 
 export function isInstanceAdminOnlyPermissionKey(key: string): boolean {
   return (INSTANCE_ADMIN_ONLY_PERMISSION_KEYS as readonly string[]).includes(key);
