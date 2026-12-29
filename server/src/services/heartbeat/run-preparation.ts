@@ -1880,6 +1880,11 @@ export function mergeCoalescedContextSnapshot(
   if (preservesExternalChatOrigin) {
     merged.source = existingSource;
   }
+  // A wake that does not wait sends a null hold: the run it joins starts at once.
+  if (merged[WAKE_HOLD_CONTEXT_KEY] === null) {
+    delete merged[WAKE_HOLD_CONTEXT_KEY];
+    delete merged[WAKE_HOLD_KIND_CONTEXT_KEY];
+  }
   if (
     existing.forceFreshSession === true ||
     incoming.forceFreshSession === true
@@ -1888,11 +1893,6 @@ export function mergeCoalescedContextSnapshot(
   }
   if (existing.refreshTools === true || incoming.refreshTools === true) {
     merged.refreshTools = true;
-  }
-  // A wake that does not wait sends a null hold: the run it joins starts at once.
-  if (merged[WAKE_HOLD_CONTEXT_KEY] === null) {
-    delete merged[WAKE_HOLD_CONTEXT_KEY];
-    delete merged[WAKE_HOLD_KIND_CONTEXT_KEY];
   }
   const mergedCommentIds = mergeWakeCommentIds(existing, incoming);
   if (mergedCommentIds.length > 0) {
