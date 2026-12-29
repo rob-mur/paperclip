@@ -56,6 +56,14 @@ const success = (text = "Done."): Event => result({ subtype: "success", is_error
 const failure = (text: string, status?: number): Event =>
   result({ subtype: "success", is_error: true, result: text, ...(status ? { api_error_status: status } : {}) });
 
+// The CLI writes this rate-limit telemetry line on every run; it is not an error.
+const rateLimitTelemetry: Event = {
+  type: "rate_limit_event",
+  rate_limit_info: { status: "allowed_warning", rateLimitType: "seven_day", utilization: 0.81 },
+};
+const refusal = (text: string): Event =>
+  result({ subtype: "success", is_error: true, stop_reason: "refusal", result: text });
+
 const CLEANUP = {
   kind: "terminal_result_cleanup",
   stopped: true,
@@ -322,6 +330,20 @@ const cases: Case[] = [
     auth: false,
     transient: true,
     execute: { code: "claude_transient_upstream" },
+  },
+  {
+    id: "F1",
+    title: "a Claude refusal with the CLI's rate-limit telemetry line",
+    stdout: jsonl(
+      init,
+      rateLimitTelemetry,
+      refusal("API Error: Claude's safeguards flagged this session (https://www.anthropic.com/legal/aup). Try rephrasing the request in a new session or change your model."),
+    ),
+    exitCode: 1,
+    auth: false,
+    transient: false,
+    quota: false,
+    execute: { code: "claude_refusal" },
   },
   {
     id: "C1",
