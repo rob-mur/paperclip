@@ -32,6 +32,10 @@ import {
   startAdapterExecutionTargetPaperclipBridge,
 } from "@paperclipai/adapter-utils/execution-target";
 import {
+  renderStandingWakeGuidance,
+  withoutStandingWakeGuidance,
+} from "@paperclipai/adapter-utils/standing-wake-guidance";
+import {
   asString,
   asNumber,
   asBoolean,
@@ -576,6 +580,10 @@ async function executeClaude(ctx: AdapterExecutionContext): Promise<AdapterExecu
       `[paperclip] Warning: skill "${entry.key}" is enabled for this agent but its files are unavailable and it was not mounted${entry.missingDetail ? `: ${entry.missingDetail}` : "."}\n`,
     );
   }
+  // Fixed wake-prompt text sits in the cached system prompt; fresh attempts
+  // drop it from the wake prompt below (MAC-3722).
+  combinedInstructionsContents = [combinedInstructionsContents, renderStandingWakeGuidance()]
+    .filter(Boolean).join("\n\n");
   const promptBundle = await prepareClaudePromptBundle({
     companyId: agent.companyId,
     skills: mountableSkillEntries,
@@ -963,7 +971,7 @@ async function executeClaude(ctx: AdapterExecutionContext): Promise<AdapterExecu
         ? ""
         : renderTemplate(promptTemplate, templateData);
       const sessionHandoffNote = asString(context.paperclipSessionHandoffMarkdown, "").trim();
-      const prompt = joinPromptSections([
+      const joinedPrompt = joinPromptSections([
         instructionsPathDirective,
         renderedBootstrapPrompt,
         selectInitialCommunicationGuidance(context, { resumedSession: Boolean(resumeSessionId) }),
@@ -972,6 +980,8 @@ async function executeClaude(ctx: AdapterExecutionContext): Promise<AdapterExecu
         taskContextNote,
         renderedPrompt,
       ]);
+      // A resumed session may predate the standing notes in its system prompt.
+      const prompt = resumeSessionId ? joinedPrompt : withoutStandingWakeGuidance(joinedPrompt);
       const promptMetrics = {
         promptChars: prompt.length,
         bootstrapPromptChars: renderedBootstrapPrompt.length,
@@ -1028,7 +1038,7 @@ async function executeClaude(ctx: AdapterExecutionContext): Promise<AdapterExecu
           "Using full Claude permission bypass for remote execution, including connected tools.",
         );
       }
-      if (attemptInstructionsFilePath && !resumeSessionId) {
+      if (instructionsFilePath && attemptInstructionsFilePath && !resumeSessionId) {
         commandNotes.push(
           `Injected agent instructions via --append-system-prompt-file ${instructionsFilePath} (with current file location in the run prompt)`,
         );
