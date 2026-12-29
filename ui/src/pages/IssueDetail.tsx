@@ -578,8 +578,8 @@ export function shouldScrollIssueDetailToTopOnNavigation(input: {
   return input.previousIssueId !== input.nextIssueId;
 }
 
-type LiveRunSummary = { count: number; waitingOnly: boolean; agentQueue: ExecutionAgentQueue | null; wakeHold: ExecutionWakeHold | null };
-const EMPTY_LIVE_RUN_SUMMARY: LiveRunSummary = { count: 0, waitingOnly: false, agentQueue: null, wakeHold: null };
+type LiveRunSummary = { count: number; waitingOnly: boolean; agentQueue: ExecutionAgentQueue | null };
+const EMPTY_LIVE_RUN_SUMMARY: LiveRunSummary = { count: 0, waitingOnly: false, agentQueue: null };
 
 function summarizeLiveRuns(
   runs: ReadonlyArray<Pick<LiveRunForIssue | ActiveRunForIssue, "status" | "startedAt" | "execution">>,
@@ -589,6 +589,15 @@ function summarizeLiveRuns(
     count: runs.length,
     waitingOnly: runs.every(run => isWaitingToStart(run)),
     agentQueue: runs.map(run => agentQueueWaitOf(run.execution)).find(Boolean) ?? null,
+  };
+}
+
+type LiveRunHoldSummary = LiveRunSummary & { wakeHold: ExecutionWakeHold | null };
+const EMPTY_LIVE_RUN_HOLD_SUMMARY: LiveRunHoldSummary = { ...EMPTY_LIVE_RUN_SUMMARY, wakeHold: null };
+
+function summarizeLiveRunsWithHold(runs: Parameters<typeof summarizeLiveRuns>[0]): LiveRunHoldSummary {
+  return {
+    ...summarizeLiveRuns(runs),
     wakeHold: runs.map(run => wakeHoldWaitOf(run.execution)).find(Boolean) ?? null,
   };
 }
@@ -3723,7 +3732,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     recordIssueDetailReadiness({ issue: !!loadedIssue, comments: !commentsLoading, interactions: !interactionsLoading, attachments: !attachmentsLoading, "work-products": !workProductsLoading });
   }, [issueId, loadedIssue, commentsLoading, interactionsLoading, attachmentsLoading, workProductsLoading]);
 
-  const { data: liveRunSummary = EMPTY_LIVE_RUN_SUMMARY } = useQuery<LiveRunForIssue[], Error, LiveRunSummary>(
+  const { data: liveRunSummary = EMPTY_LIVE_RUN_HOLD_SUMMARY } = useQuery<LiveRunForIssue[], Error, LiveRunHoldSummary>(
     {
       queryKey: queryKeys.issues.liveRuns(issueId!),
       // Shares the chat's read: whichever observer mounts first must not send
@@ -3731,7 +3740,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
       queryFn: () => readFromIssueChatBootstrap(queryClient, queryKeys.issues.liveRuns(issueId!), issueId!, (item) => item.liveRuns, () => heartbeatsApi.liveRunsForIssue(issueId!)),
       enabled: !!issueId,
       refetchInterval: (query) => liveRunRefetchInterval(hasLiveConnection, query.state, 3000),
-      select: summarizeLiveRuns,
+      select: summarizeLiveRunsWithHold,
       placeholderData: keepPreviousDataForSameQueryTail<LiveRunForIssue[]>(
         issueId ?? "pending",
       ),
@@ -3739,10 +3748,10 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
   );
 
   const liveRunCount = liveRunSummary.count;
-  const { data: activeRunSummary = EMPTY_LIVE_RUN_SUMMARY } = useQuery<
+  const { data: activeRunSummary = EMPTY_LIVE_RUN_HOLD_SUMMARY } = useQuery<
     ActiveRunForIssue | null,
     Error,
-    LiveRunSummary
+    LiveRunHoldSummary
   >({
     queryKey: queryKeys.issues.activeRun(issueId!),
     queryFn: () =>
@@ -3756,7 +3765,7 @@ export function TaskDetailSurface({ conversation, tasksTab }: { tasksTab?: TaskS
     enabled:
       !!issueId && (!!issue?.executionRunId || issue?.status === "in_progress"),
     refetchInterval: (query) => liveRunCount > 0 ? false : liveRunRefetchInterval(hasLiveConnection, query.state, 3000),
-    select: (run) => summarizeLiveRuns(run ? [run] : []),
+    select: (run) => summarizeLiveRunsWithHold(run ? [run] : []),
     placeholderData: keepPreviousDataForSameQueryTail<ActiveRunForIssue | null>(
       issueId ?? "pending",
     ),
