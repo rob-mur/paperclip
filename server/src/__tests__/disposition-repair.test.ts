@@ -30,6 +30,11 @@ describe("owner-sticky disposition repair", () => {
     });
   });
 
+  it("never retries a Claude refusal: the same request refuses again", () => {
+    expect(classifyContinuationFailure({ ...deliberateWaitRun, status: "failed" as never, errorCode: "claude_refusal" }))
+      .toMatchObject({ kind: "non_retryable", maxAttempts: 0 });
+  });
+
   it("uses the persisted five-attempt owner-sticky schedule with bounded deterministic jitter", () => {
     const fingerprint = "disposition_repair:v1:example";
     const timings = [1, 2, 3, 4, 5].map((attempt) => dispositionRepairDelayMs(attempt, fingerprint));

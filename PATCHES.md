@@ -220,6 +220,7 @@ daily routine starts it once a day, after the release track.
 | 55 | Bug fix. Each `codex_local` run on an SSH host with host auth uses its own `CODEX_HOME`: the uploaded asset directory with the run's `config.toml` and skills. Every other entry of the native Codex home (`auth.json`, sessions, state) and every native skill is linked in, and new entries move back to the native home at cleanup. Before, all runs installed into the shared `~/.codex`; overlapping runs failed with "Codex configuration changed; retry this task" or replaced each other's config and skills, and the adapter dropped the shell error (MAC-1944, MAC-2506). Errors from the remote install now carry the shell's stderr. Owner's word: yes (owner, 2026-12-22, MAC-1944) | [#26827](https://github.com/paperclipai/paperclip/issues/26827), filed upstream 2026-12-22 | `execute.ssh-host-auth.test.ts` "gives overlapping runs on one host their own configuration and skills" passes on the new tag without this commit |
 | 56 | Bug fix. Agent keys cannot save a host-run workspace command in `metadata.runtimeConfig`. `collectProjectWorkspaceCommandPaths` now also checks `metadata.runtimeConfig.workspaceRuntime`, so workspace create, workspace update and project create with a workspace return 403. Before, the check read only top-level `runtimeConfig`, the service saved `metadata` as sent, and startup recovery ran its services on the host. Found by the Superagent review on #25771 (MAC-1735, MAC-2714). Owner's word: yes (owner, 2026-12-24, MAC-2714) | [#27116](https://github.com/paperclipai/paperclip/pull/27116), opened upstream 2026-12-24 | `workspace-runtime-routes-authz.test.ts` "rejects agent callers that smuggle project workspace service commands through metadata.runtimeConfig" passes on the new tag without this commit |
 | 57 | Bug fix. Every test file in adapter-utils and the adapter packages runs with a temporary `HOME` and `USERPROFILE`, and with tool home variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `XDG_CONFIG_HOME` and others) cleared, through one vitest setup file, `packages/adapter-utils/vitest.isolated-home.ts`. Before, `cursor-local` `execute-cancel-retry.test.ts` and `pi-local` `execute.bootstrap.test.ts` still ran a real `execute()` against the real home after row 21. Any new adapter test could do the same and remove the device skills in `~/.claude/skills` (MAC-1713, MAC-2227). Owner's word: yes (owner, 2026-12-28, MAC-1713) | [#27673](https://github.com/paperclipai/paperclip/issues/27673), filed upstream 2026-12-28. Fix in [#27674](https://github.com/paperclipai/paperclip/pull/27674) | `vitest-isolated-home.test.ts` "runs each test file with a temporary HOME and no tool home overrides" passes on the new tag without this commit |
+| 58 | Bug fix. A Claude safeguard refusal ("safeguards flagged this session", `stop_reason: "refusal"`) is recorded as `claude_refusal` with family `model_refusal`, and recovery never retries it. Before, the transient detector scanned the whole stdout, matched `rateLimitType` in the CLI's `rate_limit_event` telemetry line that every run writes, and won over the refusal check. So each refused run was filed as `claude_transient_upstream` and run again, refusing the same way each time (MAC-3601, MAC-3602). The transient detector now treats a refusal as deterministic, like max-turns, and `claude_refusal` joins the non-retryable continuation codes. Added alone under 55 live patches (MAC-3491) | [#23040](https://github.com/paperclipai/paperclip/issues/23040) | Upstream records a refusal as `claude_refusal` and does not retry it: the "a Claude refusal" tests in `execute.auth-classification.test.ts` and `disposition-repair.test.ts` pass on the new tag without this commit |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45 and 48) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -848,6 +849,20 @@ not twice.
         "packages/adapter-utils/src/vitest-isolated-home.test.ts"
       ],
       "name": "runs each test file with a temporary HOME and no tool home overrides"
+    }
+  },
+  {
+    "row": 58,
+    "subjects": [
+      "fix(claude-local): never retry a Claude refusal"
+    ],
+    "check": {
+      "kind": "test",
+      "files": [
+        "packages/adapters/claude-local/src/server/execute.auth-classification.test.ts",
+        "server/src/__tests__/disposition-repair.test.ts"
+      ],
+      "name": "a Claude refusal"
     }
   }
 ]
