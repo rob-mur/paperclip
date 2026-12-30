@@ -1063,7 +1063,9 @@ export type FinanceUnit = (typeof FINANCE_UNITS)[number];
 export const BUDGET_SCOPE_TYPES = ["company", "agent", "project"] as const;
 export type BudgetScopeType = (typeof BUDGET_SCOPE_TYPES)[number];
 
-export const BUDGET_METRICS = ["billed_cents", "attempted_runs"] as const;
+/** `api_equivalent_cents` counts usage at API prices, the figure the Costs
+ * page shows, so plan-billed runs (stored at $0) still use up a budget. */
+export const BUDGET_METRICS = ["billed_cents", "attempted_runs", "api_equivalent_cents"] as const;
 export type BudgetMetric = (typeof BUDGET_METRICS)[number];
 
 export const BUDGET_WINDOW_KINDS = [

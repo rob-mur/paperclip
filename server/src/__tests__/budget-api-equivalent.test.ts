@@ -1,0 +1,82 @@
+import { randomUUID } from "node:crypto";
+import { sql } from "drizzle-orm";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { agents, companies, costEvents, createDb, heartbeatRuns, issues, projects, type Db } from "@paperclipai/db";
+import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { budgetService } from "../services/budgets.js";
+
+const support = await getEmbeddedPostgresTestSupport();
+const DAY = 24 * 60 * 60 * 1000;
+
+(support.supported ? describe : describe.skip)("API-equivalent budgets", () => {
+  let database: Awaited<ReturnType<typeof startEmbeddedPostgresTestDatabase>>;
+  let db: Db;
+  beforeAll(async () => {
+    database = await startEmbeddedPostgresTestDatabase("budget-api-equivalent-");
+    db = createDb(database.connectionString);
+  }, 60_000);
+  afterEach(async () => { await db.transaction(async tx => {
+    await tx.execute(sql`SET LOCAL client_min_messages = warning`);
+    await tx.execute(sql`TRUNCATE companies CASCADE`);
+  }); });
+  afterAll(async () => { await database?.cleanup(); });
+
+  async function fixture() {
+    const companyId = randomUUID(), agentId = randomUUID(), projectId = randomUUID(), otherProjectId = randomUUID(), issueId = randomUUID();
+    await db.insert(companies).values({ id: companyId, name: "Budget", issuePrefix: `B${companyId.slice(0, 5).toUpperCase()}` });
+    await db.insert(agents).values({ id: agentId, companyId, name: "Worker", role: "engineer", status: "active", adapterType: "claude_local" });
+    await db.insert(projects).values([{ id: projectId, companyId, name: "Fork" }, { id: otherProjectId, companyId, name: "Other" }]);
+    await db.insert(issues).values({ id: issueId, companyId, projectId, title: "Task", status: "todo", priority: "medium", issueNumber: 1, identifier: "B-1" });
+    const charge = async (values: Partial<typeof costEvents.$inferInsert> & { costUsd?: number | null } = {}) => {
+      const { costUsd = null, ...event } = values;
+      const runId = randomUUID();
+      await db.insert(heartbeatRuns).values({ id: runId, companyId, agentId, invocationSource: "assignment", status: "succeeded", usageJson: { costUsd } });
+      await db.insert(costEvents).values({ companyId, agentId, heartbeatRunId: runId, idempotencyKey: `heartbeat:${runId}:final`,
+        provider: "anthropic", biller: "anthropic", billingType: "subscription_included", model: "claude-opus-5-5",
+        inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, costCents: 0, occurredAt: new Date(), ...event });
+    };
+    const policy = (scopeType: "company" | "agent" | "project", amount: number) => budgetService(db).upsertPolicy(companyId, {
+      scopeType, scopeId: scopeType === "company" ? companyId : scopeType === "agent" ? agentId : projectId,
+      metric: "api_equivalent_cents", windowKind: "rolling_7d", amount }, null);
+    return { companyId, agentId, projectId, otherProjectId, issueId, charge, policy };
+  }
+
+  it("counts plan usage at API prices over the last 7 days for project, agent and company budgets", async () => {
+    const f = await fixture();
+    await f.charge({ projectId: f.projectId, costUsd: 6 });
+    // No project of its own: counts toward its task's project, priced from the table ($20/M output).
+    await f.charge({ issueId: f.issueId, outputTokens: 100_000 });
+    await f.charge({ projectId: f.otherProjectId, costUsd: 3 });
+    await f.charge({ projectId: f.projectId, costUsd: 50, occurredAt: new Date(Date.now() - 8 * DAY) });
+
+    const project = await f.policy("project", 1000);
+    expect(project).toMatchObject({ observedAmount: 800, status: "warning", unpricedEventCount: 0 });
+    expect(await f.policy("agent", 2000)).toMatchObject({ observedAmount: 1100 });
+    expect(await f.policy("company", 2000)).toMatchObject({ observedAmount: 1100 });
+    const billed = await budgetService(db).upsertPolicy(f.companyId, { scopeType: "project", scopeId: f.projectId,
+      metric: "billed_cents", windowKind: "lifetime", amount: 1000 }, null);
+    expect(billed.observedAmount).toBe(0);
+  });
+
+  it("stops new work in a project at 100% of its API-equivalent budget", async () => {
+    const f = await fixture();
+    await f.charge({ projectId: f.projectId, costUsd: 8 });
+    await f.policy("project", 1000);
+    expect(await budgetService(db).getInvocationBlock(f.companyId, f.agentId, { projectId: f.projectId })).toBeNull();
+    await f.charge({ projectId: f.projectId, costUsd: 2 });
+    const summary = await f.policy("project", 1000);
+    expect(summary.status).toBe("hard_stop");
+    expect(await budgetService(db).getInvocationBlock(f.companyId, f.agentId, { projectId: f.projectId }))
+      .toMatchObject({ scopeType: "project", reason: "Project cannot start work because its budget hard-stop is still exceeded." });
+  });
+
+  it("prices Codex plan runs from their tokens instead of counting them as unpriced", async () => {
+    const f = await fixture();
+    const codex = { provider: "openai", biller: "chatgpt", billingType: "subscription", costStatus: "unpriced", projectId: f.projectId } as const;
+    await f.charge({ ...codex, model: "gpt-6.2-astra", inputTokens: 1_000_000 });
+    expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 800, unpricedEventCount: 0, status: "ok" });
+
+    await f.charge({ ...codex, model: "unlisted-model", inputTokens: 1_000 });
+    expect(await f.policy("project", 10_000)).toMatchObject({ unpricedEventCount: 1, unpricedUsageBlocked: true });
+  });
+});
