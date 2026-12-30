@@ -89,6 +89,17 @@ const DAY = 24 * 60 * 60 * 1000;
     expect(await f.policy("project", 10_000)).toMatchObject({ unpricedEventCount: 1, unpricedUsageBlocked: true });
   });
 
+  it("counts a GPT model run through Claude Code at list price, not at Claude Code's guess", async () => {
+    const f = await fixture();
+    // A real run: Claude Code guessed $0.6551955 ($5 / $0.50 / $25 per million tokens).
+    await f.charge({ projectId: f.projectId, provider: "unknown", biller: "unknown", model: "gpt-6.2-sol[1m]",
+      inputTokens: 45_368, cachedInputTokens: 641_761, outputTokens: 4_299, costUsd: 0.6551955 });
+    expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 19.79021, unpricedEventCount: 0, status: "ok" });
+
+    await f.charge({ projectId: f.projectId, model: "claude-opus-5-6", inputTokens: 1_000, outputTokens: 1_000, costUsd: 1 });
+    expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 119.79021 });
+  });
+
   it.each([
     ["no cost", null],
     ["a wrong cost above zero", 0.015],
