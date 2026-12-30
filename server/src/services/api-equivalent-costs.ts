@@ -178,8 +178,8 @@ async function apiEquivalentRows(db: Db, companyId: string, range: CostDateRange
       coalesce(sum(cache_write_tokens), 0)::text as cache_write_tokens,
       coalesce(sum(output_tokens), 0)::text as output_tokens,
       count(*) filter (where unknown_usage and input_tokens + cached_input_tokens + output_tokens = 0)::int as unknown_events,
-      count(*) filter (where input_tokens + cached_input_tokens + output_tokens > 0)::int as token_events,
-      count(*) filter (where unknown_usage and input_tokens + cached_input_tokens + output_tokens = 0
+      count(*) filter (where input_tokens::bigint + cached_input_tokens + output_tokens > 0)::int as token_events,
+      count(*) filter (where unknown_usage and input_tokens::bigint + cached_input_tokens + output_tokens = 0
         and billing_type not in ('metered_api', 'api', 'subscription', 'subscription_included', 'subscription_overage'))::int as unknown_billing_events
     from sourced
     group by group_key, model, source`);
