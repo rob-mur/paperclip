@@ -53,6 +53,8 @@ export interface ApiEquivalent {
   unpricedTokens: number;
   unpricedEvents: number;
   unpricedModels: string[];
+  /** Models without their own list price, priced as the newest listed version of their family. */
+  assumedPriceModels: string[];
 }
 
 export type CostDataQualityReason = "unknown_billing" | "missing_model" | "missing_price"
