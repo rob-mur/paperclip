@@ -31,11 +31,6 @@ function add(target: ApiEquivalent, row: Row) {
     target.cents += num(row.cost_cents);
     return;
   }
-  if (row.source === "reported") {
-    target.cents += num(row.reported_cents);
-    target.reportedCents += num(row.reported_cents);
-    return;
-  }
   const input = num(row.input_tokens);
   const tokens = {
     inputTokens: input,
@@ -44,7 +39,18 @@ function add(target: ApiEquivalent, row: Row) {
     outputTokens: num(row.output_tokens),
   };
   const total = tokens.inputTokens + tokens.cachedInputTokens + tokens.outputTokens;
-  target.unpricedEvents += num(row.unknown_events);
+  if (row.source === "reported") {
+    // Claude Code only knows Claude prices. It guesses for any other model, so
+    // the list price wins there; the guess stays only when nothing is listed.
+    const listed = resolveListPriceModel(row.model);
+    if (total === 0 || !listed || listed.key.startsWith("claude-")) {
+      target.cents += num(row.reported_cents);
+      target.reportedCents += num(row.reported_cents);
+      return;
+    }
+  } else {
+    target.unpricedEvents += num(row.unknown_events);
+  }
   if (total === 0) return;
   const cents = priceAtListPrice(row.model, tokens);
   if (cents === null) {

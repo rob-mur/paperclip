@@ -112,6 +112,17 @@ describeEmbeddedPostgres("API-equivalent cost", () => {
     expect((await apiEquivalentByAgent(db, companyId)).get(agentId)).toMatchObject({ reportedCents: 300, listPriceCents: 0 });
   });
 
+  it("prices only the GPT part of a mixed run from the table", async () => {
+    const { companyId, agentId } = await seed();
+    const heartbeatRunId = await run(companyId, agentId, { costUsd: 7.5, usageByModel: [
+      { model: "claude-opus-5-6", costUsd: 2.5, usage: {} }, { model: "gpt-6-luna", costUsd: 5, usage: {} }] });
+    await db.insert(costEvents).values([
+      event(companyId, agentId, { heartbeatRunId, idempotencyKey: `heartbeat:${heartbeatRunId}:model:0`, model: "claude-opus-5-6", inputTokens: MTOK }),
+      event(companyId, agentId, { heartbeatRunId, idempotencyKey: `heartbeat:${heartbeatRunId}:model:1`, model: "gpt-6-luna", inputTokens: MTOK }),
+    ]);
+    expect((await apiEquivalentByAgent(db, companyId)).get(agentId)).toMatchObject({ cents: 260, reportedCents: 250, listPriceCents: 10 });
+  });
+
   it("prices a reported zero from the table instead of showing $0", async () => {
     const { companyId, agentId } = await seed();
     const heartbeatRunId = await run(companyId, agentId, { costUsd: 0 });
