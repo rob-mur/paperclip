@@ -470,7 +470,7 @@
     "packages/shared/src/types/company.ts": "0feb396d5284b82bb4f749b16faebf6fa09bdc6c",
     "packages/shared/src/types/computer-file-upload.ts": "1c5108233eb65c33fc4fcb47d69de2917ab49bf9",
     "packages/shared/src/types/connection-intent.ts": "883a9ea5d509780422a668906be058acf8c0eaeb",
-    "packages/shared/src/types/cost.ts": "fe3f0088ce30818d47009eaff1ebc071ee0eccfc",
+    "packages/shared/src/types/cost.ts": "977a2062a2654824ec069df0cc5f56d696ca1c78",
     "packages/shared/src/types/dashboard.ts": "607c3f4a6c3fdc2408d960ee6f4f8cd72ce4b372",
     "packages/shared/src/types/decision-queue.ts": "029b8c252913700287892b277d5353f00d2ef484",
     "packages/shared/src/types/decision-training.ts": "23a6485b82e1cd1125ec2002285e0a29cd73d485",
