@@ -21,6 +21,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileS
 import os from "node:os";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import { isLedger } from "./ledger.mjs";
 import { parseChangedLines } from "./parse.mjs";
 import {
   changedLineCoverage,
@@ -34,7 +35,6 @@ import {
   isNodeTestFile,
   isSourceFile,
   isTestFile,
-  LEDGER,
   mergeLcov,
   mergeMutationReports,
   mutateRanges,
@@ -102,7 +102,7 @@ function staticGates({ planFile, out, upstreamPort }) {
       const [added, deleted, file] = line.split("\t");
       return { file, added: added === "-" ? 0 : Number(added), deleted: deleted === "-" ? 0 : Number(deleted) };
     });
-    const files = numstat.map((entry) => entry.file).filter((file) => !LEDGER.has(file));
+    const files = numstat.map((entry) => entry.file).filter((file) => !isLedger(file));
     const addedLines = parseAddedLines(git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", prev, tree.sha));
     const lineCounts = Object.fromEntries(files.filter((file) => !isTestFile(file)).map((file) => [file, { before: countLines(prev, file), after: countLines(tree.sha, file) }]));
     rows.push({
@@ -314,7 +314,7 @@ function mutation({ changedLines, groups, failing, out }) {
 function dynamicGates({ tree, sha, prev, out }) {
   mkdirSync(out, { recursive: true });
   const diff = git("diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", prev, sha);
-  const changedLines = Object.fromEntries(Object.entries(parseChangedLines(diff)).filter(([file]) => !LEDGER.has(file)));
+  const changedLines = Object.fromEntries(Object.entries(parseChangedLines(diff)).filter(([file]) => !isLedger(file)));
   const changedFiles = lines(git("diff", "--name-only", "--no-renames", "--diff-filter=d", prev, sha));
   const result = { schema: "patch-quality.tree@1", tree, sha, prev };
   const semgrepFile = path.join(out, "semgrep-summary.json");

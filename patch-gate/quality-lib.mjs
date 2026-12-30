@@ -4,6 +4,7 @@
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { isLedger } from "./ledger.mjs";
 
 export const THRESHOLDS = {
   // Share of the patch's changed, executable source lines that its tests run.
@@ -15,15 +16,12 @@ export const THRESHOLDS = {
   files: 10,
 };
 
-// The ledger is ours; it never goes upstream and is not part of a patch.
-export const LEDGER = new Set(["PATCHES.md"]);
-
 // Upstream's own test-file patterns (.github/scripts/check-pr-test-coverage.mjs).
 const TEST_PATTERNS = [/\.test\.(ts|js|tsx|jsx|mjs|cjs)$/, /\.spec\.(ts|js|tsx|jsx|mjs|cjs)$/, /(?:^|\/)tests?\//, /\/__tests__\//];
 const SOURCE = /\.(ts|tsx|js|jsx|mjs|cjs|mts|cts)$/;
 
 export const isTestFile = (file) => TEST_PATTERNS.some((pattern) => pattern.test(file));
-export const isSourceFile = (file) => SOURCE.test(file) && !file.endsWith(".d.ts") && !isTestFile(file) && !LEDGER.has(file);
+export const isSourceFile = (file) => SOURCE.test(file) && !file.endsWith(".d.ts") && !isTestFile(file) && !isLedger(file);
 
 const TRAILER_KEYS = ["Upstream", "Remove when", "Backport-of", "No-test-reason", "Size-reason", "Signed-off-by"];
 const TRAILER_LINE = new RegExp(`^(${TRAILER_KEYS.join("|")}):[ \\t]*(\\S.*)$`, "i");
@@ -78,7 +76,7 @@ export function checkTests(files, trailers) {
 
 // numstat: [{ file, added, deleted }] with binary files as added = deleted = 0.
 export function checkSize(numstat, baseFiles, trailers, thresholds = THRESHOLDS) {
-  const counted = numstat.filter((entry) => !LEDGER.has(entry.file));
+  const counted = numstat.filter((entry) => !isLedger(entry.file));
   const lines = counted.reduce((sum, entry) => sum + entry.added + entry.deleted, 0);
   const upstreamFiles = counted.filter((entry) => baseFiles.has(entry.file)).length;
   const newFiles = counted.length - upstreamFiles;
@@ -105,7 +103,7 @@ export function checkUpstreamRules({ messages, addedLines, lineCounts, internalP
   const internalRefs = [...new Set(messages.flatMap((message) => message.match(idPattern) ?? []))].sort();
   const comments = [];
   for (const [file, added] of Object.entries(addedLines)) {
-    if (!SOURCE.test(file) || LEDGER.has(file)) continue;
+    if (!SOURCE.test(file) || isLedger(file)) continue;
     for (const { line, text } of added) if (isComment(text) && !isVitestEnvironment(text)) comments.push({ file, line });
   }
   const over1000 = Object.entries(lineCounts)

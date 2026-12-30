@@ -5,15 +5,16 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { LEDGER, LEDGER_DIR, isLedger } from "../patch-gate/ledger.mjs";
 
 export const STABLE_TAG = /^v(\d+)\.(\d+)\.(\d+)$/;
-export const LEDGER = "PATCHES.md";
 // Upstream's SDK public input pins: git blob hashes that PINS_SCRIPT writes.
 // The replay regenerates them, so a patch never has to carry a hand merge.
 export const PINS = "tests/runner-e2e/source-sdk-public-inputs.json";
 export const PINS_SCRIPT = "tests/runner-e2e/source-sdk-public-inputs.mjs";
-// Files the replay writes itself, and the side of a conflict it keeps until then.
-const GENERATED = { [LEDGER]: "--theirs", [PINS]: "--ours" };
+// The side of a conflict the replay keeps in a file it writes itself, or null
+// for a file it does not write.
+const generatedSide = (file) => (isLedger(file) ? "--theirs" : file === PINS ? "--ours" : null);
 
 export function makeGit(cwd) {
   const raw = (...args) => execFileSync("git", args, { cwd, encoding: "utf8", maxBuffer: 256 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] });
@@ -50,42 +51,40 @@ export function nextRobTag(tags, upstreamTag) {
   return `${prefix}${used.length ? Math.max(...used) + 1 : 1}`;
 }
 
-// ---- Ledger: the ```release-track block in PATCHES.md ----
+// ---- Ledger: one file per patch in fork-patches/ ----
 
-const BLOCK = /```release-track\n([\s\S]*?)\n```/;
+const BLOCK = /^```release-track\n([\s\S]*?)\n```$/gm;
 const KINDS = new Set(["ancestor", "test", "manual"]);
 
-export function parseLedger(markdown) {
-  const match = BLOCK.exec(markdown);
-  if (!match) throw new Error(`${LEDGER} has no \`\`\`release-track block`);
-  const entries = JSON.parse(match[1]);
-  if (!Array.isArray(entries)) throw new Error("the release-track block must be a JSON array");
-  for (const entry of entries) {
-    const where = `release-track row ${entry.row}`;
-    if (!Number.isInteger(entry.row)) throw new Error(`release-track entry without an integer row: ${JSON.stringify(entry)}`);
-    if (!Array.isArray(entry.subjects) || entry.subjects.length === 0) throw new Error(`${where}: subjects must list its commits`);
-    if (!KINDS.has(entry.check?.kind)) throw new Error(`${where}: check.kind must be one of ${[...KINDS].join(", ")}`);
-    if (entry.check.kind === "ancestor" && !entry.check.commit) throw new Error(`${where}: an ancestor check needs commit`);
-    if (entry.check.kind === "test" && !(Array.isArray(entry.check.files) && entry.check.files.length)) throw new Error(`${where}: a test check needs files`);
+export const ledgerFile = (row) => `${LEDGER_DIR}/${row}.md`;
+
+// One patch's entry, from the ```release-track block in its file. `row` is the
+// file's name without .md, and names the patch in the reports.
+export function parseEntry(row, markdown) {
+  const where = ledgerFile(row);
+  const blocks = [...markdown.matchAll(BLOCK)];
+  if (blocks.length !== 1) throw new Error(`${where}: needs one \`\`\`release-track block, has ${blocks.length}`);
+  let parsed;
+  try {
+    parsed = JSON.parse(blocks[0][1]);
+  } catch (error) {
+    throw new Error(`${where}: the release-track block is not JSON: ${error.message}`);
   }
-  return entries;
+  const { subjects, check } = parsed;
+  if (!Array.isArray(subjects) || subjects.length === 0) throw new Error(`${where}: subjects must list its commits`);
+  if (!KINDS.has(check?.kind)) throw new Error(`${where}: check.kind must be one of ${[...KINDS].join(", ")}`);
+  if (check.kind === "ancestor" && !check.commit) throw new Error(`${where}: an ancestor check needs commit`);
+  if (check.kind === "test" && !(Array.isArray(check.files) && check.files.length)) throw new Error(`${where}: a test check needs files`);
+  return { row, subjects, check };
 }
 
-// Takes the dropped rows out of the table and out of the block. Row numbers
-// are not reused, so links such as "patch 4" elsewhere stay right.
-export function dropFromLedger(markdown, rows) {
-  if (rows.length === 0) return markdown;
-  const drop = new Set(rows);
-  const kept = parseLedger(markdown).filter((entry) => !drop.has(entry.row));
-  const block = `\`\`\`release-track\n${JSON.stringify(kept, null, 2)}\n\`\`\``;
-  return markdown
-    .split("\n")
-    .filter((line) => {
-      const row = /^\|\s*(\d+)\s*\|/.exec(line);
-      return !(row && drop.has(Number(row[1])));
-    })
-    .join("\n")
-    .replace(BLOCK, () => block);
+// Every patch's entry on `ref`, in file-name order (numbers by value).
+export function readLedger({ git, ref }) {
+  const files = lines(git("ls-tree", "--name-only", ref, `${LEDGER_DIR}/`)).filter((file) => file.endsWith(".md"));
+  if (files.length === 0) throw new Error(`${ref} has no patch files in ${LEDGER_DIR}/`);
+  return files
+    .map((file) => parseEntry(path.basename(file, ".md"), git.raw("cat-file", "blob", `${ref}:${file}`)))
+    .sort((a, b) => a.row.localeCompare(b.row, "en", { numeric: true }));
 }
 
 // ---- Removal checks ----
@@ -149,7 +148,7 @@ const FIXUP = /^(?:fixup|squash|amend)! (.*)$/;
 // The commits to replay, in order: every non-merge commit between the old
 // base and the stack (merges flatten into one line), with fixup! commits moved
 // right after their target and the dropped rows' commits taken out.
-// Commits that change only PATCHES.md are left out; the replay ends with one
+// Commits that change only the ledger are left out; the replay ends with one
 // commit that writes the ledger as it should be.
 export function replayList({ git, oldBase, stack, dropSubjects = [] }) {
   // Walk the first-parent line, as the gate does; a merge contributes the
@@ -163,7 +162,7 @@ export function replayList({ git, oldBase, stack, dropSubjects = [] }) {
   const dropped = new Set(dropSubjects);
   const docsOnly = (sha) => {
     const files = lines(git("diff-tree", "--no-commit-id", "--name-only", "-r", sha));
-    return files.length > 0 && files.every((file) => file === LEDGER);
+    return files.length > 0 && files.every(isLedger);
   };
   const ordered = [];
   for (const commit of commits) {
@@ -197,15 +196,16 @@ function withWorktree(git, ref, fn) {
 const conflicted = (wt) => lines(wt("diff", "--name-only", "--diff-filter=U"));
 
 // After a failed cherry-pick: when every conflicted file is one the replay
-// writes itself, takes the GENERATED side of each and returns []. Otherwise
+// writes itself, takes the generatedSide of each and returns []. Otherwise
 // returns the conflicted files (["(no file named) …"] when git named none).
 function resolveGenerated(wt, picked) {
   const files = conflicted(wt);
   if (files.length === 0) return ["(no file named) " + picked.out.slice(0, 300)];
-  if (files.some((file) => !GENERATED[file])) return files;
+  if (files.some((file) => !generatedSide(file))) return files;
   for (const file of files) {
-    wt("checkout", GENERATED[file], "--", file);
-    wt("add", "--", file);
+    // The side it keeps may have deleted the file.
+    if (wt.try("checkout", generatedSide(file), "--", file).ok) wt("add", "--", file);
+    else wt("rm", "-qf", "--", file);
   }
   return [];
 }
@@ -228,16 +228,19 @@ function foldFixups(git, commit, fixups) {
 }
 
 // Cherry-picks `list` onto `onto` in a scratch worktree. A conflict only in
-// files the replay writes itself resolves: PATCHES.md takes the picked side
+// files the replay writes itself resolves: the ledger takes the picked side
 // (the ledger commit at the end rewrites it), and the SDK pins take the side
 // already replayed (the pins commit at the end regenerates them).
 // A patch and the fixups right after it pick as one folded commit.
 // A probe (`probe: true`) only asks whether the list applies, so it skips the
 // pins commit: the pins never decide that, and upstream's pins script refuses
 // to run on an upstream commit whose pnpm-lock.yaml is not reviewed.
+// `ledger` is { ref, drop }: the ledger as it is on `ref`, without the files of
+// the rows in `drop`.
 // Returns { ok, sha } or { ok: false, conflict: { index, sha, subject, files } };
 // `index` is the patch's last fixup, so a slice up to it keeps the fixups.
 export function replay({ git, onto, list, ledger, probe = false }) {
+  const ledgerSha = ledger && git("rev-parse", `${ledger.ref}^{commit}`);
   return withWorktree(git, onto, (wt) => {
     const committed = new Set();
     for (let index = 0; index < list.length; index += 1) {
@@ -266,14 +269,11 @@ export function replay({ git, onto, list, ledger, probe = false }) {
       wt.try("cherry-pick", "--quit");
     }
     if (!probe) refreshPins(wt, onto);
-    if (ledger !== undefined) {
-      const ledgerPath = path.join(wt.cwd, LEDGER);
-      const current = wt.try("cat-file", "-e", `HEAD:${LEDGER}`).ok ? wt.raw("cat-file", "blob", `HEAD:${LEDGER}`) : null;
-      if (current !== ledger) {
-        writeLedger(ledgerPath, ledger);
-        wt("add", "--", LEDGER);
-        wt("commit", "-q", "-m", `docs(patches): ledger for ${onto}\n\nWritten by the release track.`);
-      }
+    if (ledger) {
+      wt("rm", "-rq", "--ignore-unmatch", "--", LEDGER, LEDGER_DIR);
+      wt("checkout", ledgerSha, "--", LEDGER, LEDGER_DIR);
+      for (const row of ledger.drop ?? []) wt("rm", "-qf", "--", ledgerFile(row));
+      if (!wt.try("diff", "--cached", "--quiet").ok) wt("commit", "-q", "-m", `docs(patches): ledger for ${onto}\n\nWritten by the release track.`);
     }
     return { ok: true, sha: wt("rev-parse", "HEAD") };
   });
@@ -288,10 +288,6 @@ function refreshPins(wt, onto) {
   if (wt.try("diff", "--quiet", "--", PINS).ok) return;
   wt("add", "--", PINS);
   wt("commit", "-q", "-m", `test(runner-e2e): SDK public input pins for ${onto}\n\nWritten by the release track.`);
-}
-
-function writeLedger(file, text) {
-  execFileSync("sh", ["-c", 'cat > "$1"', "sh", file], { input: text });
 }
 
 // Finds the first upstream commit (first-parent, between the old base and

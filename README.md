@@ -7,15 +7,16 @@ only what our patches change, so upstream's existing failures never block us.
 
 ## What it runs
 
-`rob/patches` is an upstream stable tag plus one commit per patch (see
-`PATCHES.md` on that branch). The gate checks out these trees:
+`rob/patches` is an upstream stable tag plus one commit per patch. The ledger
+on that branch is `PATCHES.md` (the rules) and `fork-patches/` (one file per
+patch). The gate checks out these trees:
 
 - **base**: the newest stable `vX.Y.Z` tag in the stack's history. For an
   upstream port (see below), the stack's merge-base with upstream `master`.
   The fork does not carry upstream's tags, so the gate fetches them from
   upstream before it plans (MAC-1544).
 - **base + patches 1..k**: one tree for each patch, in stack order. The last
-  one is the whole stack. A commit that changes only `PATCHES.md` is folded
+  one is the whole stack. A commit that changes only the ledger is folded
   into the next patch and gets no tree of its own.
 
 It runs upstream's PR checks from `pr-trusted.yml`, in 18 lanes
@@ -196,11 +197,11 @@ on the verdict alone (the gate's `verdict` output).
 | Coverage | At least 80% of the changed executable lines run in the patch's tests (see below). A changed file that no test loads counts as uncovered | `quality` job |
 | Mutation | Stryker, on the changed lines only: at least 80% of the mutants that a test runs are killed. Survivors and uncovered mutants are listed | `quality` job |
 | Semgrep | `semgrep scan --config p/default --baseline-commit <tree before>` finds nothing new | `quality` job |
-| Size | At most 300 changed lines and 10 upstream files (`PATCHES.md` and new files do not count). Above that, a `Size-reason:` trailer turns the fail into a warning | `plan` job |
+| Size | At most 300 changed lines and 10 upstream files (the ledger and new files do not count). Above that, a `Size-reason:` trailer turns the fail into a warning | `plan` job |
 | Trailers | The patch has `Upstream:` (or `Backport-of:`) and `Remove when:`. A `fixup!` commit uses the trailers of the patch it fixes | `plan` job |
 | Upstream rules | No internal ticket ids (`MAC-123`) in commit messages, no added code comments, and no code file that goes from under 1,000 lines to over 1,000. These are upstream's PR rules (`CONTRIBUTING.md`). Upstream has no DCO and no commit message format | `plan` job |
 
-A step that changes only `PATCHES.md` is not a patch: its trailer, test and
+A step that changes only the ledger is not a patch: its trailer, test and
 rule gates are `n/a`.
 
 An upstream port is one of our patches on upstream `master`, made for an
@@ -288,19 +289,22 @@ of each run.
 1. **Find the tag.** It takes the newest upstream `vX.Y.Z` tag. Canaries and
    betas never match. If the stack is already on that tag and no `tag` input
    was given, the run stops and stays green.
-2. **Removal checks.** `PATCHES.md` on the stack has a `release-track` block
-   that gives each row's check. An `ancestor` check passes when the tag
+2. **Removal checks.** Each patch has its own file on the stack,
+   `fork-patches/<row>.md`, with a `release-track` block that gives its check.
+   The file name is the row's name in the reports, so no two patch PRs edit
+   the same lines (MAC-3909). An `ancestor` check passes when the tag
    contains the named upstream commit. A `test` check copies our test files
    onto a clean checkout of the tag and runs them there with vitest; it
    passes only when at least one test ran and none failed. A `manual` check
-   is left to the weekly fork check. A row whose check passes is dropped.
+   is left to the weekly fork check. A row whose check passes is
+   dropped, and its file goes with it.
 3. **Rebase.** It replays the stack onto the tag in a scratch worktree, then
    pushes the result to `release-track/candidate`. Merges flatten into one
    line, each `fixup!` commit folds into its patch (a conflict only in
-   `PATCHES.md` or the pins between a patch and its fixup resolves as below,
+   the ledger or the pins between a patch and its fixup resolves as below,
    so the fold does not fall back to the patch without its fixup), a commit
    that upstream
-   already has drops out, and commits that change only `PATCHES.md` give way
+   already has drops out, and commits that change only the ledger give way
    to one ledger commit at the end. Upstream's SDK public input pins
    (`tests/runner-e2e/source-sdk-public-inputs.json`) are generated, so a
    conflict only in them keeps the side already replayed. Before the ledger
