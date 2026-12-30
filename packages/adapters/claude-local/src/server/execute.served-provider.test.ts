@@ -27,13 +27,13 @@ vi.mock("@paperclipai/adapter-utils/execution-target", async () => {
 
 import { execute } from "./execute.js";
 
-function mockCliRun(model: string) {
+function mockCliRun(model: string, modelUsage: Record<string, unknown> = { inputTokens: 10, outputTokens: 2, costUSD: 0.01 }) {
   const stdout = [
     JSON.stringify({ type: "system", subtype: "init", session_id: "s-1", model }),
     JSON.stringify({
-      type: "result", session_id: "s-1", subtype: "success", is_error: false, result: "ok", total_cost_usd: 0.01,
+      type: "result", session_id: "s-1", subtype: "success", is_error: false, result: "ok", total_cost_usd: modelUsage.costUSD,
       usage: { input_tokens: 10, output_tokens: 2 },
-      modelUsage: { [model]: { inputTokens: 10, outputTokens: 2, costUSD: 0.01 } },
+      modelUsage: { [model]: modelUsage },
     }),
   ].join("\n");
   runAdapterExecutionTargetProcess.mockImplementation(async (_runId: string, _target: unknown, _command: string, args: string[]) => ({
@@ -74,6 +74,37 @@ describe("claude_local provider for the model that served the run", () => {
     const acp = await execute(context("gpt-6.2-sol", onUsage));
     expect(acp).toMatchObject({ provider: "unknown", biller: "unknown" });
     expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({ provider: "unknown", biller: "unknown" }));
+  });
+
+  it.each(["z-ai/glm-5.3:free", "openai/gpt-oss-120b:free"])("records the free model %s as OpenRouter at zero cost, whatever Claude Code estimates", async (model) => {
+    const free = {
+      model, provider: "openrouter", biller: "openrouter", billingType: "metered_api",
+      costUsd: 0, costStatus: "reported",
+    };
+    const usage = { inputTokens: 2000, outputTokens: 200 };
+    mockCliRun(model, { inputTokens: 2000, outputTokens: 200, costUSD: 0.015, costBasis: "unknown", provider: "firstParty" });
+    const cli = await execute(context(model));
+    const receipt = { ...free, usage, usageByModel: [{ model, usage, costUsd: 0 }] };
+    expect(cli).toMatchObject(receipt);
+
+    engine.current = "acp";
+    const reported = {
+      provider: "anthropic", biller: "anthropic", billingType: "subscription", model, usage,
+      costUsd: 0.015, costUsdExact: "0.015", cacheAdjustedCostUsd: 0.015, costStatus: "unpriced",
+    } as const;
+    acpExecutor.mockImplementation(async (ctx: AdapterExecutionContext) => {
+      await ctx.onUsage?.({ ...reported, complete: true });
+      return { exitCode: 0, signal: null, timedOut: false, ...reported };
+    });
+    const onAcpUsage = vi.fn(async () => {});
+    const settled = { ...free, usage, costUsdExact: null, cacheAdjustedCostUsd: null };
+    expect(await execute(context(model, onAcpUsage))).toMatchObject(settled);
+    expect(onAcpUsage).toHaveBeenCalledWith(expect.objectContaining(settled));
+  });
+
+  it.each(["z-ai/glm-5.3", "glm-5.3:free"])("does not make %s free", async (model) => {
+    mockCliRun(model);
+    expect(await execute(context(model))).toMatchObject({ provider: "unknown", biller: "unknown", costUsd: 0.01 });
   });
 
   it.each(["claude-sonnet-4-5-20250929", "opus", "us.anthropic.claude-opus-4-6-v1"])(
