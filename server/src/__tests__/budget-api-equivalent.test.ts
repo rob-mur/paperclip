@@ -92,7 +92,7 @@ const DAY = 24 * 60 * 60 * 1000;
   it.each([
     ["no cost", null],
     ["a wrong cost above zero", 0.015],
-  ])("counts the free GLM model at zero when Claude Code reports %s, but not the paid one", async (_case, costUsd) => {
+  ])("counts free OpenRouter models at zero when Claude Code reports %s, but not a paid one", async (_case, costUsd) => {
     const f = await fixture();
     const run = (model: string) => {
       const { provider, biller, billingType, costUsd: cost, costStatus } = labelServedProvider<AdapterExecutionResult>({
@@ -101,6 +101,7 @@ const DAY = 24 * 60 * 60 * 1000;
         provider: provider!, biller: biller!, billingType: billingType!, costStatus, costUsd: cost });
     };
     await run("z-ai/glm-5.3:free");
+    await run("openai/gpt-oss-120b:free");
     expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 0, unpricedEventCount: 0, status: "ok" });
 
     await run("z-ai/glm-5.3");
@@ -109,9 +110,9 @@ const DAY = 24 * 60 * 60 * 1000;
       : { observedAmount: 1.5, unpricedEventCount: 0 });
   });
 
-  it("does not stop a budget when a free GLM run loses its final receipt", async () => {
+  it.each(["z-ai/glm-5.3:free", "openai/gpt-oss-120b:free"])("does not stop a budget when a run on %s loses its final receipt", async (model) => {
     const f = await fixture();
-    await f.charge({ projectId: f.projectId, model: "z-ai/glm-5.3:free", provider: "openrouter", biller: "openrouter",
+    await f.charge({ projectId: f.projectId, model, provider: "openrouter", biller: "openrouter",
       billingType: "metered_api", costStatus: "unpriced", inputTokens: 2_000, outputTokens: 200 });
     expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 0, unpricedEventCount: 0, status: "ok" });
   });
