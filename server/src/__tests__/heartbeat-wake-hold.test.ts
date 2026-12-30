@@ -324,6 +324,27 @@ const MINUTE = 60_000;
     }
   });
 
+  it("saves no hold fields on a wake that is deferred behind a running run", async () => {
+    const f = await seed();
+    process.env.PAPERCLIP_WAKE_HOLD = "off";
+    let deferred: Array<typeof agentWakeupRequests.$inferSelect> = [];
+    try {
+      mockAdapterExecute.mockImplementationOnce(async () => {
+        await comment(f);
+        deferred = await db.select().from(agentWakeupRequests).where(and(
+          eq(agentWakeupRequests.agentId, f.agentId), eq(agentWakeupRequests.status, "deferred_issue_execution")));
+        return { exitCode: 0, signal: null, timedOut: false, errorMessage: null,
+          summary: "Wake hold test run.", provider: "test", model: "test-model" };
+      });
+      await monitorWake(f);
+      await dispatch(f);
+    } finally {
+      process.env.PAPERCLIP_WAKE_HOLD = "on";
+    }
+    expect(deferred).toHaveLength(1);
+    expect(JSON.stringify(deferred[0].payload)).not.toMatch(/wakeHold|usageHold/);
+  });
+
   it("does not report a held run as undispatched until its hold has been over for the grace time", async () => {
     const f = await seed();
     await comment(f);

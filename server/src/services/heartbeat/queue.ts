@@ -210,7 +210,8 @@ import type { HeartbeatServiceOptions } from "../heartbeat.js";
 import type { createHeartbeatRunState } from "./run-state.js";
 import type { createHeartbeatRunPreparation } from "./run-preparation.js";
 import type { HeartbeatRetryDependencies } from "./retries.js";
-import { WAKE_HOLD_CONTEXT_KEY, WAKE_HOLD_KIND_CONTEXT_KEY, classifyWakeHold, isWakeHeld, readWakeHoldUntil, wakeHoldOffByEnv, wakeHoldUntil } from "./wake-hold.js";
+import { WAKE_HOLD_CONTEXT_KEY, WAKE_HOLD_KIND_CONTEXT_KEY, classifyWakeHold, isWakeHeld, readWakeHoldUntil, wakeHoldOffByEnv, wakeHoldUntil, type WakeHoldKind } from "./wake-hold.js";
+import { USAGE_HOLD_CONTEXT_KEY, classifyUsageLane, createUsageReader, decideUsageHold, usageCouldHold, type UsageSnapshot } from "./usage-guard.js";
 import type { HeartbeatRecoveryDependencies, createHeartbeatRecovery } from "./recovery.js";
 import { HEARTBEAT_RUN_TERMINAL_STATUSES } from "./recovery.js";
 import { executeIssuePostCommitActions, type IssuePostCommitAction, type issueService } from "../issues.js";
@@ -262,8 +263,10 @@ export interface HeartbeatQueueDependencies extends Pick<HeartbeatRetryDependenc
   getSchedulingSuppression: (fresh?: boolean, agentId?: string | null) => Promise<{ suppressed: boolean; reason: "worktree_instance" | "database_restore_in_progress" | "task_drain" | null }>;
   isRunAdmissionClosed?: () => boolean;
   isReattachPhaseActive?: () => boolean;
-  /** Reads the wake hold settings; without it, no wake is held. */
+  /** Reads the wake hold and usage guard settings; without it, no wake is held. */
   wakeHoldSettings?: Pick<ReturnType<typeof instanceSettingsService>, "getGeneral">;
+  /** Reads the usage guard's endpoint; defaults to a cached HTTP read. */
+  readUsage?: (endpointUrl: string) => Promise<UsageSnapshot | null>;
   /** Before a dispatch pass, refresh admission inputs that have gone stale; null when current. */
   refreshRunAdmission?: () => Promise<void> | null;
   canStartNewExternalBotWork: (agent: typeof agents.$inferSelect) => Promise<boolean>;
@@ -514,6 +517,31 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
   } = dependencies;
 
   const isRunAdmissionClosed = () => isStartAdmissionClosed() || isReattachPhaseActive();
+
+  const readUsage = dependencies.readUsage ?? createUsageReader({ logger });
+
+  // Usage guard (usage-guard.ts): keep an unstarted run queued, with a usage
+  // wake hold, while usage is at or above its lane's line. Returns whether it held.
+  async function holdQueuedRunForUsage(run: typeof heartbeatRuns.$inferSelect, issueId: string | null): Promise<boolean> {
+    if (run.startedAt || !dependencies.wakeHoldSettings) return false;
+    const guard = (await dependencies.wakeHoldSettings.getGeneral()).usageGuard;
+    if (!guard?.enabled || !guard.endpointUrl) return false;
+    const usage = await readUsage(guard.endpointUrl);
+    if (!usage || !usageCouldHold(usage, guard)) return false;
+    const lane = await classifyUsageLane(db, { id: run.id, companyId: run.companyId,
+      invocationSource: run.invocationSource, triggerDetail: run.triggerDetail, issueId });
+    const hold = decideUsageHold(lane, usage, guard);
+    if (!hold) return false;
+    const patch = { [WAKE_HOLD_CONTEXT_KEY]: hold.until, [WAKE_HOLD_KIND_CONTEXT_KEY]: "usage" satisfies WakeHoldKind,
+      [USAGE_HOLD_CONTEXT_KEY]: hold };
+    await db.update(heartbeatRuns).set({
+      contextSnapshot: sql`coalesce(${heartbeatRuns.contextSnapshot}, '{}'::jsonb) || ${JSON.stringify(patch)}::jsonb`,
+      updatedAt: new Date(),
+    }).where(and(eq(heartbeatRuns.id, run.id), eq(heartbeatRuns.status, "queued")));
+    logger.info({ runId: run.id, agentId: run.agentId, companyId: run.companyId, ...hold },
+      "claimQueuedRun: queued run held by the usage guard");
+    return true;
+  }
 
   const { parseHeartbeatPolicy, getHeartbeatDailyCapBlock, hasActionableTimerWork, nextTimerHeartbeatAt } = createHeartbeatTimerPolicy(db);
 
@@ -1226,6 +1254,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
       await cancelQueuedRunForHeartbeatDailyCap(run, dailyCapBlock);
       return null;
     }
+
+    if (await holdQueuedRunForUsage(run, run.issueId ?? readNonEmptyString(context.issueId))) return null;
 
     if (budgets.recordRunAttempt) {
       const attemptResult = await budgets.recordRunAttempt(run.companyId, {
@@ -2747,6 +2777,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     companyId: string; agentId: string; issueId: string; contextSnapshot: Record<string, unknown>;
     wake: Pick<typeof agentWakeupRequests.$inferInsert, "source" | "triggerDetail" | "reason" | "payload"
       | "requestedByActorType" | "requestedByActorId" | "idempotencyKey">;
+    /** The joining wake's own hold, which replaces a usage hold. */
+    hold: { until: Date | null; kind: WakeHoldKind };
   }): Promise<typeof heartbeatRuns.$inferSelect | null> {
     const queued = await tx.select().from(heartbeatRuns).where(and(
       eq(heartbeatRuns.companyId, input.companyId), eq(heartbeatRuns.agentId, input.agentId),
@@ -2761,6 +2793,18 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     merged[WAKE_HOLD_CONTEXT_KEY] = new Date(readWakeHoldUntil(held.contextSnapshot)!).toISOString();
     const heldKind = (held.contextSnapshot as Record<string, unknown> | null)?.[WAKE_HOLD_KIND_CONTEXT_KEY];
     if (heldKind) merged[WAKE_HOLD_KIND_CONTEXT_KEY] = heldKind;
+    if (heldKind === "usage") {
+      // The usage guard decides again at claim, now counting this wake's origin
+      // (a person's comment starts the run at once).
+      delete merged[USAGE_HOLD_CONTEXT_KEY];
+      if (input.hold.until) {
+        merged[WAKE_HOLD_CONTEXT_KEY] = input.hold.until.toISOString();
+        merged[WAKE_HOLD_KIND_CONTEXT_KEY] = input.hold.kind;
+      } else {
+        delete merged[WAKE_HOLD_CONTEXT_KEY];
+        delete merged[WAKE_HOLD_KIND_CONTEXT_KEY];
+      }
+    }
     const [run] = await tx.update(heartbeatRuns).set({ contextSnapshot: merged, updatedAt: new Date() })
       .where(and(eq(heartbeatRuns.id, held.id), eq(heartbeatRuns.status, "queued"))).returning();
     if (!run) return null;
@@ -5005,8 +5049,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               wakeCommentId,
               forceFreshSession:
                 enrichedContextSnapshot.forceFreshSession === true,
-              contextSnapshot: holdUntil ? enrichedContextSnapshot
-                : { ...enrichedContextSnapshot, [WAKE_HOLD_CONTEXT_KEY]: null, [WAKE_HOLD_KIND_CONTEXT_KEY]: null },
+              contextSnapshot: enrichedContextSnapshot,
+              endsWakeHold: !holdUntil,
               source,
               triggerDetail,
               payload,
@@ -5218,6 +5262,7 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
           if (wakeHoldKind) {
             const joined = opts.allowRunCoalescing === false ? null : await joinHeldIssueRun(tx as unknown as Db, {
               companyId: agent.companyId, agentId, issueId: issue.id, contextSnapshot: enrichedContextSnapshot,
+              hold: { until: holdUntil, kind: wakeHoldKind },
               wake: { source, triggerDetail, reason, payload, requestedByActorType: opts.requestedByActorType ?? null,
                 requestedByActorId: opts.requestedByActorId ?? null, idempotencyKey: opts.idempotencyKey ?? null },
             });

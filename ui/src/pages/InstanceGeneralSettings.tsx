@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import type { PatchInstanceGeneralSettings, BackupRetentionPolicy } from "@paperclipai/shared";
+import type { PatchInstanceGeneralSettings, BackupRetentionPolicy, InstanceUsageGuardSettings } from "@paperclipai/shared";
 import {
   DAILY_RETENTION_PRESETS,
   WEEKLY_RETENTION_PRESETS,
@@ -86,6 +86,10 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
   const holdBackgroundWakes = generalQuery.data?.holdBackgroundWakes !== false;
   const holdCommentWakes = generalQuery.data?.holdCommentWakes !== false;
   const wakeHoldMinutes = generalQuery.data?.wakeHoldMinutes ?? DEFAULT_WAKE_HOLD_MINUTES;
+  const usageGuard: InstanceUsageGuardSettings = generalQuery.data?.usageGuard
+    ?? { enabled: false, endpointUrl: null, backgroundPct: 80, agentPct: 90 };
+  const updateUsageGuard = (patch: Partial<InstanceUsageGuardSettings>) =>
+    updateGeneralMutation.mutate({ usageGuard: { ...usageGuard, ...patch } });
   const backupRetention: BackupRetentionPolicy = generalQuery.data?.backupRetention ?? DEFAULT_BACKUP_RETENTION;
   const hiddenSettings = new Set(healthQuery.data?.hiddenSettings ?? []);
   const showDeploymentStatus = !hiddenSettings.has("instance.general.deploymentStatus");
@@ -231,6 +235,75 @@ export function InstanceGeneralSettings({ embedded = false }: { embedded?: boole
               }}
             />
           </label>
+        </div>
+      </section>
+
+      <section>
+        <div className="space-y-4">
+          <div className="space-y-1.5">
+            <h2 className="text-sm font-semibold">Usage guard</h2>
+            <p className="max-w-2xl text-sm text-muted-foreground">
+              Before a new run starts, read the combined usage from an endpoint. While the five-hour or weekly usage
+              is at or above a line, new runs of that kind wait and start on their own once usage drops back under
+              it. Runs you start, comment on, chat in or answer never wait, and running runs are never stopped. If
+              the endpoint cannot be read, runs start as usual.
+            </p>
+          </div>
+          <div className="flex items-center justify-between gap-4">
+            <div className="text-sm">Hold new runs on high usage</div>
+            <ToggleSwitch
+              checked={usageGuard.enabled}
+              onCheckedChange={() => updateUsageGuard({ enabled: !usageGuard.enabled })}
+              disabled={updateGeneralMutation.isPending || signOutMutation.isPending}
+              aria-label="Toggle usage guard"
+            />
+          </div>
+          <label className="flex items-center justify-between gap-4 text-sm">
+            <span>Usage endpoint URL</span>
+            <input
+              key={usageGuard.endpointUrl ?? ""}
+              type="url"
+              defaultValue={usageGuard.endpointUrl ?? ""}
+              disabled={updateGeneralMutation.isPending || signOutMutation.isPending}
+              aria-label="Usage endpoint URL"
+              className="w-80 rounded-md border border-border bg-background px-2 py-1 text-sm"
+              onBlur={(event) => {
+                const next = event.currentTarget.value.trim() || null;
+                if (next === usageGuard.endpointUrl) return;
+                if (next !== null && !URL.canParse(next)) {
+                  event.currentTarget.value = usageGuard.endpointUrl ?? "";
+                  return;
+                }
+                updateUsageGuard({ endpointUrl: next });
+              }}
+            />
+          </label>
+          {([
+            ["backgroundPct", "Background runs wait from (% used): routines, their tasks and timer runs"],
+            ["agentPct", "Other agent runs wait from (% used)"],
+          ] as const).map(([field, label]) => (
+            <label key={field} className="flex items-center justify-between gap-4 text-sm">
+              <span>{label}</span>
+              <input
+                key={usageGuard[field]}
+                type="number"
+                min={1}
+                max={100}
+                defaultValue={usageGuard[field]}
+                disabled={updateGeneralMutation.isPending || signOutMutation.isPending}
+                aria-label={field === "backgroundPct" ? "Background usage line" : "Agent usage line"}
+                className="w-20 rounded-md border border-border bg-background px-2 py-1 text-sm"
+                onBlur={(event) => {
+                  const next = Number(event.currentTarget.value);
+                  if (!Number.isFinite(next) || next < 1 || next > 100 || next === usageGuard[field]) {
+                    event.currentTarget.value = String(usageGuard[field]);
+                    return;
+                  }
+                  updateUsageGuard({ [field]: next });
+                }}
+              />
+            </label>
+          ))}
         </div>
       </section>
 

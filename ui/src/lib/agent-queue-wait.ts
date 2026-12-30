@@ -35,8 +35,9 @@ export function wakeHoldWaitOf(
   return execution?.cause === "wake_hold" && execution.wakeHold ? execution.wakeHold : null;
 }
 
-/** "Comment hold", "until 19:53": the end time in the viewer's local time. */
+/** "Comment hold", "until 19:53" (or "Waiting on usage", "expected 19:53"): the time in the viewer's local time. */
 export function wakeHoldWaitParts(hold: ExecutionWakeHold, timeZone?: string): [string, string] {
   const until = new Date(hold.until).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", timeZone });
+  if (hold.kind === "usage") return ["Waiting on usage", `expected ${until}`];
   return [hold.kind === "comment" ? "Comment hold" : "Background hold", `until ${until}`];
 }

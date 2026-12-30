@@ -234,6 +234,7 @@ function normalizeGeneralSettings(raw: unknown): InstanceGeneralSettings {
       holdBackgroundWakes: parsed.data.holdBackgroundWakes ?? true,
       holdCommentWakes: parsed.data.holdCommentWakes ?? true,
       wakeHoldMinutes: parsed.data.wakeHoldMinutes ?? DEFAULT_WAKE_HOLD_MINUTES,
+      ...(parsed.data.usageGuard ? { usageGuard: parsed.data.usageGuard } : {}),
       // Absent => unrestricted; only carry through an explicit policy.
       ...(parsed.data.executionMode ? { executionMode: parsed.data.executionMode } : {}),
     };

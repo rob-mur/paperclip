@@ -11,10 +11,10 @@ import { PERSON_WAKE_REASONS } from "./queued-run-dispatch-order.js";
  * from the hold end, not from when the run was queued.
  */
 export const WAKE_HOLD_CONTEXT_KEY = "wakeHoldUntil";
-/** Which hold set `wakeHoldUntil`: "comment" or "background". */
+/** Which hold set `wakeHoldUntil`: "comment", "background", or "usage" (usage-guard.ts). */
 export const WAKE_HOLD_KIND_CONTEXT_KEY = "wakeHoldKind";
 
-export type WakeHoldKind = "comment" | "background";
+export type WakeHoldKind = "comment" | "background" | "usage";
 
 export type WakeHoldSettings = Pick<InstanceGeneralSettings, "holdBackgroundWakes" | "holdCommentWakes" | "wakeHoldMinutes">;
 
@@ -93,8 +93,11 @@ export function readActiveWakeHold(context: unknown, now = Date.now(),
   if (until === null || until <= now || holdReleasedByEnv(context, env)) return null;
   const record = context as Record<string, unknown>;
   const saved = record[WAKE_HOLD_KIND_CONTEXT_KEY];
-  const kind: WakeHoldKind = saved === "comment" || saved === "background"
+  const kind: WakeHoldKind = saved === "comment" || saved === "background" || saved === "usage"
     ? saved
     : typeof record.wakeReason === "string" && COMMENT_WAKE_REASONS.has(record.wakeReason) ? "comment" : "background";
-  return { kind, until: new Date(until).toISOString() };
+  // A usage hold re-checks every few minutes; show when the run is expected to start.
+  const usageHold = record.usageHold as Record<string, unknown> | null | undefined;
+  const expected = kind === "usage" && typeof usageHold?.expectedStartAt === "string" ? Date.parse(usageHold.expectedStartAt) : NaN;
+  return { kind, until: new Date(Number.isNaN(expected) ? until : Math.max(until, expected)).toISOString() };
 }
