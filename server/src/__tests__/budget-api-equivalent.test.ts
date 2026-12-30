@@ -70,6 +70,13 @@ const DAY = 24 * 60 * 60 * 1000;
       .toMatchObject({ scopeType: "project", reason: "Project cannot start work because its budget hard-stop is still exceeded." });
   });
 
+  it.each(["claude-opus-5-6", "claude-opus-5-7"])("does not stop a project for %s usage", async (model) => {
+    const f = await fixture();
+    await f.charge({ projectId: f.projectId, model, outputTokens: 100_000 });
+    expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 200, unpricedEventCount: 0, status: "ok" });
+    expect(await budgetService(db).getInvocationBlock(f.companyId, f.agentId, { projectId: f.projectId })).toBeNull();
+  });
+
   it("prices Codex plan runs from their tokens instead of counting them as unpriced", async () => {
     const f = await fixture();
     const codex = { provider: "openai", biller: "chatgpt", billingType: "subscription", costStatus: "unpriced", projectId: f.projectId } as const;
