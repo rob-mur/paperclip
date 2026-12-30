@@ -18,6 +18,12 @@ describe("priceAtListPrice", () => {
     expect(priceAtListPrice("gpt-6.2-sol", { inputTokens: MTOK, cachedInputTokens: 0, outputTokens: MTOK })).toBe(1200);
   });
 
+  it("prices gpt-5.6-sol at OpenAI's current list rates", () => {
+    expect(priceAtListPrice("gpt-5.6-sol", {
+      inputTokens: 2 * MTOK, cacheWriteTokens: MTOK, cachedInputTokens: MTOK, outputTokens: MTOK,
+    })).toBe(4175);
+  });
+
   it("resolves aliases and provider prefixes", () => {
     const tokens = { inputTokens: 1234, cachedInputTokens: 56, outputTokens: 789 };
     expect(priceAtListPrice("opus", tokens)).toBe(priceAtListPrice("claude-opus-5-5", tokens));
