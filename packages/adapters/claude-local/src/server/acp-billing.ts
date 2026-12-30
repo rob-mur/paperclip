@@ -1,4 +1,4 @@
-import type { AdapterBillingType, AdapterExecutionResult } from "@paperclipai/adapter-utils";
+import { isOpenRouterFreeModel, type AdapterBillingType, type AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { parseObject } from "@paperclipai/adapter-utils/server-utils";
 import { isClaudeModelId } from "./model-order.js";
 
@@ -39,14 +39,11 @@ type ServedRecord = Pick<
   | "costUsd" | "costUsdExact" | "cacheAdjustedCostUsd" | "costStatus" | "pricingProvenance"
 >;
 
-/** OpenRouter serves this exact ID at no charge. Without the `:free` suffix, the same model is paid. */
-const OPENROUTER_FREE_MODEL = "z-ai/glm-5.3:free";
-
 /**
  * Claude Code can point at an Anthropic-compatible gateway that serves other
  * models. When no model the session reports is a Claude model, Paperclip cannot
  * tell who served the run, so it records the provider and biller as unknown.
- * The free OpenRouter model is the exception: its ID names the provider and the
+ * OpenRouter free models are the exception: the ID names the provider and the
  * price, so the cost Claude Code guesses for a model it does not know is dropped.
  */
 export function labelServedProvider<T extends ServedRecord>(record: T): T {
@@ -54,7 +51,7 @@ export function labelServedProvider<T extends ServedRecord>(record: T): T {
   const reported = record.usageByModel?.map((part) => part.model)
     ?? Object.keys(parseObject(record.resultJson?.modelUsage));
   const models = reported.length > 0 ? reported : [record.model ?? ""];
-  if (models.every((model) => model === OPENROUTER_FREE_MODEL)) {
+  if (models.every(isOpenRouterFreeModel)) {
     return {
       ...record,
       provider: "openrouter",

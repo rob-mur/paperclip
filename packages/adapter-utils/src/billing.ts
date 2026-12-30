@@ -29,6 +29,15 @@ export function inferOpenAiCompatibleBiller(
   return fallback;
 }
 
+/**
+ * True for an OpenRouter free model, `<vendor>/<model>:free`. OpenRouter serves
+ * these IDs at no charge; without the suffix, the same model is paid. The vendor
+ * part is required, because another gateway can use a bare `:free` suffix.
+ */
+export function isOpenRouterFreeModel(model: string): boolean {
+  return /^[^\s/:]+\/[^\s/:]+:free$/.test(model);
+}
+
 /** Managed Responses routes use their own credentials and prices, including
  * no-auth endpoints. Absence of OPENAI_API_KEY never makes them ChatGPT plans. */
 export function resolveManagedOpenAiBilling(routing: unknown) {

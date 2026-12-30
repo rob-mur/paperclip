@@ -76,20 +76,20 @@ describe("claude_local provider for the model that served the run", () => {
     expect(onUsage).toHaveBeenCalledWith(expect.objectContaining({ provider: "unknown", biller: "unknown" }));
   });
 
-  it("records the free GLM model as OpenRouter at zero cost, whatever Claude Code estimates", async () => {
+  it.each(["z-ai/glm-5.3:free", "openai/gpt-oss-120b:free"])("records the free model %s as OpenRouter at zero cost, whatever Claude Code estimates", async (model) => {
     const free = {
-      model: "z-ai/glm-5.3:free", provider: "openrouter", biller: "openrouter", billingType: "metered_api",
+      model, provider: "openrouter", biller: "openrouter", billingType: "metered_api",
       costUsd: 0, costStatus: "reported",
     };
     const usage = { inputTokens: 2000, outputTokens: 200 };
-    mockCliRun("z-ai/glm-5.3:free", { inputTokens: 2000, outputTokens: 200, costUSD: 0.015, costBasis: "unknown", provider: "firstParty" });
-    const cli = await execute(context("z-ai/glm-5.3:free"));
-    const receipt = { ...free, usage, usageByModel: [{ model: "z-ai/glm-5.3:free", usage, costUsd: 0 }] };
+    mockCliRun(model, { inputTokens: 2000, outputTokens: 200, costUSD: 0.015, costBasis: "unknown", provider: "firstParty" });
+    const cli = await execute(context(model));
+    const receipt = { ...free, usage, usageByModel: [{ model, usage, costUsd: 0 }] };
     expect(cli).toMatchObject(receipt);
 
     engine.current = "acp";
     const reported = {
-      provider: "anthropic", biller: "anthropic", billingType: "subscription", model: "z-ai/glm-5.3:free", usage,
+      provider: "anthropic", biller: "anthropic", billingType: "subscription", model, usage,
       costUsd: 0.015, costUsdExact: "0.015", cacheAdjustedCostUsd: 0.015, costStatus: "unpriced",
     } as const;
     acpExecutor.mockImplementation(async (ctx: AdapterExecutionContext) => {
@@ -98,13 +98,13 @@ describe("claude_local provider for the model that served the run", () => {
     });
     const onAcpUsage = vi.fn(async () => {});
     const settled = { ...free, usage, costUsdExact: null, cacheAdjustedCostUsd: null };
-    expect(await execute(context("z-ai/glm-5.3:free", onAcpUsage))).toMatchObject(settled);
+    expect(await execute(context(model, onAcpUsage))).toMatchObject(settled);
     expect(onAcpUsage).toHaveBeenCalledWith(expect.objectContaining(settled));
   });
 
-  it("does not make the paid GLM model free", async () => {
-    mockCliRun("z-ai/glm-5.3");
-    expect(await execute(context("z-ai/glm-5.3"))).toMatchObject({ provider: "unknown", biller: "unknown", costUsd: 0.01 });
+  it.each(["z-ai/glm-5.3", "glm-5.3:free"])("does not make %s free", async (model) => {
+    mockCliRun(model);
+    expect(await execute(context(model))).toMatchObject({ provider: "unknown", biller: "unknown", costUsd: 0.01 });
   });
 
   it.each(["claude-sonnet-4-5-20250929", "opus", "us.anthropic.claude-opus-4-6-v1"])(
