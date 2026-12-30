@@ -1,11 +1,16 @@
+import { isOpenRouterFreeModel } from "@paperclipai/adapter-utils";
+
 export const MODEL_LIST_PRICES_VERSION = "list-prices-2026-12-30.2";
 export const MODEL_LIST_PRICE_SOURCES = [
   "https://platform.claude.com/docs/en/about-claude/pricing",
   "https://developers.openai.com/api/docs/pricing",
-  "https://openrouter.ai/z-ai/glm-5.3:free",
+  "https://openrouter.ai/docs/guides/routing/model-variants/free",
 ] as const;
 
 export type ListPriceRates = readonly [input: string, cachedInput: string, cacheWrite: string, output: string];
+
+/** One entry prices every OpenRouter free model. */
+const OPENROUTER_FREE = "openrouter:free";
 
 export const MODEL_LIST_PRICES: Readonly<Record<string, ListPriceRates>> = {
   "claude-fable-5-2": ["8", "0.2", "16", "40"],
@@ -27,7 +32,7 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ListPriceRates>> = {
   "gpt-6.1-terra": ["1", "0.05", "1.25", "5"],
   "gpt-6-luna": ["0.1", "0.01", "0.125", "0.5"],
   "gpt-5.6-sol": ["5", "0.5", "6.25", "30"],
-  "z-ai/glm-5.3:free": ["0", "0", "0", "0"],
+  [OPENROUTER_FREE]: ["0", "0", "0", "0"],
 };
 
 const MODEL_ALIASES: Readonly<Record<string, string>> = {
@@ -63,6 +68,8 @@ function newestListedInFamily(name: string): string | null {
  * so a new release does not stop budgets until the table has its price.
  */
 export function resolveListPriceModel(model: string): { key: string; assumed: boolean } | null {
+  // Before the vendor prefix is removed: it is part of a free model's ID.
+  if (isOpenRouterFreeModel(model.trim())) return { key: OPENROUTER_FREE, assumed: false };
   const name = model.trim().toLowerCase()
     .replace(/^(anthropic|openai)\//, "")
     .replace(/\[[^\]]*\]$/, "")
