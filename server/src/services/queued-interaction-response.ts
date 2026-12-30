@@ -96,9 +96,12 @@ export type QueuedInteractionResponse = NonNullable<Awaited<ReturnType<typeof re
 export async function isVerifiedDependencyInteractionResponse(db: Pick<Db, "select">, input: {
   companyId: string; issueId: string; agentId: string; context: unknown;
 }): Promise<boolean> {
-  const id = queuedInteractionId(input.context);
-  if (!id) return false;
   const context = record(input.context);
+  // A run context keeps `mutation: "interaction"` only for question answers
+  // (upstream #19787), so a confirmation answer would never pass here. The
+  // stored row below is the proof of a human answer, not that marker.
+  const id = queuedInteractionId({ ...context, mutation: "interaction" });
+  if (!id) return false;
   const [interaction] = await db.select({ status: issueThreadInteractions.status, kind: issueThreadInteractions.kind,
     resolvedByUserId: issueThreadInteractions.resolvedByUserId, resolvedAt: issueThreadInteractions.resolvedAt })
     .from(issueThreadInteractions).where(and(
