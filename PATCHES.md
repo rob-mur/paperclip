@@ -228,6 +228,7 @@ daily routine starts it once a day, after the release track.
 | 63 | Bug fix. A legacy run that ends without its final usage receipt is settled once the closure bound passes (`ACCOUNTING_CLOSURE_TIMEOUT_MS`, 10 minutes after it finished), the same as a native run: its known usage is recorded and flagged `accountingClosureTimedOut`. Before, the bound applied only to native runs, and the legacy process receipt never covers a cancelled run, a run with no recorded process or a remote one, so these runs kept `cost_accounting_pending` forever. 395 runs between 8 and 29 Dec were stuck this way (MAC-3813, MAC-3819); they settle on the first reconciler pass after deploy. A late receipt still reconciles through the late-receipt path. The commit is the change of upstream PR #23593. Added alone under 55 live patches (MAC-3491) | [#23540](https://github.com/paperclipai/paperclip/issues/23540) (existing issue); fix in PR [#23593](https://github.com/paperclipai/paperclip/pull/23593) (not ours) | Upstream settles a legacy run past the closure bound: `run-cost-accounting.test.ts` "settles a legacy run past the closure bound when its final usage receipt never arrived" passes on the new tag without this commit |
 | 64 | Bug fix. A person's answer to a `request_confirmation` card on a dependency-blocked task wakes the assignee for a bounded turn, like a human comment does. Before, the dependency gate checked the answer with `isVerifiedDependencyInteractionResponse`, which needed `mutation: "interaction"` in the run context; upstream puts that marker there only for `ask_user_questions` (#19787). So with a run active the promoted answer run was cancelled with `issue_dependencies_blocked`, and with no run active the wake was skipped (MAC-3779, real case MAC-3731). The verifier now reads the card id without that marker; the stored row (same issue, card by this agent, resolved by a user, same status) stays the proof. The run context does not change. Added alone under 55 live patches (MAC-3491) | [#28062](https://github.com/paperclipai/paperclip/issues/28062), filed 2026-12-30 | Upstream lets a confirmation answer through the dependency gate: the `heartbeat-dependency-scheduling.test.ts` case "wakes the assignee for a card answered on a dependency-blocked task" passes on the new tag without this commit |
 | 65 | Bug fix. An agent with a working `agents:configure_host_commands` grant (row 45; in practice only the Chief of Staff) can manage every routine in the company, in any run: `PATCH /api/routines/:id`, its triggers and manual runs. Before, an agent could edit another agent's routine only in a run its responsible person directed, so edits in runs a routine, a monitor, another agent or a question-card answer woke got a 403 (MAC-3732, MAC-3739). The grant already lets that agent reconfigure every agent, so this adds no new authority. Responsibility changes stay people-only. Owner asked for it on MAC-3732. | [#4264](https://github.com/paperclipai/paperclip/issues/4264) (existing issue; our case added 2026-12-29, [comment](https://github.com/paperclipai/paperclip/issues/4264#issuecomment-8199787073)) | Upstream lets an agent with company-wide authority manage another agent's routine in a run no person directed. If row 45 is dropped first, rework this patch onto the grant that replaces it |
+| 66 | Carried feature. With the Areas & Responsibilities dashboard (experimental) on, the Coordinator sidebar's More menu keeps the classic dashboard (`/dashboard`) as "Usage" instead of dropping it, so it has a link and can be pinned. With the setting off, nothing changes. The owner uses it for usage statistics. Owner's word on 2026-12-30 (MAC-3731, MAC-3783), a one-off exception to the maintenance-only freeze | No upstream issue or PR yet: to be offered upstream later, when the owner says so | Upstream shows the classic dashboard in More when Responsibilities is home. Check by hand: on the new tag without this commit, turn on the experimental setting and open More; our test imports a name only this patch adds |
 
 Carried features (rows 2, 3, 5, 6, 15, 17, 18, 25, 26, 28, 31, 35, 38, 39, 40, 45, 48, 60 and 61) each get an upstream PR. The owner's
 word on the carried feature also approves its upstream PR (owner, 2026-12-10,
@@ -953,6 +954,16 @@ not twice.
     "check": {
       "kind": "manual",
       "note": "upstream lets an agent with company-wide authority manage another agent's routine in a run no person directed (#4264)"
+    }
+  },
+  {
+    "row": 66,
+    "subjects": [
+      "feat(ui): show the classic dashboard as Usage in More when Responsibilities is home"
+    ],
+    "check": {
+      "kind": "manual",
+      "note": "upstream keeps the classic dashboard in More when the Responsibilities dashboard is home; our test imports coordinatorMoreDestinations, which only this patch adds, so check by hand at the weekly fork check"
     }
   }
 ]

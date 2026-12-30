@@ -57,6 +57,13 @@ const moreDestinations = [
   { label: "Settings", to: "/settings", icon: Settings },
 ] as const;
 
+// With Responsibilities (experimental) as home, that page is named Dashboard,
+// so the classic dashboard stays in More, and stays pinnable, as Usage.
+export function coordinatorMoreDestinations(responsibilitiesHome: boolean) {
+  if (!responsibilitiesHome) return moreDestinations;
+  return moreDestinations.map((item) => (item.to === "/dashboard" ? { ...item, label: "Usage" } : item));
+}
+
 export function buildPinnedNavigationItems(
   pins: readonly string[],
   agents: readonly Agent[],
@@ -140,12 +147,9 @@ export function CoordinatorSidebar({ children }: { children?: ReactNode }) {
     });
   }, [companyId, pinnedNavigation.pins, session.isSuccess]);
   // Responsibilities (experimental) is home, named Dashboard, and leads Chat,
-  // Tasks and Inbox. The classic dashboard leaves More: one Dashboard at a time.
+  // Tasks and Inbox.
   const { enabled: responsibilitiesHome } = useResponsibilitiesEnabled();
-  const destinations = useMemo(
-    () => (responsibilitiesHome ? moreDestinations.filter((item) => item.to !== "/dashboard") : moreDestinations),
-    [responsibilitiesHome],
-  );
+  const destinations = useMemo(() => coordinatorMoreDestinations(responsibilitiesHome), [responsibilitiesHome]);
   const [moreOpen, setMoreOpen] = useState(false);
   const [recentsOpen, setRecentsOpen] = useState(true);
   const moreContentRef = useRef<HTMLDivElement>(null);
