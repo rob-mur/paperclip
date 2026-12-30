@@ -9,10 +9,11 @@ upstream main").
 
 ## Rules
 
-The goal: stay close to stock. Each patch fixes a bug that blocked the owner's
-work, and each one follows an upstream issue, so we know when it can come out.
-There is no cap on the count (owner, 2026-12-09, MAC-357). The entry rules
-below do that job.
+The goal: stay close to stock. Each patch fixes a bug or gives us something our
+use cases need, and each one follows an upstream issue or PR, so we know when it
+can come out. There is no limit on the number of patches, and the count is never
+a reason to ask the owner (owner, 2026-12-09, MAC-357; again 2026-12-30,
+MAC-3779). Assess each patch on its own with the entry rules below.
 
 The Paperclip Maintainer agent does these without asking the owner: merge
 fork PRs, rebase `rob/patches`, drop patches that upstream has fixed, and tag,
@@ -22,28 +23,27 @@ drain, deploy or roll back (owner, 2026-12-10, MAC-490).
 
 A patch goes in only when all of these are true:
 
-1. **It fixes a bug that blocks work.** Without it, Paperclip crashes, fills
-   the disk, leaks processes, leaves work stuck, or stops the owner's work
-   until someone steps in by hand. Wording and look changes do not go in.
-2. **It follows an upstream issue about this bug.** A mention on another
+1. **It is a bug fix, or our use cases need it.** If it is neither, leave it
+   out. Something our use cases need that is not a bug fix goes in as a carried
+   feature (see below).
+2. **A bug fix follows an upstream issue about this bug.** A mention on another
    issue is not enough. The patch can go in as soon as that issue is filed.
    There is no wait for upstream first (owner, 2026-12-10, MAC-513).
 3. **Its removal rule is a test.** `Remove when:` names a check that can pass
    on a later upstream tag without our commit.
 
-Adding a new patch still needs the owner's word.
-
-A new permission or feature is not a bug fix. It goes in only as a carried
-feature (see below), with the owner's word on that exact item.
+A patch that meets these rules goes in without asking the owner (owner,
+2026-12-30, MAC-3779).
 
 ### Carried features
 
-Some features blocked the owner's work badly enough that we carry them
-(owner, 2026-12-09, MAC-357). Each carried feature:
+We carry a feature or permission when our use cases need it (owner,
+2026-12-09, MAC-357; 2026-12-30, MAC-3779). Each carried feature:
 
-- has the owner's word on that exact item,
-- has an upstream PR that proposes it. The owner's word on the carried
-  feature also approves its upstream PR (owner, 2026-12-10, MAC-490), and
+- names the use case that needs it in its ledger row,
+- has an upstream PR that proposes it. The owner's word on the feature also
+  approves that PR (owner, 2026-12-10, MAC-490). If the feature went in without
+  the owner's word, ask before you open the PR, and
 - comes out when upstream merges that PR or an equal change, or when the
   owner drops it.
 
@@ -72,9 +72,9 @@ decides whether we keep it.
   It reports what changed to the owner.
 - If upstream closes a patch's issue as "won't fix", or changes the design, the
   owner decides whether the patch stays.
-- Soft signal, not a gate: if more than 8 patches are live, or a rebase has
-  conflicts in more than 2 patches, the owner reviews the whole list. Count
-  the live patches (backports left out) with:
+- Soft signal, not a gate: if a rebase has conflicts in more than 2 patches,
+  the owner reviews the whole list. The number of live patches is for reports
+  only. Count them (backports left out) with:
   `git log --format=%B --invert-grep --grep='^Backport-of:' <tag>..rob/patches | grep -c '^Remove when:'`
 
 ## Following upstream
