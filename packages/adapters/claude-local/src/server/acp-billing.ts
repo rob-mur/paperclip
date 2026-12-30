@@ -1,4 +1,4 @@
-import type { AdapterBillingType } from "@paperclipai/adapter-utils";
+import type { AdapterBillingType, AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { parseObject } from "@paperclipai/adapter-utils/server-utils";
 import { isClaudeModelId } from "./model-order.js";
 
@@ -33,24 +33,41 @@ export function resolveEnvBillingIdentity(
   };
 }
 
-interface ServedRecord {
-  provider?: string | null;
-  biller?: string | null;
-  model?: string | null;
-  usageByModel?: Array<{ model: string }>;
-  resultJson?: Record<string, unknown> | null;
-}
+type ServedRecord = Pick<
+  AdapterExecutionResult,
+  | "provider" | "biller" | "model" | "billingType" | "usageByModel" | "resultJson"
+  | "costUsd" | "costUsdExact" | "cacheAdjustedCostUsd" | "costStatus" | "pricingProvenance"
+>;
+
+/** OpenRouter serves this exact ID at no charge. Without the `:free` suffix, the same model is paid. */
+const OPENROUTER_FREE_MODEL = "z-ai/glm-5.3:free";
 
 /**
  * Claude Code can point at an Anthropic-compatible gateway that serves other
  * models. When no model the session reports is a Claude model, Paperclip cannot
  * tell who served the run, so it records the provider and biller as unknown.
+ * The free OpenRouter model is the exception: its ID names the provider and the
+ * price, so the cost Claude Code guesses for a model it does not know is dropped.
  */
 export function labelServedProvider<T extends ServedRecord>(record: T): T {
   if (record.provider !== "anthropic") return record;
   const reported = record.usageByModel?.map((part) => part.model)
     ?? Object.keys(parseObject(record.resultJson?.modelUsage));
   const models = reported.length > 0 ? reported : [record.model ?? ""];
+  if (models.every((model) => model === OPENROUTER_FREE_MODEL)) {
+    return {
+      ...record,
+      provider: "openrouter",
+      biller: "openrouter",
+      billingType: "metered_api",
+      costUsd: 0,
+      costUsdExact: null,
+      cacheAdjustedCostUsd: null,
+      costStatus: "reported",
+      pricingProvenance: undefined,
+      ...(record.usageByModel && { usageByModel: record.usageByModel.map((part) => ({ ...part, costUsd: 0 })) }),
+    };
+  }
   const servedByOther = models.every((model) => model.trim() && model !== "mixed" && !isClaudeModelId(model));
   return servedByOther ? { ...record, provider: "unknown", biller: "unknown" } : record;
 }
