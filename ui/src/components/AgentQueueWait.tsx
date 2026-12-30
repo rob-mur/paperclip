@@ -60,7 +60,9 @@ export function WakeHoldWait({ hold, className }: { hold: ExecutionWakeHold; cla
     <span
       className={cn("flex min-w-0 flex-wrap items-center gap-x-1.5 text-sm text-muted-foreground", className)}
       data-testid="wake-hold-wait"
-      title="New comments or wakes for this task join this run until the hold ends."
+      title={hold.kind === "usage"
+        ? "Usage is over the line for this kind of run. It starts when usage drops back under it."
+        : "New comments or wakes for this task join this run until the hold ends."}
       aria-live="polite"
       aria-atomic="true"
     >

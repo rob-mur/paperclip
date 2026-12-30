@@ -1048,6 +1048,7 @@ export type {
   InstanceExperimentalSettings,
   InstanceExperimentalSettingsWithManaged,
   InstanceGeneralSettings,
+  InstanceUsageGuardSettings,
   InstanceSettings,
   ManagedExperimentalFeatureKey,
   ManagedSettingMetadata,
@@ -2050,6 +2051,7 @@ export {
 export {
   instanceSettingsSchema,
   instanceGeneralSettingsSchema,
+  instanceUsageGuardSettingsSchema,
   patchInstanceGeneralSettingsSchema,
   type PatchInstanceGeneralSettings,
   instanceExperimentalSettingsSchema,

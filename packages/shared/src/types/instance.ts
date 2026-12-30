@@ -32,6 +32,19 @@ export const DEFAULT_BACKUP_RETENTION: BackupRetentionPolicy = {
  */
 export type InstanceExecutionMode = "kubernetes" | "any";
 
+/**
+ * Usage guard. Paperclip reads one combined usage figure (5-hour and weekly
+ * windows) from `endpointUrl` and does not start new runs while either window
+ * is at or above the run's lane line: `backgroundPct` for routine and timer
+ * work, `agentPct` for other agent work. Runs a person asked for always start.
+ */
+export interface InstanceUsageGuardSettings {
+  enabled: boolean;
+  endpointUrl: string | null;
+  backgroundPct: number;
+  agentPct: number;
+}
+
 export interface InstanceGeneralSettings {
   censorUsernameInLogs: boolean;
   feedbackDataSharingPreference: FeedbackDataSharingPreference;
@@ -42,6 +55,8 @@ export interface InstanceGeneralSettings {
   holdCommentWakes: boolean;
   /** How long a held wake waits, in minutes. */
   wakeHoldMinutes: number;
+  /** Usage guard: hold new runs by lane when the plan's combined usage is high. Absent = off. */
+  usageGuard?: InstanceUsageGuardSettings;
   /**
    * Execution policy. Absent/`"any"` = unrestricted; `"kubernetes"` forces the
    * Kubernetes sandbox provider and denies local/ssh execution.

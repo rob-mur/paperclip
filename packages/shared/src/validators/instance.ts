@@ -24,6 +24,13 @@ export const backupRetentionPolicySchema = z.object({
   monthlyMonths: presetSchema(MONTHLY_RETENTION_PRESETS, "monthlyMonths").default(DEFAULT_BACKUP_RETENTION.monthlyMonths),
 });
 
+export const instanceUsageGuardSettingsSchema = z.object({
+  enabled: z.boolean().default(false),
+  endpointUrl: z.string().url().max(2048).nullable().default(null),
+  backgroundPct: z.number().min(1).max(100).default(80),
+  agentPct: z.number().min(1).max(100).default(90),
+}).strict();
+
 export const instanceGeneralSettingsSchema = z.object({
   censorUsernameInLogs: z.boolean().default(false),
   feedbackDataSharingPreference: feedbackDataSharingPreferenceSchema.default(
@@ -33,6 +40,7 @@ export const instanceGeneralSettingsSchema = z.object({
   holdBackgroundWakes: z.boolean().default(true),
   holdCommentWakes: z.boolean().default(true),
   wakeHoldMinutes: z.number().int().min(1).max(MAX_WAKE_HOLD_MINUTES).default(DEFAULT_WAKE_HOLD_MINUTES),
+  usageGuard: instanceUsageGuardSettingsSchema.optional(),
   // Execution policy. Absent/"any" = unrestricted; "kubernetes" forces the
   // Kubernetes sandbox provider and denies local/ssh execution (cloud_tenant).
   executionMode: z.enum(["kubernetes", "any"]).optional(),

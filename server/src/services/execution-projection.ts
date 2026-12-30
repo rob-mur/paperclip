@@ -688,6 +688,10 @@ export function projectExecution(
   if (wakeHold) {
     projection.cause = "wake_hold";
     projection.wakeHold = wakeHold;
+    if (wakeHold.kind === "usage") {
+      projection.nextAction = "Usage is over the line for this kind of run. It starts automatically when usage drops back under it, at the latest when the usage window resets.";
+      return set("queued", "Waiting on usage");
+    }
     projection.nextAction = `New ${wakeHold.kind === "comment" ? "comments" : "background wakes"} for this task join this turn until the hold ends. It then starts automatically.`;
     return set("queued", wakeHold.kind === "comment" ? "Comment hold" : "Background hold");
   }
