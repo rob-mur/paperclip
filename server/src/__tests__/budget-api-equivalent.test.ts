@@ -86,4 +86,15 @@ const DAY = 24 * 60 * 60 * 1000;
     await f.charge({ ...codex, model: "unlisted-model", inputTokens: 1_000 });
     expect(await f.policy("project", 10_000)).toMatchObject({ unpricedEventCount: 1, unpricedUsageBlocked: true });
   });
+
+  it("counts the free GLM model as exactly $0, with or without its final receipt, but not the paid one", async () => {
+    const f = await fixture();
+    const glm = { provider: "openrouter", biller: "openrouter", billingType: "metered_api", projectId: f.projectId, inputTokens: 2_000, outputTokens: 200 } as const;
+    await f.charge({ ...glm, model: "z-ai/glm-5.3:free", costStatus: "reported", costUsd: 0 });
+    await f.charge({ ...glm, model: "z-ai/glm-5.3:free", costStatus: "unpriced" });
+    expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 0, unpricedEventCount: 0, status: "ok" });
+
+    await f.charge({ ...glm, model: "z-ai/glm-5.3", costStatus: "unpriced" });
+    expect(await f.policy("project", 10_000)).toMatchObject({ unpricedEventCount: 1, unpricedUsageBlocked: true });
+  });
 });
