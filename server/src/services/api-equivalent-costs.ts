@@ -22,7 +22,7 @@ type Row = {
 const DECIMAL_PATTERN = "^[+]?([0-9]{1,15}([.][0-9]{0,15})?|[.][0-9]{1,15})([eE][+-]?[0-9]{1,2})?$";
 
 export function emptyApiEquivalent(): ApiEquivalent {
-  return { cents: 0, reportedCents: 0, listPriceCents: 0, unpricedTokens: 0, unpricedEvents: 0, unpricedModels: [] };
+  return { cents: 0, reportedCents: 0, listPriceCents: 0, unpricedTokens: 0, unpricedEvents: 0, unpricedModels: [], assumedPriceModels: [] };
 }
 
 function add(target: ApiEquivalent, row: Row) {
@@ -54,6 +54,7 @@ function add(target: ApiEquivalent, row: Row) {
   }
   target.cents += cents;
   target.listPriceCents += cents;
+  if (resolveListPriceModel(row.model)?.assumed && !target.assumedPriceModels.includes(row.model)) target.assumedPriceModels.push(row.model);
 }
 
 type Grouping = { key: SQL; joins?: SQL; where?: SQL };
@@ -195,6 +196,7 @@ export function sumApiEquivalents(values: Iterable<ApiEquivalent>): ApiEquivalen
     total.unpricedTokens += value.unpricedTokens;
     total.unpricedEvents += value.unpricedEvents;
     for (const model of value.unpricedModels) if (!total.unpricedModels.includes(model)) total.unpricedModels.push(model);
+    for (const model of value.assumedPriceModels) if (!total.assumedPriceModels.includes(model)) total.assumedPriceModels.push(model);
   }
   return total;
 }

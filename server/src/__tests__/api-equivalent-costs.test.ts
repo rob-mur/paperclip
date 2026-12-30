@@ -167,6 +167,16 @@ describeEmbeddedPostgres("API-equivalent cost", () => {
       .toMatchObject({ cents: 0, unpricedTokens: 1000, unpricedModels: ["mystery-model"] });
   });
 
+  it("prices a new version of a listed family at its newest listed version and marks the price as assumed", async () => {
+    const { companyId, agentId } = await seed();
+    await db.insert(costEvents).values([
+      event(companyId, agentId, { model: "claude-opus-5-6", outputTokens: MTOK }),
+      event(companyId, agentId, { model: "claude-opus-5-7", outputTokens: MTOK }),
+    ]);
+    expect((await costService(db).summary(companyId)).apiEquivalent)
+      .toMatchObject({ cents: 4000, unpricedTokens: 0, unpricedModels: [], assumedPriceModels: ["claude-opus-5-7"] });
+  });
+
   it("adds the figure to byAgent rows and the summary total", async () => {
     const { companyId, agentId } = await seed();
     const heartbeatRunId = await run(companyId, agentId, { costUsd: 2.5 });

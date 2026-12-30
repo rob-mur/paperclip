@@ -18,6 +18,9 @@ describe("complete Anthropic receipt pricing", () => {
     expect(priced.pricingProvenance).toMatchObject({ version: "anthropic-standard-2026-10-12", inputCentsPerMillion: "400", cachedInputCentsPerMillion: "20", cacheWriteCentsPerMillion: "800", outputCentsPerMillion: "2000" });
     expect(priced.costStatus).toBe("estimated");
   });
+  it.each([["claude-opus-5-6", "400"], ["claude-sonnet-5-6", "200"]])("prices %s from its own card, not the family maximum", (model, inputCentsPerMillion) => {
+    expect(priceAnthropicReceipt({ ...receipt, model }).pricingProvenance).toMatchObject({ version: "anthropic-standard-2026-12-30", inputCentsPerMillion });
+  });
   it("prices complete counters conservatively and labels their provenance as an estimate", () => {
     const priced = priceAnthropicReceipt(receipt);
     expect(priced.costUsdExact).toBe("0.155967600");

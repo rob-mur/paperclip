@@ -24,15 +24,21 @@ export function unpricedTokensNote(unpricedTokens?: number, unpricedEvents?: num
   return parts.filter(Boolean).join(" · ");
 }
 
+export function assumedPricesNote(models: string[]): string {
+  return models.length > 0 ? `price assumed for ${models.join(", ")}` : "";
+}
+
 export function ApiEquivalentAmount({ value }: { value?: ApiEquivalent }) {
   if (!value) return <span className="text-muted-foreground">—</span>;
   const note = unpricedTokensNote(value.unpricedTokens, value.unpricedEvents);
+  const assumedNote = assumedPricesNote(value.assumedPriceModels);
   return (
     <span className="inline-flex flex-wrap items-center justify-end gap-1" title={API_EQUIVALENT_TOOLTIP}>
       <span className="whitespace-nowrap font-mono tabular-nums">{formatApiEquivalent(value)}</span>
       <Badge variant="outline" className="font-normal text-muted-foreground">Estimated</Badge>
       {note && value.cents > 0 && <span className="whitespace-nowrap text-muted-foreground">+ {note}</span>}
       {note && value.cents === 0 && <span className="whitespace-nowrap text-muted-foreground">{note}</span>}
+      {assumedNote && <span className="text-muted-foreground">{assumedNote}</span>}
     </span>
   );
 }

@@ -4,7 +4,7 @@ import { SubscriptionCostCard, SubscriptionTokenUsage } from "../components/Subs
 import { subscriptionsApi } from "../api/subscriptions";
 import { useSearchParams } from "@/lib/router";
 import { CostEstimateLabel } from "../components/CostEstimateLabel";
-import { ApiEquivalentAmount, API_EQUIVALENT_TOOLTIP, formatApiEquivalent, hasApiEquivalent, unpricedTokensNote } from "../components/ApiEquivalentAmount";
+import { ApiEquivalentAmount, API_EQUIVALENT_TOOLTIP, assumedPricesNote, formatApiEquivalent, hasApiEquivalent, unpricedTokensNote } from "../components/ApiEquivalentAmount";
 import { CostAmount } from "../components/CostAmount";
 import { CostByUserTable } from "../components/CostByUserTable";
 import { CostSortToggle } from "../components/CostSortToggle";
@@ -758,6 +758,8 @@ export function Costs({
               subtitle={spendData?.summary.apiEquivalent ? <span title={API_EQUIVALENT_TOOLTIP}>
                 Estimated cost of all usage at API prices{unpricedTokensNote(spendData.summary.apiEquivalent.unpricedTokens, spendData.summary.apiEquivalent.unpricedEvents)
                   ? ` · ${unpricedTokensNote(spendData.summary.apiEquivalent.unpricedTokens, spendData.summary.apiEquivalent.unpricedEvents)}` : ""}
+                {assumedPricesNote(spendData.summary.apiEquivalent.assumedPriceModels)
+                  ? ` · ${assumedPricesNote(spendData.summary.apiEquivalent.assumedPriceModels)}` : ""}
               </span> : spendData ? "Not available" : "Cost data is loading"}
               icon={DollarSign}
             />
