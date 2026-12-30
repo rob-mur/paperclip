@@ -853,12 +853,17 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
         and(
           eq(budgetPolicies.companyId, companyId),
           eq(budgetPolicies.isActive, true),
-          budgetPoliciesForRun(companyId, agentId, projectId),
+          // Usage with no project can still count toward a project's
+          // API-equivalent budget through its task, so check those too.
+          projectId === null
+            ? or(budgetPoliciesForRun(companyId, agentId, null),
+              and(eq(budgetPolicies.scopeType, "project"), eq(budgetPolicies.metric, "api_equivalent_cents")))
+            : budgetPoliciesForRun(companyId, agentId, projectId),
         ),
       );
 
     const policies = candidatePolicies.filter(
-      (policy) => policy.isActive && (policy.metric === "billed_cents" || policy.metric === "attempted_runs") && policy.amount > 0,
+      (policy) => policy.isActive && policy.amount > 0,
     );
     const observations = prepared ? policies.map(policy => prepared.observations[prepared.policies.findIndex(row => row.id === policy.id)])
       : await computeObservedSpends(db, policies, now);
@@ -942,8 +947,8 @@ export function budgetServiceInTransaction(db: Db, publications: ActivityPublica
       if (input.reservationCents !== undefined && compareCents(input.reservationCents, 0) < 0) throw unprocessable("Reservation cannot be negative");
       const metric = input.metric ?? "billed_cents";
       const windowKind = input.windowKind ?? (input.scopeType === "project" ? "lifetime" : "calendar_month_utc");
-      if (metric !== "attempted_runs" && rollingWindowDurationMs(windowKind) !== null) {
-        throw unprocessable("Rolling time windows are only supported for attempted_runs policies");
+      if (metric === "billed_cents" && rollingWindowDurationMs(windowKind) !== null) {
+        throw unprocessable("Rolling time windows are only supported for attempted_runs and api_equivalent_cents policies");
       }
       const existing = await db
         .select()

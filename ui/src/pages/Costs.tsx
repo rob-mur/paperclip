@@ -3,8 +3,8 @@ import { DecisionHistory } from "../components/decision-models/DecisionHistory";
 import { SubscriptionCostCard, SubscriptionTokenUsage } from "../components/SubscriptionCostCard";
 import { subscriptionsApi } from "../api/subscriptions";
 import { useSearchParams } from "@/lib/router";
-import { ModelPriceNotices } from "../components/ModelPriceNotices";
 import { CostEstimateLabel } from "../components/CostEstimateLabel";
+import { ModelPriceNotices } from "../components/ModelPriceNotices";
 import { ApiEquivalentAmount, API_EQUIVALENT_TOOLTIP, assumedPricesNote, formatApiEquivalent, hasApiEquivalent, unpricedTokensNote } from "../components/ApiEquivalentAmount";
 import { CostAmount } from "../components/CostAmount";
 import { CostByUserTable } from "../components/CostByUserTable";
@@ -1153,7 +1153,9 @@ export function Costs({
                                 ? (windowKind) => policyMutation.mutate({ summary, changes: { amount: summary.amount, windowKind } })
                                 : undefined
                             }
-                            onReservationChange={(reservationCents) => policyMutation.mutate({ summary, changes: { reservationCents } })}
+                            onReservationChange={summary.metric === "billed_cents"
+                              ? (reservationCents) => policyMutation.mutate({ summary, changes: { reservationCents } })
+                              : undefined}
                             onUnpricedUsagePolicyChange={(unpricedUsagePolicy) => policyMutation.mutate({ summary, changes: { unpricedUsagePolicy } })}
                             isSaving={policyMutation.isPending}
                             onSave={(amount) =>

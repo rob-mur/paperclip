@@ -52,7 +52,11 @@ describe("resolveListPriceModel", () => {
     expect(resolveListPriceModel(model)).toEqual({ key, assumed });
   });
 
-  it.each(["claude-saga-6", "gpt-7-nova", "gpt-7", "claude-opus-4-1"])("does not guess a price for %s", (model) => {
+  it.each(["z-ai/glm-5.3:free", "openai/gpt-oss-120b:free"])("prices the OpenRouter free model %s at zero", (model) => {
+    expect(priceAtListPrice(model, { inputTokens: MTOK, cachedInputTokens: MTOK, outputTokens: MTOK })).toBe(0);
+  });
+
+  it.each(["z-ai/glm-5.3", "glm-5.3:free", "claude-saga-6", "gpt-7-nova", "gpt-7", "claude-opus-4-1"])("does not guess a price for %s", (model) => {
     expect(resolveListPriceModel(model)).toBeNull();
   });
 });

@@ -1,10 +1,16 @@
+import { isOpenRouterFreeModel } from "@paperclipai/adapter-utils";
+
 export const MODEL_LIST_PRICES_VERSION = "list-prices-2026-12-30.2";
 export const MODEL_LIST_PRICE_SOURCES = [
   "https://platform.claude.com/docs/en/about-claude/pricing",
   "https://developers.openai.com/api/docs/pricing",
+  "https://openrouter.ai/docs/guides/routing/model-variants/free",
 ] as const;
 
 export type ListPriceRates = readonly [input: string, cachedInput: string, cacheWrite: string, output: string];
+
+/** One entry prices every OpenRouter free model. */
+const OPENROUTER_FREE = "openrouter:free";
 
 export const MODEL_LIST_PRICES: Readonly<Record<string, ListPriceRates>> = {
   "claude-fable-5-2": ["8", "0.2", "16", "40"],
@@ -26,6 +32,7 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ListPriceRates>> = {
   "gpt-6.1-terra": ["1", "0.05", "1.25", "5"],
   "gpt-6-luna": ["0.1", "0.01", "0.125", "0.5"],
   "gpt-5.6-sol": ["5", "0.5", "6.25", "30"],
+  [OPENROUTER_FREE]: ["0", "0", "0", "0"],
 };
 
 /** The table above, with the prices from the price feed on top. */
@@ -94,12 +101,10 @@ export function newerThanListed(models: string[], listed: string[]): string[] {
  * so a new release does not stop budgets until the feed or the table has its price.
  */
 export function resolveListPriceModel(model: string): { key: string; assumed: boolean } | null {
-  const name = model.trim().toLowerCase()
-    .replace(/^(anthropic|openai)\//, "")
-    .replace(/\[[^\]]*\]$/, "")
-    .replace(/-\d{8}$/, "");
-  if (!name) return null;
-  const resolved = Object.hasOwn(MODEL_ALIASES, name) ? MODEL_ALIASES[name] : name;
+  // Before the vendor prefix is removed: it is part of a free model's ID.
+  if (isOpenRouterFreeModel(model.trim())) return { key: OPENROUTER_FREE, assumed: false };
+  const resolved = normalizeModelName(model);
+  if (!resolved) return null;
   if (Object.hasOwn(prices, resolved)) return { key: resolved, assumed: false };
   const key = newestListedInFamily(resolved);
   return key ? { key, assumed: true } : null;
