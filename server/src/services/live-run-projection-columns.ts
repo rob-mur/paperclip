@@ -54,6 +54,7 @@ export const executionRunColumns = {
     'wakeReason', ${heartbeatRuns.contextSnapshot}->'wakeReason',
     'wakeHoldUntil', ${heartbeatRuns.contextSnapshot}->'wakeHoldUntil',
     'wakeHoldKind', ${heartbeatRuns.contextSnapshot}->'wakeHoldKind',
+    'usageHold', ${heartbeatRuns.contextSnapshot}->'usageHold',
     'failureRetriesBeforeAiConnectionWait', ${heartbeatRuns.contextSnapshot}->'failureRetriesBeforeAiConnectionWait',
     'failureRetriesBeforeWorkspaceWait', ${heartbeatRuns.contextSnapshot}->'failureRetriesBeforeWorkspaceWait',
     'executionRetryAccounting', ${heartbeatRuns.contextSnapshot}->'executionRetryAccounting')`,
@@ -174,6 +175,7 @@ export function singlePassLiveRunContextSnapshotSql(options: {
       'wakeReason', c."wakeReason",
       'wakeHoldUntil', c."wakeHoldUntil",
       'wakeHoldKind', c."wakeHoldKind",
+      'usageHold', c."usageHold",
       'failureRetriesBeforeAiConnectionWait', c."failureRetriesBeforeAiConnectionWait",
       'failureRetriesBeforeWorkspaceWait', c."failureRetriesBeforeWorkspaceWait",
       'executionRetryAccounting', c."executionRetryAccounting"
@@ -189,6 +191,7 @@ export function singlePassLiveRunContextSnapshotSql(options: {
       "wakeReason" jsonb,
       "wakeHoldUntil" jsonb,
       "wakeHoldKind" jsonb,
+      "usageHold" jsonb,
       "failureRetriesBeforeAiConnectionWait" jsonb,
       "failureRetriesBeforeWorkspaceWait" jsonb,
       "executionRetryAccounting" jsonb
@@ -242,6 +245,7 @@ export function buildPreloadedExecutionProjectionRun(
       wakeReason: ctx.wakeReason ?? null,
       wakeHoldUntil: ctx.wakeHoldUntil ?? null,
       wakeHoldKind: ctx.wakeHoldKind ?? null,
+      usageHold: ctx.usageHold ?? null,
       failureRetriesBeforeAiConnectionWait: ctx.failureRetriesBeforeAiConnectionWait ?? null,
       failureRetriesBeforeWorkspaceWait: ctx.failureRetriesBeforeWorkspaceWait ?? null,
       executionRetryAccounting: ctx.executionRetryAccounting ?? null,

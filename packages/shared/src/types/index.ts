@@ -163,6 +163,7 @@ export type {
   InstanceExperimentalSettings,
   InstanceExperimentalSettingsWithManaged,
   InstanceGeneralSettings,
+  InstanceUsageGuardSettings,
   InstanceSettings,
   ManagedExperimentalFeatureKey,
   ManagedSettingMetadata,

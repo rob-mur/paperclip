@@ -49,8 +49,8 @@ export interface ExecutionAgentQueue {
  * the same agent and task join it until `until`, then it starts.
  */
 export interface ExecutionWakeHold {
-  kind: "comment" | "background";
-  /** ISO time the hold ends and the run may start. */
+  kind: "comment" | "background" | "usage";
+  /** ISO time the hold ends and the run may start; for "usage", the expected start. */
   until: string;
 }
 
