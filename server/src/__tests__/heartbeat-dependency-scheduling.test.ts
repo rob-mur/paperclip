@@ -449,6 +449,92 @@ describeEmbeddedPostgres("heartbeat dependency-aware queued run selection", () =
     expect(noActiveRuns).toBe(true);
   });
 
+  it.each([
+    ["while the assignee's run is active", true],
+    ["with no active run", false],
+  ])("wakes the assignee for a card answered on a dependency-blocked task %s", async (_label, activeRun) => {
+    const companyId = randomUUID();
+    const agentId = randomUUID();
+    const blockerId = randomUUID();
+    const blockedIssueId = randomUUID();
+    const interactionId = randomUUID();
+    await db.insert(companies).values({
+      id: companyId, name: "Paperclip", requireBoardApprovalForNewAgents: false,
+      issuePrefix: `C${companyId.replace(/-/g, "").slice(0, 6).toUpperCase()}`,
+      defaultResponsibleUserId: "responsible-user",
+    });
+    await db.insert(companyMemberships).values({ companyId, principalType: "user", principalId: "responsible-user", status: "active", membershipRole: "member" });
+    await db.insert(agents).values({
+      id: agentId, companyId, name: "CodexCoder", role: "engineer", status: "active",
+      adapterType: "codex_local", adapterConfig: {}, permissions: {},
+      runtimeConfig: { heartbeat: { wakeOnDemand: true, maxConcurrentRuns: 1 } },
+    });
+    await db.insert(issues).values([
+      { id: blockerId, companyId, title: "Open blocker", status: "todo", priority: "medium", responsibleUserId: "responsible-user" },
+      { id: blockedIssueId, companyId, title: "Blocked task with a card", status: "blocked", priority: "medium",
+        assigneeAgentId: agentId, responsibleUserId: "responsible-user" },
+    ]);
+    await db.insert(issueRelations).values({ companyId, issueId: blockerId, relatedIssueId: blockedIssueId, type: "blocks" });
+
+    let finishActiveRun = () => {};
+    if (activeRun) {
+      const activeRunCanFinish = new Promise<void>((resolve) => { finishActiveRun = resolve; });
+      mockAdapterExecute.mockImplementationOnce(async () => {
+        await activeRunCanFinish;
+        return { exitCode: 0, signal: null, timedOut: false, errorMessage: null,
+          summary: "Comment run complete.", provider: "test", model: "test-model" };
+      });
+      const commentId = randomUUID();
+      await db.insert(issueComments).values({ id: commentId, companyId, issueId: blockedIssueId,
+        authorType: "user", authorUserId: "responsible-user", body: "A comment that starts a run." });
+      const commentWake = await heartbeat.wakeup(agentId, {
+        source: "automation", triggerDetail: "system", reason: "issue_commented",
+        payload: { issueId: blockedIssueId, commentId },
+        contextSnapshot: { issueId: blockedIssueId, wakeReason: "issue_commented" },
+      });
+      expect(commentWake).not.toBeNull();
+      expect(await waitForCondition(async () => mockAdapterExecute.mock.calls.length === 1, 15_000)).toBe(true);
+    }
+
+    // The card was posted by the assignee and accepted by the owner.
+    await db.insert(issueThreadInteractions).values({
+      id: interactionId, companyId, issueId: blockedIssueId, kind: "request_confirmation",
+      status: "accepted", continuationPolicy: "wake_assignee", createdByAgentId: agentId,
+      resolvedByUserId: "responsible-user", resolvedAt: new Date(),
+      payload: { version: 1, prompt: "Go ahead?" } as never, result: { version: 1, outcome: "accepted" } as never,
+    });
+    // Same shape as queueResolvedInteractionContinuationWakeup in routes/issues.ts.
+    await heartbeat.wakeup(agentId, {
+      source: "automation", triggerDetail: "system", reason: "issue_commented",
+      payload: { issueId: blockedIssueId, interactionId, interactionKind: "request_confirmation",
+        interactionStatus: "accepted", sourceCommentId: null, sourceRunId: null, mutation: "interaction" },
+      idempotencyKey: `interaction:${interactionId}:accepted`,
+      requestedByActorType: "user", requestedByActorId: "responsible-user",
+      contextSnapshot: { issueId: blockedIssueId, taskId: blockedIssueId, interactionId,
+        interactionKind: "request_confirmation", interactionStatus: "accepted",
+        sourceCommentId: null, sourceRunId: null, wakeReason: "issue_commented", source: "issue.interaction.accept" },
+    });
+    finishActiveRun();
+
+    const answerRunSucceeded = await waitForCondition(async () => {
+      const runs = await db.select({ status: heartbeatRuns.status }).from(heartbeatRuns)
+        .where(sql`${heartbeatRuns.contextSnapshot} ->> 'interactionId' = ${interactionId}`);
+      return runs.length === 1 && runs[0]!.status === "succeeded";
+    }, 15_000);
+    const runs = await db.select({ status: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode,
+      contextSnapshot: heartbeatRuns.contextSnapshot }).from(heartbeatRuns)
+      .where(sql`${heartbeatRuns.contextSnapshot} ->> 'issueId' = ${blockedIssueId}`);
+    expect(answerRunSucceeded, JSON.stringify(runs.map(({ status, errorCode }) => ({ status, errorCode })))).toBe(true);
+    const answerRun = runs.find((run) => (run.contextSnapshot as Record<string, unknown>).interactionId === interactionId);
+    expect(answerRun?.contextSnapshot).toMatchObject({
+      interactionId, interactionStatus: "accepted", dependencyBlockedInteraction: true,
+      unresolvedBlockerIssueIds: [blockerId],
+    });
+    expect(mockAdapterExecute).toHaveBeenCalledTimes(activeRun ? 2 : 1);
+    const answerCall = (mockAdapterExecute.mock.calls.at(-1) as unknown as [{ context: Record<string, unknown> }])[0];
+    expect(answerCall.context).toMatchObject({ interactionId, interactionStatus: "accepted" });
+  }, 60_000);
+
   it("admits an issue_blocker_stalled wake while a blocker is unresolved", async () => {
     // The waiter's blocker stalled on a board-owned recovery action. Parking
     // this wake until the blocker resolves would hide the stall again.
