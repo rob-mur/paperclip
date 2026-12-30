@@ -1,8 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { sql } from "drizzle-orm";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import type { AdapterExecutionResult } from "@paperclipai/adapter-utils";
 import { agents, companies, costEvents, createDb, heartbeatRuns, issues, projects, type Db } from "@paperclipai/db";
 import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } from "./helpers/embedded-postgres.js";
+import { labelServedProvider } from "../../../packages/adapters/claude-local/src/server/acp-billing.js";
 import { budgetService } from "../services/budgets.js";
 
 const support = await getEmbeddedPostgresTestSupport();
@@ -85,5 +87,33 @@ const DAY = 24 * 60 * 60 * 1000;
 
     await f.charge({ ...codex, model: "unlisted-model", inputTokens: 1_000 });
     expect(await f.policy("project", 10_000)).toMatchObject({ unpricedEventCount: 1, unpricedUsageBlocked: true });
+  });
+
+  it.each([
+    ["no cost", null],
+    ["a wrong cost above zero", 0.015],
+  ])("counts free OpenRouter models at zero when Claude Code reports %s, but not a paid one", async (_case, costUsd) => {
+    const f = await fixture();
+    const run = (model: string) => {
+      const { provider, biller, billingType, costUsd: cost, costStatus } = labelServedProvider<AdapterExecutionResult>({
+        exitCode: 0, signal: null, timedOut: false, provider: "anthropic", biller: "anthropic", billingType: "subscription_included", model, costUsd });
+      return f.charge({ projectId: f.projectId, model, inputTokens: 2_000, outputTokens: 200,
+        provider: provider!, biller: biller!, billingType: billingType!, costStatus, costUsd: cost });
+    };
+    await run("z-ai/glm-5.3:free");
+    await run("openai/gpt-oss-120b:free");
+    expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 0, unpricedEventCount: 0, status: "ok" });
+
+    await run("z-ai/glm-5.3");
+    expect(await f.policy("project", 10_000)).toMatchObject(costUsd === null
+      ? { unpricedEventCount: 1, unpricedUsageBlocked: true }
+      : { observedAmount: 1.5, unpricedEventCount: 0 });
+  });
+
+  it.each(["z-ai/glm-5.3:free", "openai/gpt-oss-120b:free"])("does not stop a budget when a run on %s loses its final receipt", async (model) => {
+    const f = await fixture();
+    await f.charge({ projectId: f.projectId, model, provider: "openrouter", biller: "openrouter",
+      billingType: "metered_api", costStatus: "unpriced", inputTokens: 2_000, outputTokens: 200 });
+    expect(await f.policy("project", 10_000)).toMatchObject({ observedAmount: 0, unpricedEventCount: 0, status: "ok" });
   });
 });
