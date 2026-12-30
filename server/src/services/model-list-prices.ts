@@ -2,6 +2,7 @@ export const MODEL_LIST_PRICES_VERSION = "list-prices-2026-12-30";
 export const MODEL_LIST_PRICE_SOURCES = [
   "https://platform.claude.com/docs/en/about-claude/pricing",
   "https://developers.openai.com/api/docs/pricing",
+  "https://openrouter.ai/z-ai/glm-5.3:free",
 ] as const;
 
 export type ListPriceRates = readonly [input: string, cachedInput: string, cacheWrite: string, output: string];
@@ -26,6 +27,7 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ListPriceRates>> = {
   "gpt-6.1-terra": ["1", "0.05", "1.25", "5"],
   "gpt-6-luna": ["0.1", "0.01", "0.125", "0.5"],
   "gpt-5.6-sol": ["4", "0.4", "5", "20"],
+  "z-ai/glm-5.3:free": ["0", "0", "0", "0"],
 };
 
 const MODEL_ALIASES: Readonly<Record<string, string>> = {
