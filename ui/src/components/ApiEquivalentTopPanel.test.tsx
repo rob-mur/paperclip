@@ -10,7 +10,7 @@ vi.mock("../api/costs", () => ({ costsApi: mocks }));
 vi.mock("@/lib/router", () => ({ Link: ({ to, children, ...props }: { to: string; children: React.ReactNode }) => <a href={to} {...props}>{children}</a> }));
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const api = (cents: number) => ({ cents, reportedCents: 0, listPriceCents: cents, unpricedTokens: 0, unpricedEvents: 0, unpricedModels: [] });
+const api = (cents: number) => ({ cents, reportedCents: 0, listPriceCents: cents, unpricedTokens: 0, unpricedEvents: 0, unpricedModels: [], assumedPriceModels: [] });
 
 describe("ApiEquivalentTopPanel", () => {
   let container: HTMLDivElement;

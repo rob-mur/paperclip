@@ -3,7 +3,7 @@ import type { ApiEquivalent } from "@paperclipai/shared";
 import { sortCostRows, topApiEquivalentRows } from "./cost-ranking";
 
 function api(cents: number): ApiEquivalent {
-  return { cents, reportedCents: 0, listPriceCents: cents, unpricedTokens: 0, unpricedEvents: 0, unpricedModels: [] };
+  return { cents, reportedCents: 0, listPriceCents: cents, unpricedTokens: 0, unpricedEvents: 0, unpricedModels: [], assumedPriceModels: [] };
 }
 
 function row(id: string | null, apiCents: number, costCents = 0, tokens = 0) {
