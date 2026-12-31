@@ -291,6 +291,12 @@ function refreshPins(wt, onto) {
   wt("commit", "-q", "-m", `test(runner-e2e): SDK public input pins for ${onto}\n\nWritten by the release track.`);
 }
 
+// The files that differ between two commits, without those the replay writes
+// itself.
+export function changedFiles({ git, from, to }) {
+  return lines(git("diff", "--name-only", "--no-renames", from, to)).filter((file) => !generatedSide(file));
+}
+
 // The fixups that can cause a conflict replay() found: those that touch a file
 // in conflict and were folded into the commit in conflict, or moved ahead of it
 // from a later place in the stack. A moved fixup can break a patch that it does

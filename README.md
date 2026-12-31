@@ -359,7 +359,15 @@ and the next rebase stops (MAC-3989). So each PR to `rob/patches` runs
 `cli.mjs check` on the merged result, from
 `.github/workflows/stack-replay.yml` on that branch. It replays the stack onto
 its own base tag and fails on a conflict. The job summary names the commit, the
-files and the fixups behind it. The workflow file is on `rob/patches` because
+files and the fixups behind it.
+
+A fixup of an earlier patch can also remove a line that a later patch adds. That
+replays with no conflict, but the later patch adds the line again and the fixup
+is lost (MAC-4023). So the check also fails when the replayed files differ from
+the stack, and names them. It leaves out the ledger and the SDK pins, which the
+track writes itself.
+
+The workflow file is on `rob/patches` because
 GitHub reads a `pull_request` workflow from the PR's merge commit. The code
 stays here.
 
