@@ -284,6 +284,29 @@ test("check fails a cleanly merged PR whose fixup edits a later patch's line, an
   assert.ok(result.stdout.includes(`**Conflict** in \`fixup! patch one\` (\`${fixup.slice(0, 10)}\`), files: \`a.txt\`.`), result.stdout);
 });
 
+test("check fails when the replay loses a fixup without a conflict, and names only the files that lost it", () => {
+  const { dir, commit } = stackOfTwo();
+  commit("fixup! patch one", { "a.txt": "1\none\n2\n" });
+  commit("docs: ledger", { "fork-patches/p.md": `${manual("patch one")}more\n` });
+  const result = cli(dir, "check", "--stack", "HEAD");
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stdout, /differ from the stack after the replay:\n\n- `a\.txt`\n\n/);
+});
+
+test("check passes when only the ledger and the SDK pins differ after the replay", () => {
+  const { dir, git, commit } = repo();
+  commit("base", { "a.txt": "a\n", [PINS]: "{}\n", "fork-patches/p.md": manual("patch one") });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "stack");
+  commit("patch one", { "one.txt": "1\n", [PINS]: "{ \"one\": 1 }\n" });
+  commit("patch two", { "two.txt": "2\n", [PINS]: "{ \"two\": 2 }\n" });
+  // Conflicts in the pins, so the replay keeps the side it already has.
+  commit("fixup! patch one", { "one.txt": "1 fixed\n", [PINS]: "{ \"fixed\": 3 }\n" });
+  commit("docs: ledger", { "PATCHES.md": "rules\n" });
+  const result = cli(dir, "check", "--stack", "HEAD");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+});
+
 test("check names the fixups behind a conflict that shows in a later patch, and no other fixup", () => {
   const { dir, git, commit } = repo();
   commit("base", { "a.txt": "1\n2\n" });

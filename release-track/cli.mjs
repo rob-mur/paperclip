@@ -12,7 +12,8 @@
 //     upstream commit that broke it. Writes rebase_ok and candidate_sha.
 //   node cli.mjs check --stack <ref>
 //     Replays the stack onto the stable tag it already sits on. Exits 1 on a
-//     conflict, and names the commit, the files and the fixups behind it. The
+//     conflict, and names the commit, the files and the fixups behind it. Also
+//     exits 1 when the result differs from the stack, and names the files. The
 //     PR check on rob/patches runs it on the merged result.
 //   node cli.mjs next-tag --tag <upstream tag>
 //     Writes tag=v<version>-rob.<n>, one above the tags already in the repo.
@@ -25,6 +26,7 @@ import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs
 import { parseArgs } from "node:util";
 import {
   STABLE_TAG,
+  changedFiles,
   compareTags,
   findBreakingUpstream,
   fixupsBehind,
@@ -88,7 +90,21 @@ function check() {
   // A probe: whether the stack applies does not depend on the SDK pins.
   const result = replay({ git, onto: base, list, probe: true });
   if (result.ok) {
-    summary(`The stack replays onto its own base \`${base}\`: ${list.length} commits, no conflict.`);
+    const lost = changedFiles({ git, from: stack, to: result.sha });
+    if (lost.length === 0) {
+      summary(`The stack replays onto its own base \`${base}\`: ${list.length} commits, no conflict, same files.`);
+      return;
+    }
+    summary([
+      `## The stack changes when it replays onto its own base \`${base}\``,
+      "",
+      "No commit conflicts, but these files differ from the stack after the replay:",
+      "",
+      ...lost.map((file) => `- \`${file}\``),
+      "",
+      "The release track moves each `fixup!` commit next to its patch. A fixup of an earlier patch that removes a line a later patch adds then has no effect, because the later patch adds the line again. Make it a fixup of the patch that adds the line.",
+    ].join("\n"));
+    process.exitCode = 1;
     return;
   }
   const { conflict } = result;
