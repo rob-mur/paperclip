@@ -13,7 +13,7 @@ import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notificatio
 import { notifyExternalConversationSettlement } from "./external-conversation-settlement-notifications.js";
 import { and, eq } from "drizzle-orm";
 import { agents, assets, agentConfigRevisions, agentTaskSessions, agentRuntimeState, issues, type Db } from "@paperclipai/db";
-import { normalizeAgentUrlKey, extractAgentMentionIds } from "@paperclipai/shared";
+import { aiRoutingHarness, normalizeAgentUrlKey, extractAgentMentionIds } from "@paperclipai/shared";
 import { normalizePaperclipRunnerAdapterConfig } from "@paperclipai/adapter-utils/server-utils";
 import { conflict, forbidden, notFound, unprocessable } from "../errors.js";
 import { agentRecordQueries, type UpdateAgentOptions, type AgentConfigurationPatch, type AgentConfigurationRecord, isPlainRecord, buildConfigSnapshot,
@@ -199,13 +199,18 @@ export async function completeAgentConfiguration(txDb: Db, existing: AgentConfig
 
   const priorRuntime = isPlainRecord(existing.runtimeConfig) ? existing.runtimeConfig : {};
   const nextRuntime = isPlainRecord(updated.runtimeConfig) ? updated.runtimeConfig : {};
-  if (!isDeepStrictEqual(priorRuntime.aiConnection, nextRuntime.aiConnection)) {
+  const changedConnection = !isDeepStrictEqual(priorRuntime.aiConnection, nextRuntime.aiConnection);
+  // On the host's own sign-in each harness has its own account, so a new
+  // harness changes the account while the saved connection stays empty.
+  const changedHarness = aiRoutingHarness(existing.adapterType, priorAdapterConfig.provider, priorAdapterConfig.acpxAgent)
+    !== aiRoutingHarness(updated.adapterType, afterConfig.provider, afterConfig.acpxAgent);
+  if (changedConnection || changedHarness) {
     // A usage limit belongs to the account it was reported on. Work held for
     // it rechecks now, against the account the agent uses from here on.
     const actorAgentId = options?.recordRevision?.createdByAgentId;
     const actorUserId = options?.recordRevision?.createdByUserId;
     await releaseProviderLimitWaits(txDb, {
-      companyId: existing.companyId, agentId: id, reason: "ai_connection_changed", publications,
+      companyId: existing.companyId, agentId: id, reason: changedConnection ? "ai_connection_changed" : "harness_changed", publications,
       actor: actorAgentId ? { actorType: "agent", actorId: actorAgentId } : actorUserId ? { actorType: "user", actorId: actorUserId } : undefined,
     });
   }
