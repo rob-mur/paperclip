@@ -1457,6 +1457,7 @@ export type {
   CostDataQualityReason,
   IssueCostSummary,
   ApiEquivalent,
+  ModelPriceNotices,
   CostByAgent,
   CostByUser,
   CostByUserReport,

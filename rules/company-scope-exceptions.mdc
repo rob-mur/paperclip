@@ -36,6 +36,9 @@ company scope here.
   an instance admin can read it, it is off unless `PAPERCLIP_SERVER_METRICS` is
   set, and it returns numbers and a build revision only: no SQL, names, IDs or
   hostnames. It persists nothing and changes nothing.
+- **The model price copy** (`data/model-prices.json`) is public list prices from
+  one published file. The prices are the same for every company, and the copy
+  contains no company or user data.
 
 ## Requirements
 

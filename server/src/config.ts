@@ -123,6 +123,8 @@ export interface Config extends StorageConfig {
   telemetryEnabled: boolean;
   announcementsEnabled: boolean;
   announcementsFeedUrl: string;
+  modelPriceFeedEnabled: boolean;
+  modelPriceFeedUrl: string;
 }
 
 let tailscaleAddressForProcess: { address: string | undefined } | undefined;
@@ -445,6 +447,8 @@ export function loadConfig(override?: PaperclipConfig | null): Config {
     telemetryEnabled: fileConfig?.telemetry?.enabled ?? true,
     announcementsEnabled: process.env.PAPERCLIP_ANNOUNCEMENTS_ENABLED !== "false",
     announcementsFeedUrl: process.env.PAPERCLIP_ANNOUNCEMENTS_FEED_URL?.trim() || "https://pages.paperclip.ing/announcements/v1/current.json",
+    modelPriceFeedEnabled: process.env.PAPERCLIP_MODEL_PRICE_FEED_ENABLED !== "false",
+    modelPriceFeedUrl: process.env.PAPERCLIP_MODEL_PRICE_FEED_URL?.trim() || "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json",
   };
 }
 
