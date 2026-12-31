@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   findBreakingUpstream,
   makeGit,
@@ -243,6 +245,84 @@ test("a fixup folds into its patch when only PATCHES.md conflicts between them",
   assert.equal(git.raw("show", `${result.sha}:a.txt`), "1 upstream\n2\n3\nours\n4\n");
 });
 
+const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
+function cli(cwd, ...args) {
+  const env = { ...process.env };
+  delete env.GITHUB_OUTPUT;
+  delete env.GITHUB_STEP_SUMMARY;
+  return spawnSync("node", [CLI, ...args], { cwd, env, encoding: "utf8" });
+}
+
+// A stack whose second patch adds a line below the first patch's line.
+function stackOfTwo() {
+  const r = repo();
+  r.commit("base", { "a.txt": "1\n2\n", "fork-patches/p.md": manual("patch one") });
+  r.git("tag", "v1.0.0");
+  r.git("checkout", "-q", "-b", "stack");
+  r.commit("patch one", { "a.txt": "1\none\n2\n" });
+  r.commit("patch two", { "a.txt": "1\none\ntwo\n2\n" });
+  return r;
+}
+
+test("check passes a stack whose fixup folds into its patch", () => {
+  const { dir, commit } = stackOfTwo();
+  commit("patch three", { "c.txt": "c\n" });
+  commit("fixup! patch three", { "c.txt": "c fixed\n" });
+  const result = cli(dir, "check", "--stack", "HEAD");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /replays onto its own base `v1\.0\.0`/);
+});
+
+test("check fails a cleanly merged PR whose fixup edits a later patch's line, and names the fixup and the file", () => {
+  const { dir, git, commit } = stackOfTwo();
+  git("checkout", "-q", "-b", "pr");
+  const fixup = commit("fixup! patch one", { "a.txt": "1\none\ntwo fixed\n2\n" });
+  git("checkout", "-q", "stack");
+  git("merge", "-q", "--no-ff", "-m", "Merge pull request #1", "pr");
+  const result = cli(dir, "check", "--stack", "HEAD");
+  assert.equal(result.status, 1, result.stderr);
+  assert.ok(result.stdout.includes(`**Conflict** in \`fixup! patch one\` (\`${fixup.slice(0, 10)}\`), files: \`a.txt\`.`), result.stdout);
+});
+
+test("check names the fixups behind a conflict that shows in a later patch, and no other fixup", () => {
+  const { dir, git, commit } = repo();
+  commit("base", { "a.txt": "1\n2\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "stack");
+  commit("patch one", { "one.txt": "1\n" });
+  const beforeTwo = commit("fixup! patch one", { "a.txt": "1 one\n2\n" });
+  const two = commit("patch two", { "a.txt": "1 one\n2 two\n" });
+  commit("fixup! patch one", { "a.txt": "1 one\n2\n" });
+  // Applies on patch one, because the fixup above took patch two's line out.
+  const rewrite = commit("fixup! patch one", { "a.txt": "1 one\n2 fixed\n" });
+  const otherFile = commit("fixup! patch one", { "b.txt": "b\n" });
+  const result = cli(dir, "check", "--stack", "HEAD");
+  assert.equal(result.status, 1, result.stderr);
+  const short = (sha) => sha.slice(0, 10);
+  assert.ok(result.stdout.includes(`**Conflict** in \`patch two\` (\`${short(two)}\`), files: \`a.txt\`.`), result.stdout);
+  assert.ok(result.stdout.includes(`- \`fixup! patch one\` (\`${short(rewrite)}\`)`), result.stdout);
+  assert.ok(!result.stdout.includes(short(beforeTwo)), result.stdout);
+  assert.ok(!result.stdout.includes(short(otherFile)), result.stdout);
+});
+
+test("prepare reports a conflict when the tag is the stack's own base", () => {
+  const { dir, commit } = stackOfTwo();
+  const fixup = commit("fixup! patch one", { "a.txt": "1\none\ntwo fixed\n2\n" });
+  const out = path.join(mkdtempSync(path.join(tmpdir(), "rt-out-")), "prepare.json");
+  const prepared = cli(dir, "prepare", "--stack", "HEAD", "--tag", "v1.0.0", "--old-base", "v1.0.0", "--out", out);
+  assert.equal(prepared.status, 0, prepared.stderr);
+  assert.match(prepared.stdout, /rebase_ok=false/);
+  const { rebase } = JSON.parse(readFileSync(out, "utf8"));
+  assert.equal(rebase.conflict.sha, fixup);
+  assert.deepEqual(rebase.conflict.files, ["a.txt"]);
+  assert.equal(rebase.culprit, null);
+
+  const report = cli(dir, "report", "--prepare", out, "--out", `${out}.report`);
+  assert.equal(report.status, 1, report.stderr);
+  assert.match(report.stdout, /\*\*Conflict\*\* in `fixup! patch one`/);
+  assert.match(report.stdout, /No upstream commit is to blame/);
+});
+
 test("a change upstream already has replays to nothing and is skipped", () => {
   const { git, commit } = repo();
   commit("base", { "a.txt": "one\n" });
@@ -333,8 +413,7 @@ test("a conflict in the SDK pins and another file still stops the replay", () =>
   assert.deepEqual(result.conflict.files.sort(), ["a.txt", PINS].sort());
 });
 
-test("the tracks ship on the gate's regression verdict, not on its Quality report", async () => {
-  const { readFileSync } = await import("node:fs");
+test("the tracks ship on the gate's regression verdict, not on its Quality report", () => {
   const read = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
   assert.match(read("patch-gate.yml"), /outputs:\n\s+verdict:\n\s+value: \$\{\{ jobs\.compare\.outputs\.verdict \}\}/);
   for (const [file, job] of [["release-track.yml", "ship"], ["main-track.yml", "publish"]]) {

@@ -149,7 +149,8 @@ const FIXUP = /^(?:fixup|squash|amend)! (.*)$/;
 // base and the stack (merges flatten into one line), with fixup! commits moved
 // right after their target and the dropped rows' commits taken out.
 // Commits that change only the ledger are left out; the replay ends with one
-// commit that writes the ledger as it should be.
+// commit that writes the ledger as it should be. `position` is a commit's place
+// in the stack before the fixups move.
 export function replayList({ git, oldBase, stack, dropSubjects = [] }) {
   // Walk the first-parent line, as the gate does; a merge contributes the
   // commits it brought in, oldest first.
@@ -157,7 +158,7 @@ export function replayList({ git, oldBase, stack, dropSubjects = [] }) {
   for (const step of lines(git("rev-list", "--first-parent", "--reverse", `${oldBase}..${stack}`))) {
     const parents = git("log", "-1", "--format=%P", step).split(" ");
     const shas = parents.length > 1 ? lines(git("rev-list", "--reverse", "--topo-order", "--no-merges", `${parents[0]}..${step}`)) : [step];
-    for (const sha of shas) commits.push({ sha, subject: git("log", "-1", "--format=%s", sha) });
+    for (const sha of shas) commits.push({ sha, subject: git("log", "-1", "--format=%s", sha), position: commits.length });
   }
   const dropped = new Set(dropSubjects);
   const docsOnly = (sha) => {
@@ -290,12 +291,26 @@ function refreshPins(wt, onto) {
   wt("commit", "-q", "-m", `test(runner-e2e): SDK public input pins for ${onto}\n\nWritten by the release track.`);
 }
 
+// The fixups that can cause a conflict replay() found: those that touch a file
+// in conflict and were folded into the commit in conflict, or moved ahead of it
+// from a later place in the stack. A moved fixup can break a patch that it does
+// not belong to, and replay() then names only that patch.
+export function fixupsBehind({ git, list, conflict }) {
+  const at = list.findIndex((commit) => commit.sha === conflict.sha);
+  return list.slice(0, conflict.index + 1).filter((commit, index) => {
+    if (!commit.fixupOf || (index < at && commit.position < list[at].position)) return false;
+    return lines(git("diff-tree", "--no-commit-id", "--name-only", "-r", commit.sha)).some((file) => conflict.files.includes(file));
+  });
+}
+
 // Finds the first upstream commit (first-parent, between the old base and
 // the tag) onto which the stack up to and including `list[index]` no longer
 // applies. The old base is known good and the tag known bad, as in
-// `git bisect --first-parent`.
+// `git bisect --first-parent`. Returns null when the tag is the old base: then
+// no upstream commit is to blame.
 export function findBreakingUpstream({ git, oldBase, tag, list, index }) {
   const upstream = lines(git("rev-list", "--first-parent", "--reverse", `${oldBase}..${tag}`));
+  if (upstream.length === 0) return null;
   const prefix = list.slice(0, index + 1);
   let good = -1;
   let bad = upstream.length - 1;
