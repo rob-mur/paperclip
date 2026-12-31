@@ -326,6 +326,10 @@ The run fails when nothing ships, so a red run always needs a look. The
 name the dropped rows, the conflict and its upstream commit, and the gate
 result. The gate's own report names the patch behind a regression.
 
+When the tag is the one the stack already sits on, no upstream commit is to
+blame for a conflict, and the report says so. It lists the fixups that touch
+the files in conflict.
+
 The server does not update by itself. After a ship, the Paperclip Maintainer
 deploys the tag with `deploy-paperclip.sh` from `immich-config` and checks
 health. After a failure, it opens a fix task from the report.
@@ -346,6 +350,26 @@ gh workflow run release-track.yml --repo rob-mur/paperclip --ref ci/patch-gate \
 The workflow pushes with the deploy key in the secret
 `RELEASE_TRACK_DEPLOY_KEY`, because the `GITHUB_TOKEN` cannot push commits
 that change `.github/workflows`, and the stack has one.
+
+### Replay check on patch PRs
+
+A `fixup!` commit can edit lines that a later patch added, or lines next to
+them. The PR then merges cleanly, but the fixup no longer folds into its patch
+and the next rebase stops (MAC-3989). So each PR to `rob/patches` runs
+`cli.mjs check` on the merged result, from
+`.github/workflows/stack-replay.yml` on that branch. It replays the stack onto
+its own base tag and fails on a conflict. The job summary names the commit, the
+files and the fixups behind it. The workflow file is on `rob/patches` because
+GitHub reads a `pull_request` workflow from the PR's merge commit. The code
+stays here.
+
+The check sees `rob/patches` as it was when the PR's run started. If another PR
+merged since, run it again before you merge. To run it by hand on a checkout of
+the stack that has the upstream tags:
+
+```sh
+node <ci/patch-gate checkout>/release-track/cli.mjs check --stack HEAD
+```
 
 ## Main track
 

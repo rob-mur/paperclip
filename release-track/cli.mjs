@@ -10,6 +10,10 @@
 //     Runs each row's removal check, then replays the stack onto the tag
 //     without the rows that can go. On a conflict it names the patch and the
 //     upstream commit that broke it. Writes rebase_ok and candidate_sha.
+//   node cli.mjs check --stack <ref>
+//     Replays the stack onto the stable tag it already sits on. Exits 1 on a
+//     conflict, and names the commit, the files and the fixups behind it. The
+//     PR check on rob/patches runs it on the merged result.
 //   node cli.mjs next-tag --tag <upstream tag>
 //     Writes tag=v<version>-rob.<n>, one above the tags already in the repo.
 //   node cli.mjs report --prepare prepare.json [--gate <result>] [--gate-report <file>]
@@ -23,6 +27,7 @@ import {
   STABLE_TAG,
   compareTags,
   findBreakingUpstream,
+  fixupsBehind,
   makeGit,
   newestStableTag,
   nextRobTag,
@@ -61,11 +66,45 @@ const summary = (text) => {
   console.log(text);
 };
 
+// The stable tag the stack sits on.
+function baseOf(stack) {
+  const base = newestStableTag(git("tag", "--merged", stack, "--list", "v*").split("\n"));
+  if (!base) throw new Error(`no stable tag in the history of ${stack}`);
+  return base;
+}
+
+function conflictLines({ conflict, fixups }) {
+  const name = ({ sha, subject }) => `\`${subject}\` (\`${sha.slice(0, 10)}\`)`;
+  const out = [`**Conflict** in ${name(conflict)}, files: ${conflict.files.map((file) => `\`${file}\``).join(", ")}.`];
+  const others = fixups.filter((fixup) => fixup.sha !== conflict.sha);
+  if (others.length) out.push("", "Fixups that touch these files and fold in at or before this commit:", "", ...others.map((fixup) => `- ${name(fixup)}`));
+  return out;
+}
+
+function check() {
+  const { stack } = values;
+  const base = baseOf(stack);
+  const list = replayList({ git, oldBase: base, stack });
+  // A probe: whether the stack applies does not depend on the SDK pins.
+  const result = replay({ git, onto: base, list, probe: true });
+  if (result.ok) {
+    summary(`The stack replays onto its own base \`${base}\`: ${list.length} commits, no conflict.`);
+    return;
+  }
+  const { conflict } = result;
+  summary([
+    `## The stack does not replay onto its own base \`${base}\``,
+    "",
+    ...conflictLines({ conflict, fixups: fixupsBehind({ git, list, conflict }) }),
+    "",
+    "The release track moves each `fixup!` commit next to its patch, so a fixup of an earlier patch must not edit lines that a later patch adds, or lines next to them. Split it into one `fixup!` commit for each patch whose lines it edits. For lines next to a later patch's lines, make it a fixup of that later patch.",
+  ].join("\n"));
+  process.exitCode = 1;
+}
+
 function detect() {
   const stackSha = git("rev-parse", `${values.stack}^{commit}`);
-  const merged = git("tag", "--merged", stackSha, "--list", "v*").split("\n").filter(Boolean);
-  const oldBase = newestStableTag(merged);
-  if (!oldBase) throw new Error(`no stable tag in the history of ${values.stack}`);
+  const oldBase = baseOf(stackSha);
   const newest = newestStableTag(git("tag", "--list", "v*").split("\n").filter(Boolean));
   const tag = values.tag || newest;
   if (!STABLE_TAG.test(tag)) throw new Error(`${tag} is not a stable vX.Y.Z tag`);
@@ -95,8 +134,11 @@ function prepare() {
     .flatMap((entry) => entry.subjects.filter((subject) => !subjects.has(subject)).map((subject) => ({ row: entry.row, subject })));
 
   const result = replay({ git, onto: tag, list, ledger: { ref: stack, drop: dropRows } });
-  let culprit = null;
-  if (!result.ok) culprit = findBreakingUpstream({ git, oldBase, tag, list, index: result.conflict.index });
+  let failure = null;
+  if (!result.ok) {
+    const { conflict } = result;
+    failure = { conflict, fixups: fixupsBehind({ git, list, conflict }), culprit: findBreakingUpstream({ git, oldBase, tag, list, index: conflict.index }) };
+  }
 
   const prepared = {
     schema: "release-track.prepare@1",
@@ -108,7 +150,7 @@ function prepare() {
     dropRows,
     unmatched,
     commits: list.map(({ sha, subject, fixupOf }) => ({ sha, subject, fixupOf: fixupOf ?? null })),
-    rebase: result.ok ? { ok: true, sha: result.sha } : { ok: false, conflict: result.conflict, culprit },
+    rebase: result.ok ? { ok: true, sha: result.sha } : { ok: false, ...failure },
   };
   writeFileSync(values.out, `${JSON.stringify(prepared, null, 2)}\n`);
   output("rebase_ok", result.ok);
@@ -142,9 +184,10 @@ function report() {
   if (rebase.ok) {
     out.push(`Clean. ${prepared.commits.length} commits replayed (merges flattened, \`fixup!\` commits folded in), candidate \`${rebase.sha.slice(0, 10)}\`.`);
   } else {
-    const { conflict, culprit } = rebase;
-    out.push(`**Conflict** in \`${conflict.subject}\` (\`${conflict.sha.slice(0, 10)}\`), files: ${conflict.files.map((file) => `\`${file}\``).join(", ")}.`);
+    const { culprit } = rebase;
+    out.push(...conflictLines(rebase));
     if (culprit) out.push("", `Upstream commit that broke it: \`${culprit.sha.slice(0, 10)}\` ${culprit.subject} (bisected ${culprit.range} first-parent commits in ${culprit.probes} steps).`);
+    else out.push("", `No upstream commit is to blame: the stack already sits on \`${prepared.tag}\`.`);
     out.push("", `\`${prepared.stack}\` stays on the last good build.`);
   }
   out.push("", "### Gate", "", `Result: ${gate}${gateReport ? `, verdict \`${gateReport.verdict}\`` : ""}. The gate's own summary and its \`patch-gate-report\` artifact name the patch on a regression.`);
@@ -156,6 +199,6 @@ function nextTag() {
   output("tag", nextRobTag(git("tag", "--list").split("\n"), values.tag));
 }
 
-const commands = { detect, prepare, "next-tag": nextTag, report };
-if (!commands[command]) throw new Error(`usage: cli.mjs detect|prepare|next-tag|report ...`);
+const commands = { detect, prepare, check, "next-tag": nextTag, report };
+if (!commands[command]) throw new Error(`usage: cli.mjs detect|prepare|check|next-tag|report ...`);
 commands[command]();
