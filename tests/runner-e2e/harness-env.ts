@@ -166,6 +166,7 @@ export function buildRunnerE2EProcessEnvironment(
     && executions[0]!.task.id === CHAT_ANNOUNCEMENT_SCENARIO;
   result.PAPERCLIP_ANNOUNCEMENTS_ENABLED = announcement ? "true" : "false";
   if (announcement) result.PAPERCLIP_ANNOUNCEMENTS_FEED_URL = CHAT_ANNOUNCEMENT_FEED_URL;
+  result.PAPERCLIP_MODEL_PRICE_FEED_ENABLED = "false";
   delete result.OPENCODE_ALLOW_ALL_MODELS;
   // Discard ambient admission. Only explicit candidate cells authorize the
   // exact model in their isolated server; credentials still use company secrets.

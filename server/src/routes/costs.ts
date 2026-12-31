@@ -32,6 +32,7 @@ import {
   accessService,
 } from "../services/index.js";
 import { assertBoard, assertCompanyAccess, getAccessibleResource, getActorInfo } from "./authz.js";
+import { currentModelPriceNotices } from "../services/model-price-notices.js";
 import { fetchCompanyQuotaWindows } from "../services/quota-windows.js";
 import { attentionHandledDetails, attentionHandledFor } from "../services/attention-receipts.js";
 import { badRequest, forbidden } from "../errors.js";
@@ -227,7 +228,7 @@ export function costRoutes(
     if (!(await assertCompanyCostReadAllowed(req, res, companyId))) return;
     const range = parseCostDateRange(req.query);
     const summary = await costs.summary(companyId, range);
-    res.json(summary);
+    res.json({ ...summary, modelPriceNotices: await currentModelPriceNotices() });
   });
 
   router.get("/issues/:id/cost-summary", async (req, res) => {

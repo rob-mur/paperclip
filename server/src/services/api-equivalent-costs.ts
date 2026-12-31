@@ -3,6 +3,7 @@ import type { Db } from "@paperclipai/db";
 import type { ApiEquivalent } from "@paperclipai/shared";
 import type { CostDateRange } from "./cost-date-range.js";
 import { priceAtListPrice, resolveListPriceModel } from "./model-list-prices.js";
+import { refreshModelPricesIfDue } from "./model-price-feed.js";
 
 type Row = {
   group_key: string | null;
@@ -137,6 +138,7 @@ async function apiEquivalentGrouped(db: Db, companyId: string, range: CostDateRa
 }
 
 async function apiEquivalentRows(db: Db, companyId: string, range: CostDateRange | undefined, grouping: Grouping): Promise<Row[]> {
+  refreshModelPricesIfDue();
   const from = range?.from ? sql`and e.occurred_at >= ${range.from.toISOString()}::timestamptz` : sql``;
   const to = range?.to ? sql`and e.occurred_at <= ${range.to.toISOString()}::timestamptz` : sql``;
   const usd = (value: SQL) => sql`case when length(trim(${value})) <= 40 and trim(${value}) ~ ${DECIMAL_PATTERN} then trim(${value})::numeric end`;
