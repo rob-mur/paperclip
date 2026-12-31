@@ -74,15 +74,23 @@ export function readWakeHoldUntil(context: unknown): number | null {
   return Number.isNaN(at) ? null : at;
 }
 
-export function isWakeHeld(context: unknown, now = Date.now()): boolean {
+/** `PAPERCLIP_WAKE_HOLD=off` also releases runs whose hold was saved before the
+ * switch. It never ends a usage hold: the usage guard has its own setting. */
+function holdReleasedByEnv(context: unknown, env: NodeJS.ProcessEnv): boolean {
+  return wakeHoldOffByEnv(env) && (context as Record<string, unknown> | null)?.[WAKE_HOLD_KIND_CONTEXT_KEY] !== "usage";
+}
+
+export function isWakeHeld(context: unknown, now = Date.now(), env: NodeJS.ProcessEnv = process.env): boolean {
+  if (holdReleasedByEnv(context, env)) return false;
   const until = readWakeHoldUntil(context);
   return until !== null && until > now;
 }
 
 /** The hold a queued run waits on now, for display, or null when it is not held. */
-export function readActiveWakeHold(context: unknown, now = Date.now()): { kind: WakeHoldKind; until: string } | null {
+export function readActiveWakeHold(context: unknown, now = Date.now(),
+  env: NodeJS.ProcessEnv = process.env): { kind: WakeHoldKind; until: string } | null {
   const until = readWakeHoldUntil(context);
-  if (until === null || until <= now) return null;
+  if (until === null || until <= now || holdReleasedByEnv(context, env)) return null;
   const record = context as Record<string, unknown>;
   const saved = record[WAKE_HOLD_KIND_CONTEXT_KEY];
   const kind: WakeHoldKind = saved === "comment" || saved === "background" || saved === "usage"

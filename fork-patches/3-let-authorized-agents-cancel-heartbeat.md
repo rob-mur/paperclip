@@ -1,6 +1,6 @@
 # Let authorized agents cancel heartbeat runs through the bridge
 
-Carried feature. Agents that manage a run's agent can cancel that run; in practice only Chief of Staff (MAC-111). Owner waived the week on 2026-12-08
+Carried feature. Agents that manage a run's agent can cancel that run; in practice only Chief of Staff (MAC-111). Owner waived the week on 2026-12-08. An agent's Stop of a native run ends it cancelled, like a person's Stop, and an agent that may not read run telemetry gets only the run's id and status back. Both come from the review of #25073, commit `e9b07231d6` (MAC-4039)
 
 ## Upstream
 

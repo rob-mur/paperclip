@@ -126,6 +126,7 @@ import { evaluateCodexCredentialReadiness } from "@paperclipai/adapter-codex-loc
 import { mergeExecutionEnv, readRoutineExecutionEnvironment } from "../execution-environment-bindings.js";
 import type { TrustPresetResolution } from "../trust-preset-resolver.js";
 import { WAKE_HOLD_CONTEXT_KEY, WAKE_HOLD_KIND_CONTEXT_KEY } from "./wake-hold.js";
+import { USAGE_HOLD_CONTEXT_KEY } from "./usage-guard.js";
 
 const EXTERNAL_ATTACHMENT_OMISSIONS_KEY = "externalAttachmentOmissions";
 
@@ -1844,7 +1845,7 @@ export async function resolveAcceptedPlanWakeRoutingDecision(args: {
 export function mergeCoalescedContextSnapshot(
   existingRaw: unknown,
   incoming: Record<string, unknown>,
-  options: { preserveExistingInteractionContinuation?: boolean } = {},
+  options: { preserveExistingInteractionContinuation?: boolean; endsWakeHold?: boolean } = {},
 ) {
   const existing = parseObject(existingRaw);
   const existingSource = readNonEmptyString(existing.source);
@@ -1880,10 +1881,11 @@ export function mergeCoalescedContextSnapshot(
   if (preservesExternalChatOrigin) {
     merged.source = existingSource;
   }
-  // A wake that does not wait sends a null hold: the run it joins starts at once.
-  if (merged[WAKE_HOLD_CONTEXT_KEY] === null) {
+  // The joining wake does not wait, so the run it joins starts at once.
+  if (options.endsWakeHold) {
     delete merged[WAKE_HOLD_CONTEXT_KEY];
     delete merged[WAKE_HOLD_KIND_CONTEXT_KEY];
+    delete merged[USAGE_HOLD_CONTEXT_KEY];
   }
   if (
     existing.forceFreshSession === true ||

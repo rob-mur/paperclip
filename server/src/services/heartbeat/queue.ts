@@ -2796,9 +2796,14 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
     if (heldKind === "usage") {
       // The usage guard decides again at claim, now counting this wake's origin
       // (a person's comment starts the run at once).
-      merged[WAKE_HOLD_CONTEXT_KEY] = input.hold.until?.toISOString() ?? null;
-      merged[WAKE_HOLD_KIND_CONTEXT_KEY] = input.hold.until ? input.hold.kind : null;
-      merged[USAGE_HOLD_CONTEXT_KEY] = null;
+      delete merged[USAGE_HOLD_CONTEXT_KEY];
+      if (input.hold.until) {
+        merged[WAKE_HOLD_CONTEXT_KEY] = input.hold.until.toISOString();
+        merged[WAKE_HOLD_KIND_CONTEXT_KEY] = input.hold.kind;
+      } else {
+        delete merged[WAKE_HOLD_CONTEXT_KEY];
+        delete merged[WAKE_HOLD_KIND_CONTEXT_KEY];
+      }
     }
     const [run] = await tx.update(heartbeatRuns).set({ contextSnapshot: merged, updatedAt: new Date() })
       .where(and(eq(heartbeatRuns.id, held.id), eq(heartbeatRuns.status, "queued"))).returning();
@@ -5044,9 +5049,8 @@ export function createHeartbeatQueue(db: Db, dependencies: HeartbeatQueueDepende
               wakeCommentId,
               forceFreshSession:
                 enrichedContextSnapshot.forceFreshSession === true,
-              contextSnapshot: holdUntil ? enrichedContextSnapshot
-                : { ...enrichedContextSnapshot, [WAKE_HOLD_CONTEXT_KEY]: null, [WAKE_HOLD_KIND_CONTEXT_KEY]: null,
-                  [USAGE_HOLD_CONTEXT_KEY]: null },
+              contextSnapshot: enrichedContextSnapshot,
+              endsWakeHold: !holdUntil,
               source,
               triggerDetail,
               payload,
