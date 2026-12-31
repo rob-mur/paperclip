@@ -197,6 +197,12 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   // only check.
   { method: "POST", path: /^\/api\/projects\/[^/]+\/workspaces$/ },
   { method: "GET", path: /^\/api\/goals\/[^/]+$/ },
+  // Read a responsibility, and read or write its status. The run prompt asks
+  // for the status write. The server lets only the reporting agent or an agent
+  // working under the responsibility write it.
+  { method: "GET", path: /^\/api\/responsibilities\/[^/]+$/ },
+  { method: "GET", path: /^\/api\/responsibilities\/[^/]+\/status-report$/ },
+  { method: "POST", path: /^\/api\/responsibilities\/[^/]+\/status-report$/ },
 
   { method: "GET", path: /^\/api\/companies\/[^/]+\/heartbeat-runs$/ },
   { method: "GET", path: /^\/api\/companies\/[^/]+\/live-runs$/ },
