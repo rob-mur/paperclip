@@ -1,0 +1,48 @@
+# Fails a PR to rob/patches when the merged stack no longer replays onto its own
+# base tag: the next release track rebase would stop on the same conflict. The
+# code and its README are on ci/patch-gate ("Replay check on patch PRs").
+name: Stack replay
+
+on:
+  pull_request:
+    branches: [rob/patches]
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    name: Stack replays onto its own tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      # The default ref is the PR's merge commit, so this is the merged result.
+      - name: Check out the merged stack
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          path: stack
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check out the release track
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ci/patch-gate
+          path: gate
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      # The fork does not carry upstream's tags. The replay makes commits, so
+      # git needs a name.
+      - name: Replay the stack
+        working-directory: stack
+        run: |
+          git fetch --quiet --no-tags https://github.com/paperclipai/paperclip.git '+refs/tags/v*:refs/tags/v*'
+          git config user.name "paperclip-stack-replay"
+          git config user.email "paperclip-stack-replay@users.noreply.github.com"
+          node ../gate/release-track/cli.mjs check --stack HEAD
