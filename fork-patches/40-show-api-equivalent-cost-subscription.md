@@ -4,7 +4,7 @@ Carried feature. Plan-billed runs are stored at $0, so the Costs page, each agen
 
 ## Upstream
 
-PR [#22745](https://github.com/paperclipai/paperclip/pull/22745) by another contributor, open, not reviewed (agents, dashboard, total). Our extension: PR [#25518](https://github.com/paperclipai/paperclip/pull/25518), opened 2026-12-16, stacked on #22745
+PR [#22745](https://github.com/paperclipai/paperclip/pull/22745) by another contributor, open, not reviewed (agents, dashboard, total). Our extension: PR [#25518](https://github.com/paperclipai/paperclip/pull/25518), opened 2026-12-16, stacked on #22745. Price feed: feature request [#28295](https://github.com/paperclipai/paperclip/issues/28295), filed 2026-12-31 with the owner's word (MAC-3890); its PR opens after #22745 merges (MAC-4026)
 
 ## Remove when
 
