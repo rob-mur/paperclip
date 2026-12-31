@@ -103,12 +103,8 @@ export function newerThanListed(models: string[], listed: string[]): string[] {
 export function resolveListPriceModel(model: string): { key: string; assumed: boolean } | null {
   // Before the vendor prefix is removed: it is part of a free model's ID.
   if (isOpenRouterFreeModel(model.trim())) return { key: OPENROUTER_FREE, assumed: false };
-  const name = model.trim().toLowerCase()
-    .replace(/^(anthropic|openai)\//, "")
-    .replace(/\[[^\]]*\]$/, "")
-    .replace(/-\d{8}$/, "");
-  if (!name) return null;
-  const resolved = Object.hasOwn(MODEL_ALIASES, name) ? MODEL_ALIASES[name] : name;
+  const resolved = normalizeModelName(model);
+  if (!resolved) return null;
   if (Object.hasOwn(prices, resolved)) return { key: resolved, assumed: false };
   const key = newestListedInFamily(resolved);
   return key ? { key, assumed: true } : null;
