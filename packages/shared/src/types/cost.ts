@@ -44,6 +44,15 @@ export interface CostSummary {
   budgetCents: number;
   utilizationPercent: number;
   apiEquivalent?: ApiEquivalent;
+  /** Null when the price feed is off. */
+  modelPriceNotices?: ModelPriceNotices | null;
+}
+
+export interface ModelPriceNotices {
+  /** Models that keep their old price because the feed's price is very different. */
+  heldModels: string[];
+  /** New Claude and GPT models in the feed that the model dropdown does not have. */
+  unlistedModels: string[];
 }
 
 export interface ApiEquivalent {
