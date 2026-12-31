@@ -3,6 +3,7 @@ import { DecisionHistory } from "../components/decision-models/DecisionHistory";
 import { SubscriptionCostCard, SubscriptionTokenUsage } from "../components/SubscriptionCostCard";
 import { subscriptionsApi } from "../api/subscriptions";
 import { useSearchParams } from "@/lib/router";
+import { ModelPriceNotices } from "../components/ModelPriceNotices";
 import { CostEstimateLabel } from "../components/CostEstimateLabel";
 import { ApiEquivalentAmount, API_EQUIVALENT_TOOLTIP, assumedPricesNote, formatApiEquivalent, hasApiEquivalent, unpricedTokensNote } from "../components/ApiEquivalentAmount";
 import { CostAmount } from "../components/CostAmount";
@@ -770,6 +771,7 @@ export function Costs({
               icon={ArrowUpRight}
             />
           </div>
+          <ModelPriceNotices notices={spendData?.summary.modelPriceNotices} />
           {subscriptions && Number(subscriptions.subscription.costCents) > 0 && <p className="text-sm text-muted-foreground">Subscription accounts also have {formatCents(Number(subscriptions.subscription.costCents))} in recorded usage charges for this period, separate from monthly fees.</p>}
           {subscriptions && subscriptions.unknown.eventCount > 0 && <p className="text-sm text-muted-foreground">Other billing usage: {formatTokens(subscriptions.unknown.inputTokens + subscriptions.unknown.cachedInputTokens + subscriptions.unknown.outputTokens)} tokens{Number(subscriptions.unknown.costCents) > 0 ? ` · ${formatCents(Number(subscriptions.unknown.costCents))} in recorded charges` : ""}, included in the inference ledger.</p>}
           {subscriptionError && subscriptions && <p role="status" className="text-sm text-muted-foreground">Showing the last loaded API and subscription usage. Updates will resume automatically.</p>}

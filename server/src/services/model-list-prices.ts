@@ -35,6 +35,14 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ListPriceRates>> = {
   [OPENROUTER_FREE]: ["0", "0", "0", "0"],
 };
 
+/** The table above, with the prices from the price feed on top. */
+let prices: Readonly<Record<string, ListPriceRates>> = MODEL_LIST_PRICES;
+
+/** Replaces the feed's prices. Every model in the table keeps a price. */
+export function setFeedPrices(feed: Readonly<Record<string, ListPriceRates>>): void {
+  prices = { ...MODEL_LIST_PRICES, ...feed };
+}
+
 const MODEL_ALIASES: Readonly<Record<string, string>> = {
   opus: "claude-opus-5-6",
   sonnet: "claude-sonnet-5-6",
@@ -55,17 +63,42 @@ function parseModelVersion(name: string): ModelVersion | null {
 function newestListedInFamily(name: string): string | null {
   const wanted = parseModelVersion(name);
   if (!wanted) return null;
-  const listed = Object.keys(MODEL_LIST_PRICES)
+  const listed = Object.keys(prices)
     .map((key) => ({ key, parsed: parseModelVersion(key) }))
     .filter(({ parsed }) => parsed?.family === wanted.family)
     .sort((a, b) => b.parsed!.version - a.parsed!.version);
   return listed.some(({ parsed }) => parsed!.version < wanted.version) ? listed[0].key : null;
 }
 
+function normalizeModelName(model: string): string {
+  const name = model.trim().toLowerCase()
+    .replace(/^(anthropic|openai)\//, "")
+    .replace(/\[[^\]]*\]$/, "")
+    .replace(/-\d{8}$/, "");
+  return Object.hasOwn(MODEL_ALIASES, name) ? MODEL_ALIASES[name] : name;
+}
+
 /**
- * The table entry that prices a model. `assumed` is true when the model itself
+ * The models newer than everything `listed` has in their family. A family that
+ * `listed` does not have counts when it is newer than all its Claude or GPT
+ * models. Older models are left out: they are missing on purpose.
+ */
+export function newerThanListed(models: string[], listed: string[]): string[] {
+  const vendor = (family: string) => family.split("-")[0];
+  const known = listed.map((model) => parseModelVersion(normalizeModelName(model))).filter((entry) => entry !== null);
+  return models.filter((model) => {
+    const parsed = parseModelVersion(model);
+    if (!parsed) return false;
+    const family = known.filter((entry) => entry.family === parsed.family);
+    const rivals = family.length > 0 ? family : known.filter((entry) => vendor(entry.family) === vendor(parsed.family));
+    return rivals.length > 0 && rivals.every((entry) => entry.version < parsed.version);
+  }).sort();
+}
+
+/**
+ * The price entry that prices a model. `assumed` is true when the model itself
  * is not listed and takes the price of the newest listed version of its family,
- * so a new release does not stop budgets until the table has its price.
+ * so a new release does not stop budgets until the feed or the table has its price.
  */
 export function resolveListPriceModel(model: string): { key: string; assumed: boolean } | null {
   // Before the vendor prefix is removed: it is part of a free model's ID.
@@ -76,7 +109,7 @@ export function resolveListPriceModel(model: string): { key: string; assumed: bo
     .replace(/-\d{8}$/, "");
   if (!name) return null;
   const resolved = Object.hasOwn(MODEL_ALIASES, name) ? MODEL_ALIASES[name] : name;
-  if (Object.hasOwn(MODEL_LIST_PRICES, resolved)) return { key: resolved, assumed: false };
+  if (Object.hasOwn(prices, resolved)) return { key: resolved, assumed: false };
   const key = newestListedInFamily(resolved);
   return key ? { key, assumed: true } : null;
 }
@@ -94,6 +127,6 @@ export function priceAtListPrice(model: string, tokens: ListPriceTokens): number
   const cacheWrite = tokens.cacheWriteTokens ?? 0;
   const counts = [tokens.inputTokens - cacheWrite, tokens.cachedInputTokens, cacheWrite, tokens.outputTokens];
   if (counts.some((count) => !Number.isFinite(count) || count < 0)) return null;
-  const rates = MODEL_LIST_PRICES[resolved.key];
+  const rates = prices[resolved.key];
   return counts.reduce((cents, count, index) => cents + (count * Number(rates[index])) / 10_000, 0);
 }

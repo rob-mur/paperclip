@@ -103,6 +103,8 @@ import { deliverExecutionStatuses } from "./services/execution-status-delivery.j
 import { registerNativeRestartRecheck } from "./services/recovery/ownership-registry.js";
 import { deliverReconciledExecutions, settleUnrecoverableExecutions } from "./services/execution-recovery-resolution.js";
 import { deliverPendingPauseResumes } from "./services/issue-tree-resume.js";
+import { startModelPriceFeed } from "./services/model-price-feed.js";
+import { resolvePaperclipInstanceRoot } from "./home-paths.js";
 import { deliverBudgetResumeContinuations, type BudgetResumeDelivery } from "./services/budget-resume-continuation.js";
 import { invalidateNativeReplacementDiscovery, reconcileSafeNativeReplacements } from "./services/native-runtime/native-safe-replacement.js";
 import { reconcileAbandonedExecutionControl } from "./services/execution-control-reconciliation.js";
@@ -1009,6 +1011,12 @@ async function startServerWithDatabaseTeardown(
   // createApp fills the chat Retry callback; the continuation and
   // provider-limit Retry workers read it.
   const budgetResumeDelivery: BudgetResumeDelivery = {};
+  if (config.modelPriceFeedEnabled) {
+    await startModelPriceFeed({
+      url: config.modelPriceFeedUrl,
+      copyPath: resolve(resolvePaperclipInstanceRoot(), "data", "model-prices.json"),
+    });
+  }
   const app = await createApp(db as any, {
     idleDeadlineOwners,
     budgetResumeDelivery,
