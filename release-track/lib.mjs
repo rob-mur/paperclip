@@ -198,10 +198,11 @@ const conflicted = (wt) => lines(wt("diff", "--name-only", "--diff-filter=U"));
 
 // After a failed cherry-pick: when every conflicted file is one the replay
 // writes itself, takes the generatedSide of each and returns []. Otherwise
-// returns the conflicted files (["(no file named) …"] when git named none).
-function resolveGenerated(wt, picked) {
+// returns the conflicted files. Throws git's error when no file is in conflict:
+// then git itself failed, and the patch is not to blame.
+function resolveGenerated(wt, picked, commit) {
   const files = conflicted(wt);
-  if (files.length === 0) return ["(no file named) " + picked.out.slice(0, 300)];
+  if (files.length === 0) throw new Error(`git cherry-pick of ${commit.sha.slice(0, 10)} (${commit.subject}) failed without a conflict:\n${picked.out}`);
   if (files.some((file) => !generatedSide(file))) return files;
   for (const file of files) {
     // The side it keeps may have deleted the file.
@@ -220,7 +221,7 @@ function foldFixups(git, commit, fixups) {
   return withWorktree(git, commit.sha, (fold) => {
     for (const fixup of fixups) {
       const picked = fold.try("cherry-pick", "--no-commit", "--allow-empty", fixup.sha);
-      if (!picked.ok && resolveGenerated(fold, picked).length) return null;
+      if (!picked.ok && resolveGenerated(fold, picked, fixup).length) return null;
       fold.try("cherry-pick", "--quit");
     }
     const tree = fold("write-tree");
@@ -251,7 +252,7 @@ export function replay({ git, onto, list, ledger, probe = false }) {
       const folded = fixups.length ? foldFixups(git, commit, fixups) : null;
       if (!folded) fixups = [];
       const picked = wt.try("cherry-pick", "--no-commit", "--allow-empty", folded ?? commit.sha);
-      const files = picked.ok ? [] : resolveGenerated(wt, picked);
+      const files = picked.ok ? [] : resolveGenerated(wt, picked, commit);
       if (files.length) {
         wt.try("cherry-pick", "--abort");
         wt.try("reset", "-q", "--hard");

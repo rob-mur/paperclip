@@ -245,6 +245,26 @@ test("a fixup folds into its patch when only PATCHES.md conflicts between them",
   assert.equal(git.raw("show", `${result.sha}:a.txt`), "1 upstream\n2\n3\nours\n4\n");
 });
 
+test("a git error in a cherry-pick stops the replay with that error, not with a conflict", () => {
+  for (const broken of ["patch", "fixup! patch"]) {
+    const { dir, git, commit } = repo();
+    commit("base", { "a.txt": "1\n" });
+    git("tag", "v1.0.0");
+    git("checkout", "-q", "-b", "stack");
+    commit("patch", { "a.txt": "1\n2\n" });
+    if (broken !== "patch") commit(broken, { "a.txt": "1\n2\n3\n" });
+    const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
+    // Git cannot read the file that the last commit writes.
+    const blob = git("rev-parse", "stack:a.txt");
+    rmSync(path.join(dir, ".git/objects", blob.slice(0, 2), blob.slice(2)));
+    assert.throws(
+      () => replay({ git, onto: "v1.0.0", list }),
+      (error) => error.message.includes(`(${broken}) failed without a conflict:`) && error.message.includes(blob),
+      broken,
+    );
+  }
+});
+
 const CLI = fileURLToPath(new URL("./cli.mjs", import.meta.url));
 function cli(cwd, ...args) {
   const env = { ...process.env };
