@@ -20,15 +20,13 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import {
-  LEDGER,
   STABLE_TAG,
   compareTags,
-  dropFromLedger,
   findBreakingUpstream,
   makeGit,
   newestStableTag,
   nextRobTag,
-  parseLedger,
+  readLedger,
   replay,
   replayList,
   runCheck,
@@ -83,8 +81,7 @@ function detect() {
 function prepare() {
   const { stack, tag, tree } = values;
   const oldBase = values["old-base"];
-  const ledgerText = git.raw("cat-file", "blob", `${stack}:${LEDGER}`);
-  const entries = parseLedger(ledgerText);
+  const entries = readLedger({ git, ref: stack });
   const checks = entries.map((entry) => runCheck({ git, entry, tag, stack, tree }));
   const dropRows = checks.filter((check) => check.result === "drop").map((check) => check.row);
   const dropSubjects = entries.filter((entry) => dropRows.includes(entry.row)).flatMap((entry) => entry.subjects);
@@ -97,7 +94,7 @@ function prepare() {
     .filter((entry) => !dropRows.includes(entry.row))
     .flatMap((entry) => entry.subjects.filter((subject) => !subjects.has(subject)).map((subject) => ({ row: entry.row, subject })));
 
-  const result = replay({ git, onto: tag, list, ledger: dropFromLedger(ledgerText, dropRows) });
+  const result = replay({ git, onto: tag, list, ledger: { ref: stack, drop: dropRows } });
   let culprit = null;
   if (!result.ok) culprit = findBreakingUpstream({ git, oldBase, tag, list, index: result.conflict.index });
 
@@ -137,7 +134,7 @@ function report() {
   for (const check of prepared.checks) out.push(`| ${check.row} | ${check.kind} | ${check.result} | ${String(check.note).replaceAll("|", "\\|").replaceAll("\n", " ")} |`);
   out.push("", prepared.dropRows.length ? `Dropped rows: ${prepared.dropRows.join(", ")}.` : "No row can be dropped.", "");
   if (prepared.unmatched.length) {
-    out.push("**Ledger subjects not found in the stack** (fix the release-track block):", "");
+    out.push("**Ledger subjects not found in the stack** (fix the patch file):", "");
     for (const { row, subject } of prepared.unmatched) out.push(`- row ${row}: ${subject}`);
     out.push("");
   }

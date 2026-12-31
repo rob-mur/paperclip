@@ -19,12 +19,12 @@ import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { isLedger } from "./ledger.mjs";
 import { parseChangedLines } from "./parse.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // The files that decide what a lane result contains. They key the base cache.
 const RESULT_INPUTS = ["lanes.mjs", "run-lane.mjs", "parse.mjs"];
-const DOCS_ONLY = new Set(["PATCHES.md"]);
 const STABLE_TAG = /^v\d+\.\d+\.\d+$/;
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 256 * 1024 * 1024 }).trim();
@@ -79,7 +79,7 @@ function plan({ stack, name = stack, base, upstreamPort = false, upstream, out }
   ];
   let folded = [];
   for (const commit of commits) {
-    const docsOnly = commit.files.length > 0 && commit.files.every((file) => DOCS_ONLY.has(file));
+    const docsOnly = commit.files.length > 0 && commit.files.every(isLedger);
     folded.push({ sha: commit.sha, subject: commit.subject, docsOnly });
     if (docsOnly) continue;
     const index = trees.length;

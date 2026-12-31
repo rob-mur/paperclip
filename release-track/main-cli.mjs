@@ -20,7 +20,7 @@
 
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
-import { LEDGER, dropFromLedger, makeGit, newestStableTag, parseLedger, replayList } from "./lib.mjs";
+import { makeGit, newestStableTag, readLedger, replayList } from "./lib.mjs";
 import { mainChecks, mainTagMessage, mainVersion, mainWarnings, nextMainTag, readMainTagMessage, replayEach } from "./main.mjs";
 
 const [command, ...rest] = process.argv.slice(2);
@@ -80,8 +80,7 @@ function detect() {
 function prepare() {
   const { stack, upstream } = values;
   const oldBase = values["old-base"];
-  const ledgerText = git.raw("cat-file", "blob", `${stack}:${LEDGER}`);
-  const entries = parseLedger(ledgerText);
+  const entries = readLedger({ git, ref: stack });
   const { checks, dropRows } = mainChecks({ git, entries, upstream });
   const dropSubjects = entries.filter((entry) => dropRows.includes(entry.row)).flatMap((entry) => entry.subjects);
   const list = replayList({ git, oldBase, stack, dropSubjects });
@@ -90,7 +89,7 @@ function prepare() {
     .filter((entry) => !dropRows.includes(entry.row))
     .flatMap((entry) => entry.subjects.filter((subject) => !subjects.has(subject)).map((subject) => ({ row: entry.row, subject })));
 
-  const result = replayEach({ git, oldBase, onto: upstream, list, entries, ledger: dropFromLedger(ledgerText, dropRows) });
+  const result = replayEach({ git, oldBase, onto: upstream, list, entries, ledger: { ref: stack, drop: dropRows } });
   const prepared = {
     schema: "main-track.prepare@1",
     stack: values.name || stack,
@@ -133,7 +132,7 @@ function report() {
   out.push(`**Result: ${outcome}.**${published ? ` Tag \`${published}\` on \`rob/patches-main\`.` : ""}${wouldPublish ? ` Would tag \`${wouldPublish}\`.` : ""}`, "");
   out.push(`Stack \`${short(prepared.stackSha)}\` (on \`${prepared.oldBase}\`). The server does not use this build.`, "");
   if (prepared.unmatched.length) {
-    out.push("**Ledger subjects not found in the stack** (fix the release-track block):", "");
+    out.push("**Ledger subjects not found in the stack** (fix the patch file):", "");
     for (const { row, subject } of prepared.unmatched) out.push(`- row ${row}: ${subject}`);
     out.push("");
   }

@@ -1,25 +1,25 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import {
-  dropFromLedger,
   findBreakingUpstream,
   makeGit,
   newestStableTag,
   nextRobTag,
-  parseLedger,
+  parseEntry,
   PINS,
   PINS_SCRIPT,
+  readLedger,
   readVitestReport,
   replay,
   replayList,
   runCheck,
 } from "./lib.mjs";
 
-const ledger = (entries, rows = "| 1 | a | x | y |\n| 2 | b | x | y |") =>
-  `# Local patches\n\n| # | Patch | Upstream | Remove when |\n|---|---|---|---|\n${rows}\n\n\`\`\`release-track\n${JSON.stringify(entries, null, 2)}\n\`\`\`\n`;
+const entryFile = (entry, text = "Bug fix. x") => `# Patch\n\n${text}\n\n## Removal check\n\n\`\`\`release-track\n${JSON.stringify(entry, null, 2)}\n\`\`\`\n`;
+const manual = (subject) => entryFile({ subjects: [subject], check: { kind: "manual" } });
 
 function repo() {
   const dir = mkdtempSync(path.join(tmpdir(), "rt-test-"));
@@ -29,7 +29,12 @@ function repo() {
   git("config", "user.name", "t");
   git("config", "commit.gpgsign", "false");
   const commit = (message, files) => {
-    for (const [name, text] of Object.entries(files)) writeFileSync(path.join(dir, name), text);
+    for (const [name, text] of Object.entries(files)) {
+      const file = path.join(dir, name);
+      mkdirSync(path.dirname(file), { recursive: true });
+      if (text === null) rmSync(file);
+      else writeFileSync(file, text);
+    }
     git("add", "-A");
     git("commit", "-q", "-m", message);
     return git("rev-parse", "HEAD");
@@ -50,23 +55,57 @@ test("numbers rob tags per upstream version", () => {
   assert.equal(nextRobTag(tags, "v2026.1209.0"), "v2026.1209.0-rob.1");
 });
 
-test("reads the release-track block and rejects a malformed entry", () => {
-  const entries = [{ row: 1, subjects: ["a"], check: { kind: "ancestor", commit: "abc" } }];
-  assert.deepEqual(parseLedger(ledger(entries)), entries);
-  assert.throws(() => parseLedger("# no block"), /no ```release-track block/);
-  assert.throws(() => parseLedger(ledger([{ row: 1, subjects: ["a"], check: { kind: "guess" } }])), /check.kind/);
-  assert.throws(() => parseLedger(ledger([{ row: 1, subjects: ["a"], check: { kind: "test" } }])), /needs files/);
+test("reads a patch file's release-track block and rejects a malformed one by file name", () => {
+  const entry = { subjects: ["a"], check: { kind: "ancestor", commit: "abc" } };
+  assert.deepEqual(parseEntry("wake-hold", entryFile(entry)), { row: "wake-hold", ...entry });
+  assert.throws(() => parseEntry("wake-hold", "# no block"), /fork-patches\/wake-hold\.md: needs one ```release-track block, has 0/);
+  assert.throws(() => parseEntry("a", entryFile(entry) + entryFile(entry)), /has 2/);
+  assert.throws(() => parseEntry("a", "```release-track\n{,}\n```\n"), /a\.md: the release-track block is not JSON/);
+  assert.throws(() => parseEntry("a", entryFile({ subjects: [], check: entry.check })), /subjects must list/);
+  assert.throws(() => parseEntry("a", entryFile({ subjects: ["a"], check: { kind: "guess" } })), /check.kind/);
+  assert.throws(() => parseEntry("a", entryFile({ subjects: ["a"], check: { kind: "ancestor" } })), /needs commit/);
+  assert.throws(() => parseEntry("a", entryFile({ subjects: ["a"], check: { kind: "test" } })), /needs files/);
 });
 
-test("dropping a row removes its table line and its block entry, and keeps the numbers", () => {
-  const entries = [
-    { row: 1, subjects: ["a"], check: { kind: "manual" } },
-    { row: 2, subjects: ["b"], check: { kind: "manual" } },
-  ];
-  const after = dropFromLedger(ledger(entries), [1]);
-  assert.doesNotMatch(after, /^\| 1 \|/m);
-  assert.match(after, /^\| 2 \| b/m);
-  assert.deepEqual(parseLedger(after).map((e) => e.row), [2]);
+test("two branches that each add a patch merge one after the other, and the ledger has both", () => {
+  const { git, commit } = repo();
+  commit("base", { "PATCHES.md": "rules\n", "fork-patches/2-old.md": manual("old") });
+  git("checkout", "-q", "-b", "one");
+  commit("patch one", { "one.txt": "1\n", "fork-patches/one.md": manual("patch one") });
+  git("checkout", "-q", "-b", "two", "main");
+  commit("patch two", { "two.txt": "2\n", "fork-patches/10-two.md": manual("patch two") });
+  git("checkout", "-q", "main");
+  git("merge", "-q", "--no-ff", "-m", "Merge one", "one");
+  git("merge", "-q", "--no-ff", "-m", "Merge two", "two");
+  assert.deepEqual(readLedger({ git, ref: "main" }).map(({ row, subjects }) => [row, subjects[0]]), [["2-old", "old"], ["10-two", "patch two"], ["one", "patch one"]]);
+});
+
+test("a stack with no patch files is an error, not an empty ledger", () => {
+  const { git, commit } = repo();
+  commit("base", { "PATCHES.md": "rules\n" });
+  assert.throws(() => readLedger({ git, ref: "main" }), /no patch files/);
+});
+
+test("the replay ends with the stack's ledger without the dropped rows, whatever the commits did to it", () => {
+  const { git, commit } = repo();
+  commit("base", { "a.txt": "a\n" });
+  git("tag", "v1.0.0");
+  git("checkout", "-q", "-b", "stack");
+  commit("patch one", { "one.txt": "1\n", "PATCHES.md": "| 1 | one |\n" });
+  commit("patch two", { "two.txt": "2\n", "PATCHES.md": "| 1 | one |\n| 2 | two |\n" });
+  commit("docs: one file per patch", { "PATCHES.md": "rules\n", "fork-patches/1-one.md": manual("patch one"), "fork-patches/2-two.md": manual("patch two") });
+  // Both edit ledger files that only the ledger commit above added, and the second deletes one.
+  commit("fixup! patch one", { "one.txt": "1 fixed\n", "fork-patches/1-one.md": `${manual("patch one")}fixed\n` });
+  commit("patch three", { "three.txt": "3\n", "fork-patches/2-two.md": null, "fork-patches/three.md": manual("patch three") });
+  commit("docs: two is back", { "fork-patches/2-two.md": manual("patch two") });
+
+  const list = replayList({ git, oldBase: "v1.0.0", stack: "stack", dropSubjects: ["patch two"] });
+  assert.deepEqual(list.map((c) => c.subject), ["patch one", "fixup! patch one", "patch three"]);
+  // HEAD, as the workflow passes it: the replay's worktree has another HEAD.
+  const result = replay({ git, onto: "v1.0.0", list, ledger: { ref: "HEAD", drop: ["2-two"] } });
+  assert.equal(result.ok, true);
+  assert.equal(git("log", "-1", "--format=%s", result.sha), "docs(patches): ledger for v1.0.0");
+  assert.equal(git("diff", "--name-status", "stack", result.sha), "D\tfork-patches/2-two.md\nD\ttwo.txt");
 });
 
 test("a vitest report with no test run is not a pass", () => {
@@ -113,7 +152,7 @@ test("the replay flattens merges, folds fixups, skips ledger-only commits and dr
   git("tag", "v1.0.0");
   git("checkout", "-q", "-b", "stack");
   commit("patch one", { "one.txt": "1\n" });
-  commit("docs: ledger", { "PATCHES.md": "ledger 1\n" });
+  commit("docs: ledger", { "PATCHES.md": "ledger 1\n", "fork-patches/one.md": "one\n" });
   git("checkout", "-q", "-b", "pr");
   commit("patch two", { "two.txt": "2\n" });
   commit("fixup! patch one", { "one.txt": "1 fixed\n" });
@@ -124,12 +163,12 @@ test("the replay flattens merges, folds fixups, skips ledger-only commits and dr
   const list = replayList({ git, oldBase: "v1.0.0", stack: "stack", dropSubjects: ["backport"] });
   assert.deepEqual(list.map((c) => c.subject), ["patch one", "fixup! patch one", "patch two"]);
 
-  const result = replay({ git, onto: "v1.0.0", list, ledger: "ledger final\n" });
+  const result = replay({ git, onto: "v1.0.0", list, ledger: { ref: "stack" } });
   assert.equal(result.ok, true);
   const subjects = git("log", "--format=%s", `v1.0.0..${result.sha}`).split("\n").reverse();
   assert.deepEqual(subjects, ["patch one", "patch two", "docs(patches): ledger for v1.0.0"]);
   assert.equal(git("show", `${result.sha}:one.txt`), "1 fixed");
-  assert.equal(git.raw("show", `${result.sha}:PATCHES.md`), "ledger final\n");
+  assert.equal(git.raw("show", `${result.sha}:PATCHES.md`), "ledger 1\n");
   assert.equal(git.try("show", `${result.sha}:b.txt`).ok, false);
 });
 
@@ -218,14 +257,14 @@ test("a change upstream already has replays to nothing and is skipped", () => {
   assert.equal(git("rev-parse", result.sha), git("rev-parse", "v1.1.0"));
 });
 
-test("the replay adds no ledger commit when the ledger is already right, trailing newline included", () => {
+test("the replay adds no ledger commit when the ledger is already right", () => {
   const { git, commit } = repo();
-  commit("base", { "PATCHES.md": "ledger\n" });
+  commit("base", { "PATCHES.md": "ledger\n", "fork-patches/p.md": "p\n" });
   git("tag", "v1.0.0");
   git("checkout", "-q", "-b", "stack");
   commit("patch", { "p.txt": "p\n" });
   const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
-  const same = replay({ git, onto: "v1.0.0", list, ledger: git.raw("cat-file", "blob", "stack:PATCHES.md") });
+  const same = replay({ git, onto: "v1.0.0", list, ledger: { ref: "stack" } });
   assert.equal(git("rev-parse", `${same.sha}^{tree}`), git("rev-parse", "stack^{tree}"));
   assert.equal(git("log", "-1", "--format=%s", same.sha), "patch");
 });
@@ -245,9 +284,10 @@ if (process.argv[3] === "--write") writeFileSync("${PINS}", JSON.stringify({ "sr
   git("checkout", "-q", "-b", "stack", "v1.0.0");
   commit("patch on src", { "src.txt": "ours\n" });
   commit("pins for the patch", { [PINS]: "{ \"hand\": 1 }\n" });
+  commit("docs: ledger", { "fork-patches/src.md": "src\n" });
 
   const list = replayList({ git, oldBase: "v1.0.0", stack: "stack" });
-  const result = replay({ git, onto: "v1.1.0", list, ledger: "ledger final\n" });
+  const result = replay({ git, onto: "v1.1.0", list, ledger: { ref: "stack" } });
   assert.equal(result.ok, true);
   const subjects = git("log", "--format=%s", `v1.1.0..${result.sha}`).split("\n").reverse();
   assert.deepEqual(subjects, ["patch on src", "test(runner-e2e): SDK public input pins for v1.1.0", "docs(patches): ledger for v1.1.0"]);

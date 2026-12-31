@@ -92,6 +92,7 @@ test("a patch must change a test unless it gives No-test-reason", () => {
 test("size counts lines and upstream files, not the ledger or new files", () => {
   const numstat = [
     { file: "PATCHES.md", added: 500, deleted: 0 },
+    { file: "fork-patches/a.md", added: 500, deleted: 0 },
     { file: "server/a.ts", added: 10, deleted: 5 },
     { file: "server/new.ts", added: 20, deleted: 0 },
   ];
