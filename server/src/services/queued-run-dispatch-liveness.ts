@@ -2,6 +2,7 @@ import { and, asc, eq, gte, inArray, notInArray, sql } from "drizzle-orm";
 import { agents, companies, heartbeatRuns, type Db } from "@paperclipai/db";
 import { instanceSettingsService, isTruthyRuntimeEnvValue, resolveWorktreeRunExecutionActivation } from "./instance-settings.js";
 import { maxConcurrentRunsSql } from "./heartbeat/timer-policy.js";
+import { wakeHoldOffByEnv } from "./heartbeat/wake-hold.js";
 
 export const QUEUED_RUN_REDRIVE_AFTER_MS = 60_000;
 export const QUEUED_RUN_REDRIVE_MAX_INTERVAL_MS = 15 * 60_000;
@@ -39,6 +40,7 @@ export function undispatchedQueuedRunPageQuery(db: Db, companyId: string | undef
     issueId: sql<string | null>`coalesce(${heartbeatRuns.issueId}::text, ${heartbeatRuns.contextSnapshot}->>'issueId')`,
     createdAt: heartbeatRuns.createdAt,
     holdUntil: sql<Date | null>`case when jsonb_typeof(${heartbeatRuns.contextSnapshot}->'wakeHoldUntil') = 'string'
+      ${wakeHoldOffByEnv() ? sql`and ${heartbeatRuns.contextSnapshot}->>'wakeHoldKind' = 'usage'` : sql``}
       then (${heartbeatRuns.contextSnapshot}->>'wakeHoldUntil')::timestamptz end`.mapWith((value: string | Date | null) =>
       value === null ? null : value instanceof Date ? value : new Date(value)),
     cursorAt: sql<string>`to_char(${heartbeatRuns.createdAt} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`,

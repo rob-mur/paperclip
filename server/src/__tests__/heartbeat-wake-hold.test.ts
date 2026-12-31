@@ -9,6 +9,7 @@ import { runningProcesses } from "../adapters/index.ts";
 import { executionProjectionForRun } from "../services/execution-projection.ts";
 import { issueRunPresenceService } from "../services/issue-run-presence.ts";
 import { agentService } from "../services/agents.ts";
+import { readUndispatchedQueuedRuns } from "../services/queued-run-dispatch-liveness.ts";
 import { createOwnershipReportState, runOwnershipReconciliationPass } from "../services/recovery/ownership-invariant-report.ts";
 
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async () => ({
@@ -301,6 +302,26 @@ const MINUTE = 60_000;
     expect(await startedRunsOf(f.agentId)).toEqual([expect.objectContaining({ status: "succeeded",
       contextSnapshot: expect.objectContaining({ wakeCommentIds: expect.arrayContaining([later]) }) })]);
     expect(mockAdapterExecute).toHaveBeenCalledOnce();
+  });
+
+  it("starts a run held before PAPERCLIP_WAKE_HOLD was turned off", async () => {
+    const f = await seed();
+    await comment(f);
+    const [held] = await runsOf(f.agentId);
+    const holdUntil = async () => (await readUndispatchedQueuedRuns(db, { companyId: f.companyId })).runs
+      .find(run => run.runId === held.id)?.holdUntil;
+    expect(await holdUntil()).toEqual(expect.any(Date));
+    expect((await executionProjectionForRun(db, f.companyId, held.id))?.cause).toBe("wake_hold");
+    process.env.PAPERCLIP_WAKE_HOLD = "off";
+    try {
+      expect(await holdUntil()).toBeNull();
+      expect((await executionProjectionForRun(db, f.companyId, held.id))?.cause).not.toBe("wake_hold");
+      await dispatch(f);
+      expect(await startedRunsOf(f.agentId)).toEqual(expect.arrayContaining([
+        expect.objectContaining({ id: held.id, status: "succeeded" })]));
+    } finally {
+      process.env.PAPERCLIP_WAKE_HOLD = "on";
+    }
   });
 
   it("does not report a held run as undispatched until its hold has been over for the grace time", async () => {
