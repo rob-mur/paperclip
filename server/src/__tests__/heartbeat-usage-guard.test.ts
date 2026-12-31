@@ -8,6 +8,7 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 import { heartbeatService } from "../services/heartbeat.ts";
 import { instanceSettingsService } from "../services/instance-settings.ts";
 import { runningProcesses } from "../adapters/index.ts";
+import { readUndispatchedQueuedRuns } from "../services/queued-run-dispatch-liveness.ts";
 import { executionProjectionForRun } from "../services/execution-projection.ts";
 
 const mockAdapterExecute = vi.hoisted(() => vi.fn(async () => ({
@@ -206,6 +207,19 @@ type Usage = { fiveHour: number; weekly: number; generatedAgoMs?: number; status
     await ownerComment(g);
     await dispatch(g);
     await expectStarted(g);
+  });
+
+  it("keeps a usage hold when PAPERCLIP_WAKE_HOLD is off", async () => {
+    expect(process.env.PAPERCLIP_WAKE_HOLD).toBe("off");
+    await serveUsage({ fiveHour: 95, weekly: 10 });
+    const f = await seed();
+    await monitorWake(f);
+    const held = await expectHeld(f, { lane: "agent" });
+    const { runs } = await readUndispatchedQueuedRuns(db, { companyId: f.companyId });
+    expect(runs.find(run => run.runId === held.id)?.holdUntil).toEqual(new Date(String(held.contextSnapshot?.wakeHoldUntil)));
+    // A new dispatch skips the held run: it does not claim it and hold it again.
+    await dispatch(f);
+    expect((await runsOf(f.agentId))[0].updatedAt).toEqual(held.updatedAt);
   });
 
   it("holds on the weekly figure alone, until the weekly reset", async () => {
