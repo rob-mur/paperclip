@@ -76,16 +76,18 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
   const isSkillTest = parseObject(context.paperclipAgentJwtScope).kind === "skill_test";
   const wakeCommentId = deriveCommentId(context, null);
   const commentIds = [...new Set([...extractWakeCommentIds(context), ...(wakeCommentId ? [wakeCommentId] : [])])];
-  const [summary, ancestors, pinnedSkillTestRead, wakeComments] = await Promise.allSettled([
+  const [summary, ancestors, pinnedSkillTestRead, wakeComments, connectionCard] = await Promise.allSettled([
     issueRef && !isConversation(issueContext) ? getIssueContinuationSummaryDocument(db, issueRef.id) : Promise.resolve(null),
     issueRef ? issuesSvc.getAncestors(issueRef.id) : Promise.resolve([]),
     isSkillTest && issueRef ? getPinnedSkillTestContext(agent.companyId, issueRef.id) : Promise.resolve(null),
     readHeartbeatWakeComments(db, agent.companyId, readNonEmptyString(context.issueId), commentIds),
+    issueRef ? issueHasConnectionCard(db, issueRef.id) : Promise.resolve(false),
   ]);
   if (summary.status === "rejected") throw summary.reason;
   if (ancestors.status === "rejected") throw ancestors.reason;
   if (pinnedSkillTestRead.status === "rejected") throw pinnedSkillTestRead.reason;
   if (wakeComments.status === "rejected") throw wakeComments.reason;
+  if (connectionCard.status === "rejected") throw connectionCard.reason;
   const wakeCommentRows = wakeComments.value;
   const selectedWakeComment = issueRef && wakeCommentId ? wakeCommentRows.find(comment => comment.id === wakeCommentId && comment.issueId === issueRef.id) ?? null : null;
   const wakeCommentContext = selectedWakeComment ? {
@@ -487,7 +489,7 @@ export async function prepareHeartbeatTaskContext(db: Db, input: HeartbeatTaskCo
   const connectionGuidance = connectionGuidanceFor(wakeNeedsConnectionGuidance({
     hasIssue: Boolean(issueRef),
     wakeInteractionKind: readNonEmptyString(context.interactionKind),
-    issueHasConnectionCard: issueRef ? await issueHasConnectionCard(db, issueRef.id) : false,
+    issueHasConnectionCard: connectionCard.value,
     texts: [issueRef?.title, issueRef?.description, ...safeWakeComments.map((comment) => comment.body)],
   }));
   if (connectionGuidance) context.paperclipConnectionGuidance = connectionGuidance;
