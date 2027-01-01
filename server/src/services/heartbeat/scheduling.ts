@@ -25,6 +25,7 @@ import {
 import {
   and,
   eq,
+  not,
   notInArray,
   desc,
   sql,
@@ -98,6 +99,21 @@ export interface HeartbeatSchedulingDependencies
   monitorFingerprintProvider: MonitorFingerprintProvider;
 }
 
+// Matches monitors whose dispatchClaimedIssueMonitor target is one of these agents:
+// the pending reviewer for a provider-quota monitor on a task in review, otherwise
+// the assignee. The assignee comparison stays UUID-typed so it can use its index.
+function issueMonitorTargetsAgents(agentIds: string[]) {
+  const participant = sql`${issues.executionState} -> 'currentParticipant'`;
+  const wakesReviewer = sql`coalesce(${issues.status} = 'in_review'
+    and ${issues.executionPolicy} -> 'monitor' ->> 'serviceName' = ${PROVIDER_QUOTA_MONITOR_SERVICE_NAME}
+    and ${issues.executionState} ->> 'status' = 'pending'
+    and ${participant} ->> 'type' = 'agent'
+    and ${participant} ->> 'agentId' is not null, false)`;
+  return or(
+    and(inArray(issues.assigneeAgentId, agentIds), not(wakesReviewer)),
+    and(wakesReviewer, inArray(sql<string>`${participant} ->> 'agentId'`, agentIds)),
+  );
+}
 
 function readNonEmptyString(value: unknown): string | null {
   return typeof value === "string" && value.trim().length > 0 ? value : null;
@@ -1198,7 +1214,7 @@ export function createHeartbeatScheduling(
           eligibleDeferredMonitorCondition(now),
           isNull(issues.assigneeUserId),
           sql`${issues.assigneeAgentId} is not null`,
-          agentIds ? inArray(issues.assigneeAgentId, agentIds) : undefined,
+          agentIds ? issueMonitorTargetsAgents(agentIds) : undefined,
           inArray(issues.status, ["in_progress", "in_review"]),
           or(
             isNull(issues.monitorWakeRequestedAt),
@@ -1307,7 +1323,7 @@ export function createHeartbeatScheduling(
       .where(and(eq(companies.status, "active"), noActiveNativeMonitorRun(),
         sql`${issues.monitorNextCheckAt} is not null`, nextIssueMonitorWhereCondition(),
         isNull(issues.assigneeUserId),
-        scope.agentIds ? inArray(issues.assigneeAgentId, scope.agentIds) : undefined,
+        scope.agentIds ? issueMonitorTargetsAgents(scope.agentIds) : undefined,
         sql`${issues.assigneeAgentId} is not null`, inArray(issues.status, ["in_progress", "in_review"])));
 
     return row?.at == null ? null : new Date(row.at).getTime();
