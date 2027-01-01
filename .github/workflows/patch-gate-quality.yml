@@ -86,6 +86,17 @@ jobs:
             if [ -f "$script" ]; then node "$script"; fi
           done
 
+      # Mutants run in a PID namespace of their own (patch-gate/isolated-node).
+      # sudo would close the descriptor Stryker talks to its runners over, and
+      # a user namespace makes root's files look foreign to ssh, so a copy of
+      # unshare gets the one capability it needs.
+      - name: Let mutants run in their own PID namespace
+        run: |
+          cp "$(command -v unshare)" "$RUNNER_TEMP/unshare"
+          sudo setcap cap_sys_admin+ep "$RUNNER_TEMP/unshare"
+          echo "PATCH_GATE_UNSHARE=$RUNNER_TEMP/unshare" >> "$GITHUB_ENV"
+          PATCH_GATE_UNSHARE="$RUNNER_TEMP/unshare" node --test "$RUNNER_TEMP/gate/patch-gate/isolated-node.test.mjs"
+
       - name: Coverage and mutation of the changed lines
         run: >-
           node "$RUNNER_TEMP/gate/patch-gate/quality.mjs" dynamic

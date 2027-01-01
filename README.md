@@ -235,6 +235,14 @@ Stryker stops when one of these tests already fails before mutation. The
 the coverage run, then runs Stryker. The result lists them as
 `excludedFailingTests`.
 
+Stryker's test runners each run in a PID namespace and session of their own
+(`patch-gate/isolated-node`). A mutant can break the condition that picks which
+process to signal. Patch "Share one SSH connection per host" has mutants that
+end in `kill(-1, SIGKILL)` or `kill(0, SIGKILL)`, which killed the GitHub
+runner's agent: the job was lost an hour later with no log and no result
+(MAC-4118). Never run the
+mutation step on a shared machine without this isolation.
+
 ## Base cache
 
 Base results are cached once for each tag. The cache key is

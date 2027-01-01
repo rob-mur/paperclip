@@ -1,0 +1,10 @@
+#!/bin/bash
+# Runs node in its own PID namespace and session, so that code under mutation
+# can signal only the processes it started. See README.md, "Quality gates".
+#
+# The namespace stops kill(-1). It does not stop kill(0), which reaches the
+# caller's process group across namespaces: setsid starts a new group.
+# bash stays as PID 1 to reap orphans: as zombies they would look alive to a
+# test that checks a pid. PATCH_GATE_UNSHARE is a copy of unshare that may
+# create the namespace without root (patch-gate-quality.yml).
+exec "${PATCH_GATE_UNSHARE:?}" --pid --fork --mount-proc --kill-child setsid bash --norc -c 'node "$@"; exit $?' isolated-node "$@"

@@ -20,6 +20,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { isLedger } from "./ledger.mjs";
 import { parseChangedLines } from "./parse.mjs";
@@ -257,6 +258,11 @@ function coverage({ changedLines, groups, out }) {
   return { result: { status: coverageStatus(measured), ...measured, failingTestFiles: failing, groups: groups.map(({ dir, tests, runner }) => ({ dir, tests, runner })), seconds }, failing };
 }
 
+// A mutant can make the code under test signal any process, the runner's agent
+// included, so Stryker's test runners get a PID namespace of their own.
+const ISOLATED_NODE = fileURLToPath(new URL("./isolated-node", import.meta.url));
+const ISOLATE_FORKS = new URL("./isolate-forks.mjs", import.meta.url).href;
+
 function mutation({ changedLines, groups, failing, out }) {
   const ranges = mutateRanges(changedLines);
   if (ranges.length === 0) return { status: "n/a", score: null, survived: 0, noCoverage: 0, survivors: [] };
@@ -280,7 +286,7 @@ function mutation({ changedLines, groups, failing, out }) {
     // whole group, and Stryker cannot tell uncovered mutants from survivors.
     const runner =
       group.runner === "node"
-        ? { testRunner: "command", commandRunner: { command: [process.execPath, "--test", ...tests].map((arg) => JSON.stringify(arg)).join(" ") }, coverageAnalysis: "off" }
+        ? { testRunner: "command", commandRunner: { command: [ISOLATED_NODE, "--test", ...tests].map((arg) => JSON.stringify(arg)).join(" ") }, coverageAnalysis: "off" }
         : { testRunner: "vitest", plugins: ["@stryker-mutator/vitest-runner"], vitest: { related: false, configFile: path.resolve(group.configFile) }, coverageAnalysis: "perTest" };
     const config = {
       ...runner,
@@ -295,7 +301,7 @@ function mutation({ changedLines, groups, failing, out }) {
     };
     const configFile = path.join(os.tmpdir(), `stryker-${index + 1}.config.json`);
     writeFileSync(configFile, JSON.stringify(config, null, 2));
-    const ran = run(`${name} (${group.runner === "node" ? "node:test" : group.dir}, ${tests.length} test files)`, "node_modules/.bin/stryker", ["run", configFile, "--mutate", ranges.join(",")], {
+    const ran = run(`${name} (${group.runner === "node" ? "node:test" : group.dir}, ${tests.length} test files)`, process.execPath, ["--import", ISOLATE_FORKS, "node_modules/@stryker-mutator/core/bin/stryker.js", "run", configFile, "--mutate", ranges.join(",")], {
       out,
       timeoutMinutes: 90,
       logName: name,
