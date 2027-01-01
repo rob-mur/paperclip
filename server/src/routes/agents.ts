@@ -164,6 +164,7 @@ import { isLoginCommandSupportedAdapterType } from "../services/login-command.js
 import {
   assertNoAgentHostWorkspaceCommandMutation,
   collectAgentAdapterWorkspaceCommandPaths,
+  LOCAL_ADAPTER_HOST_COMMAND_KEYS,
 } from "./workspace-command-authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
 import { importAgentEnvironmentSkillsInBackground } from "../services/environment-skills.js";
@@ -2861,18 +2862,6 @@ export function agentRoutes(
     if (req.actor.type !== "agent" || adapterType !== "process" || !mutatesConfiguration) return;
     throw forbidden("Agent keys cannot configure host-executed process adapters.");
   }
-
-  const LOCAL_ADAPTER_HOST_COMMAND_KEYS = [
-    "command",
-    "agentCommand",
-    "acpAgentCommand",
-    "hermesCommand",
-    "args",
-    "extraArgs",
-    "cwd",
-    "env",
-    "filesystemSandboxCommand",
-  ] as const;
 
   const LOCAL_ADAPTER_CREDENTIAL_ENV_KEYS: Record<string, readonly string[]> = {
     ...INHERITABLE_AGENT_CREDENTIAL_ENV_KEYS,

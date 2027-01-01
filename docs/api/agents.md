@@ -191,6 +191,8 @@ By default an agent gets `403` from `PATCH /api/agents/{agentId}` when it sets h
 
 An agent also needs the grant when `PATCH /api/agents/{agentId}` would move an agent from a `sandbox`, `plugin` or `ssh` environment onto the Paperclip host, whether the change is to `defaultEnvironmentId` or to the adapter. An agent with no environment uses the instance default environment, and with neither, or with a `local` one, it runs on the host. The server checks the agent as it will be saved. This applies to the agent itself and to any other agent. Without the grant it gets `403`. Other changes need only `agents:configure`.
 
+The same grant applies to a task. An agent without it gets `403` when it creates or updates a task, a child task or a child of an accepted plan with one of these local adapter keys in `assigneeAdapterOverrides.adapterConfig`. This includes `env` values that are credential references, and it applies whatever adapter the assignee uses. An agent can still set other overrides, such as `model`. Commands in `workspaceStrategy` and `workspaceRuntime` on a task get `403` for every agent, with or without the grant.
+
 On `PATCH /api/agents/{agentId}` the grant also counts in place of `agents:configure`, so the agent can update any agent in its company. Other routes that need `agents:configure` still need it.
 
 The grant also lets the agent save a company skill file with `PATCH /api/companies/{companyId}/skills/{skillId}/files` when the company skill policy denies the edit by default. It counts like `skills:create` there. An explicit deny rule in the skill policy still wins. Other skill routes do not use it.
