@@ -6,6 +6,7 @@ import { PERMANENT_SOURCE_RETRY_CLASSES, UNVERIFIABLE_SOURCE_CODES } from "./sys
 import { RESTART_CLASS_FAILURE_CODES, SETUP_FAILURE_CODES, continuationCauseIsSystemOwnedSql, continuesAutomaticallySql,
   recoveryRunSql } from "./continuation-cause.js";
 import { canonicalExecutionUuid } from "./execution-identity.js";
+import { preDispatchResourceWaitSql, type HeartbeatRunSqlAlias } from "./pre-dispatch-execution-evidence.js";
 import { holdOwnsBlockedStatus } from "./recovery-hold-blocked-status.js";
 import { DELIVERY_QUEUES, notifyDeliveryWork } from "./delivery-work-notifications.js";
 
@@ -42,8 +43,12 @@ export function liveDispositionHoldSql() {
   return and(inArray(issueRecoveryActions.status, ["active", "escalated"]), eq(issueRecoveryActions.kind, "active_run_watchdog"))!;
 }
 
-const cancelledAtDispatch = (alias: "newer" | "held") => sql.raw(`coalesce(${alias}.status = 'cancelled' and ${alias}.started_at is null
+const cancelledAtDispatch = (alias: HeartbeatRunSqlAlias) => sql.raw(`coalesce(${alias}.status = 'cancelled' and ${alias}.started_at is null
   and ${alias}.error_code = 'execution_reconciliation_required', false)`);
+
+/** Runs that were cancelled before starting provider work (dispatch refusal or pre-dispatch resource wait). */
+export const endedBeforeStartingWorkSql = (alias: HeartbeatRunSqlAlias): SQL =>
+  sql`(${cancelledAtDispatch(alias)} or ${preDispatchResourceWaitSql(alias)})`;
 // The issue id is a uuid (a column or a task's id), so each link is compared on
 // its own indexed column; a cast of the column would scan every run's context.
 const runOfTask = (alias: "newer" | "held", issueId: SQL) => sql`(${sql.raw(alias)}.native_issue_id = ${issueId}::uuid
