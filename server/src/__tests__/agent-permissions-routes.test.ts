@@ -993,11 +993,16 @@ describe("agent permission routes", () => {
 
   it.each([
     ["claude_local", { engine: "cli", command: "/tmp/untrusted" }],
+    ["claude_local", { agentCommand: "/tmp/untrusted" }],
+    ["claude_local", { acpAgentCommand: "/tmp/untrusted" }],
+    ["codex_local", { agentCommand: "/tmp/untrusted" }],
     ["codex_local", { args: ["-c", "id"] }],
     ["cursor_local", { env: { PATH: "/tmp" } }],
     ["hermes_local", { hermesCommand: "/tmp/untrusted" }],
     ["gemini_local", { cwd: "/tmp" }],
     ["opencode_local", { filesystemSandboxCommand: "/tmp/untrusted" }],
+    ["cursor", { command: "/tmp/untrusted" }],
+    ["cursor", { extraArgs: ["--force"] }],
   ])("blocks agent-authenticated host settings for %s", async (adapterType, adapterConfig) => {
     mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType });
     const app = await createApp({
@@ -1027,12 +1032,15 @@ describe("agent permission routes", () => {
     expect(mockAgentService.update).toHaveBeenCalledOnce();
   });
 
-  it("allows a provider credential reference without allowing arbitrary environment variables", async () => {
-    mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType: "claude_local" });
+  it.each([
+    ["claude_local", "ANTHROPIC_API_KEY"],
+    ["cursor", "CURSOR_API_KEY"],
+  ])("allows a %s credential reference without allowing arbitrary environment variables", async (adapterType, credentialKey) => {
+    mockAgentService.getById.mockResolvedValue({ ...baseAgent, adapterType });
     const app = await createApp({ type: "agent", agentId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa", companyId, source: "agent_key", runId: "run-1" });
     const res = await requestApp(app, (baseUrl) => request(baseUrl)
       .patch(`/api/agents/${agentId}`)
-      .send({ adapterConfig: { env: { ANTHROPIC_API_KEY: { type: "secret_ref", secretId: "33333333-3333-4333-8333-333333333333" } } } }));
+      .send({ adapterConfig: { env: { [credentialKey]: { type: "secret_ref", secretId: "33333333-3333-4333-8333-333333333333" } } } }));
 
     expect(res.status, JSON.stringify(res.body)).toBe(200);
     expect(mockAgentService.update).toHaveBeenCalledOnce();
@@ -2800,6 +2808,27 @@ describe("agent permission routes", () => {
       const read = await requestApp(app, (baseUrl) => request(baseUrl).get(`/api/agents/${agentId}`));
       expect(read.status).toBe(200);
       expect(read.body.adapterConfig.extraArgs).toEqual(["--max-turns", "40"]);
+    }, 15_000);
+
+    it.each([
+      ["claude_local", { agentCommand: "/opt/claude-agent-acp" }],
+      ["claude_local", { acpAgentCommand: "/opt/claude-agent-acp" }],
+      ["cursor", { command: "/opt/cursor-agent" }],
+    ])("lets an agent with an admin-saved grant set %s %j", async (adapterType, adapterConfig) => {
+      mockAgentService.getById.mockResolvedValue({ ...peerAgent, adapterType });
+      mockAccessService.listPrincipalGrants.mockResolvedValue([hostCommandGrant("admin-1")]);
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ adapterConfig }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(mockAgentService.update).toHaveBeenCalledWith(
+        agentId,
+        expect.objectContaining({ adapterConfig: expect.objectContaining(adapterConfig) }),
+        expect.anything(),
+      );
     }, 15_000);
 
     // Stands in for an agent with no agents:configure: the authorization
