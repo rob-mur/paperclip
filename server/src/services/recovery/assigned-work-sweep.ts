@@ -813,6 +813,11 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
           inArray(issueRecoveryActions.status, ["active", "escalated"]),
         )).limit(1);
         if (!existingLimitHold) {
+          // A task has one active recovery action: the limit replaces the hold of the failure it counted.
+          await tx.update(issueRecoveryActions).set({ status: "resolved", outcome: "blocked", resolvedAt: at, updatedAt: at,
+            resolutionNote: FRESH_CONTINUATION_LIMIT_REACHED_REASON, wakePolicy: null, monitorPolicy: null }).where(and(
+            eq(issueRecoveryActions.companyId, issue.companyId), eq(issueRecoveryActions.sourceIssueId, issue.id),
+            inArray(issueRecoveryActions.status, ["active", "escalated"])));
           await tx.insert(issueRecoveryActions).values({
             companyId: issue.companyId,
             sourceIssueId: issue.id,

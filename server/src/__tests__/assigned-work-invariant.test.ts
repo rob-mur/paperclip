@@ -669,7 +669,7 @@ describePostgres("assigned-work invariant sweep", () => {
       eq(activityLog.action, ASSIGNED_WORK_CONTINUED_ACTION))).orderBy(activityLog.createdAt))
       .filter(row => row.details?.outcome === "queued").map(row => row.details?.attempt);
     const status = async () => (await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId)))[0].status;
-    return { endRun, check, attempts, status };
+    return { ...f, issueId, endRun, check, attempts, status };
   }
 
   it("stops continuing a task whose runs keep failing the same way before they start, and leaves it to a person", async () => {
@@ -684,6 +684,23 @@ describePostgres("assigned-work invariant sweep", () => {
     expect(continued).toBe(2);
     expect(await loop.status()).toBe("blocked");
     expect(await loop.check()).toMatchObject({ outcome: "ok", verdict: { clause: "waiting", reason: "board_confirmation" }, retryAt: null });
+  }, 60_000);
+
+  it("replaces the hold a failed task already has when the limit is reached", async () => {
+    const loop = await continuationLoop();
+    const relayDown = { error: "Agent command exited with code 1: model relay is not ready; not starting" };
+    for (let round = 0; round < 2; round++) {
+      await loop.endRun(relayDown);
+      await loop.check();
+    }
+    const run = await loop.endRun(relayDown);
+    await db.insert(issueRecoveryActions).values({ companyId: loop.companyId, sourceIssueId: loop.issueId, kind: "stranded_assigned_issue",
+      status: "active", ownerType: "board", returnOwnerAgentId: loop.agentId, cause: "stranded_assigned_issue", fingerprint: `stranded:${run.id}`,
+      nextAction: "Retry", evidence: { latestRunId: run.id } });
+    expect(await loop.check()).toMatchObject({ outcome: "left_to_hold_owner" });
+    const active = await db.select({ cause: issueRecoveryActions.cause }).from(issueRecoveryActions)
+      .where(and(eq(issueRecoveryActions.sourceIssueId, loop.issueId), eq(issueRecoveryActions.status, "active")));
+    expect(active).toEqual([{ cause: "fresh_continuation_limit_reached" }]);
   }, 60_000);
 
   it("keeps continuing a task whose failure cleared after two attempts", async () => {
