@@ -203,6 +203,16 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "GET", path: /^\/api\/responsibilities\/[^/]+$/ },
   { method: "GET", path: /^\/api\/responsibilities\/[^/]+\/status-report$/ },
   { method: "POST", path: /^\/api\/responsibilities\/[^/]+\/status-report$/ },
+  // Other calls the server prompts ask for (MAC-4081). The server lets only the
+  // task's own agent offer a routine, and only an agent working under the
+  // responsibility record a reading. The PATCH lets a run that the owner did not
+  // direct send only metricCurrent. The other three need a directed run.
+  { method: "POST", path: /^\/api\/issues\/[^/]+\/routine-suggestions$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/responsibilities$/ },
+  { method: "GET", path: /^\/api\/companies\/[^/]+\/responsibility-areas$/ },
+  { method: "PATCH", path: /^\/api\/responsibilities\/[^/]+$/ },
+  { method: "POST", path: /^\/api\/responsibilities\/[^/]+\/links$/ },
+  { method: "POST", path: /^\/api\/responsibilities\/[^/]+\/metrics\/[^/]+\/readings$/ },
 
   { method: "GET", path: /^\/api\/companies\/[^/]+\/heartbeat-runs$/ },
   { method: "GET", path: /^\/api\/companies\/[^/]+\/live-runs$/ },
