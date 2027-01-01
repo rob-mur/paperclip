@@ -2864,6 +2864,8 @@ export function agentRoutes(
 
   const LOCAL_ADAPTER_HOST_COMMAND_KEYS = [
     "command",
+    "agentCommand",
+    "acpAgentCommand",
     "hermesCommand",
     "args",
     "extraArgs",
@@ -2874,6 +2876,7 @@ export function agentRoutes(
 
   const LOCAL_ADAPTER_CREDENTIAL_ENV_KEYS: Record<string, readonly string[]> = {
     ...INHERITABLE_AGENT_CREDENTIAL_ENV_KEYS,
+    cursor: ["CURSOR_API_KEY", "CURSOR_AUTH_TOKEN", "OPENAI_API_KEY"],
     gemini_local: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
     kimi_local: ["KIMI_MODEL_API_KEY"],
     opencode_local: [
@@ -2917,7 +2920,7 @@ export function agentRoutes(
     savedHostSettings: Record<string, unknown> = {},
   ) {
     if (allowHostCommands) return;
-    if (req.actor.type !== "agent" || (!adapterType.endsWith("_local") && adapterType !== "paperclip_runner")) return;
+    if (req.actor.type !== "agent" || (!adapterType.endsWith("_local") && adapterType !== "paperclip_runner" && adapterType !== "cursor")) return;
     const harness = agentHarnessType(adapterType, harnessConfig);
     const changedKeys = LOCAL_ADAPTER_HOST_COMMAND_KEYS.filter((key) =>
       adapterConfig[key] !== undefined &&
