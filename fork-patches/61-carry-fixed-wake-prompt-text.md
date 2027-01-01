@@ -4,7 +4,7 @@ Carried feature. A fresh `claude_local` session reads the fixed wake-prompt text
 
 ## Upstream
 
-No upstream PR yet: the maintenance-only interim (owner, 2026-12-29, MAC-3707) holds new upstream PRs for carried features. Open one when that lifts
+PR [#28551](https://github.com/paperclipai/paperclip/pull/28551) (opened 2027-01-01). It carries upstream's own wording of the "Task question guidance" line; ours has the fork's shorter one
 
 ## Remove when
 
