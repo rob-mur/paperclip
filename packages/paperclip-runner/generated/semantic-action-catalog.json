@@ -4806,7 +4806,7 @@
               ]
             },
             "targets": {
-              "description": "Optional PRs this check waits on; an unchanged check is skipped.",
+              "description": "Optional PRs this check waits on; an unchanged check is skipped. Maximum 20.",
               "items": {
                 "additionalProperties": false,
                 "properties": {
@@ -4834,6 +4834,7 @@
                 ],
                 "type": "object"
               },
+              "maxItems": 20,
               "type": "array"
             },
             "timeoutAt": {
