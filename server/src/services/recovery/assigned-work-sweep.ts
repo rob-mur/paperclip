@@ -39,6 +39,7 @@ import { listPersonOriginSourceRunIds } from "../heartbeat/queued-run-line.js";
 import { aliasedRun, queuedRunStalledSql } from "./stalled-queued-run-sql.js";
 import { attributeBlock, BLOCK_ATTRIBUTION_WINDOW_MS, blockedStatusDetailsSql } from "../interruption-block-release.js";
 import { ASSIGNED_WORK_CONTINUED_ACTION, PAUSED_FOR_AUTOMATIC_WORK, nextAutomaticAttemptNumber, taskAutomaticAttempts } from "./task-automatic-attempts.js";
+import { freshContinuationResetAt, latestRunsFailedIdentically } from "./continuation-ledger.js";
 import { automaticRunCreationHeldUntil, readAutomaticWorkStatus, reserveAutomaticRunCreation } from "./automatic-run-brake.js";
 import { isReattachPhaseActive, reattachPhaseRecheckAt } from "../heartbeat/run-admission.js";
 import { wakeBecameFreshContinuation } from "./wake-became-fresh-continuation.js";
@@ -762,7 +763,11 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
       await settleContinuationActivity(claimed, claimed.reason, "not_started", { waitingUntil: fresh.retryAt.toISOString() });
       return { verdict: claimed.verdict, outcome: fresh.kind === "backoff" ? "deferred_cap" : "waiting_on_recovery", retryAt: fresh.retryAt };
     }
-    if (fresh?.kind === "person_owned" && fresh.reason === FRESH_CONTINUATION_LIMIT_REACHED_REASON) {
+    // An ordinary wake cannot fix a failure that repeats identically either, so it stops at the same limit.
+    const limitReached = fresh?.kind === "person_owned" && fresh.reason === FRESH_CONTINUATION_LIMIT_REACHED_REASON
+      || facts.latestRun !== null && await latestRunsFailedIdentically(db, { companyId: issue.companyId, issueId: issue.id,
+        runId: facts.latestRun.id, resetAt: await freshContinuationResetAt(db, issue.companyId, issue.id) });
+    if (limitReached) {
       if (claimed.restoredTo) {
         await revertRestoredBlock(issue, claimed);
       }
@@ -847,7 +852,7 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
         await settleContinuationActivity(claimed, claimed.reason, "not_started", { waitingFor: "task_changed" });
         return { verdict: claimed.verdict, outcome: "changed", retryAt: null };
       }
-      await settleContinuationActivity(claimed, claimed.reason, "not_started", { waitingFor: fresh.reason });
+      await settleContinuationActivity(claimed, claimed.reason, "not_started", { waitingFor: FRESH_CONTINUATION_LIMIT_REACHED_REASON });
       return { verdict: claimed.verdict, outcome: "left_to_hold_owner", retryAt: null };
     }
     const slot = facts.latestRun

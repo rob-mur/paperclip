@@ -1,4 +1,4 @@
-import { and, desc, eq, gte, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { activityLog, agentWakeupRequests, heartbeatRuns, issueComments, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { endedBeforeStartingWorkSql } from "../fresh-continuation-eligibility.js";
 import { STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE } from "./stranded-succeeded-in-progress.js";
@@ -208,4 +208,26 @@ export async function identicalFailureLimitReached(db: Db, input: {
     const otherSignature = runFailureSignature(other);
     return otherSignature === null || otherSignature === signature;
   });
+}
+
+/** Usage limits end by themselves at the provider's reset, so waiting on one never counts toward the limit. */
+const SELF_CLEARING_LIMIT_CODES = ["provider_quota", "provider_limit_wait", "native_provider_usage_limit"];
+
+/**
+ * True when `runId` is the task's latest run and it and the runs before it failed the same way, as many
+ * times as `FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES`, since `resetAt`. Unlike `identicalFailureLimitReached`
+ * it needs no fresh-continuation records, so it also limits ordinary automatic wakes.
+ */
+export async function latestRunsFailedIdentically(db: Db, input: {
+  companyId: string; issueId: string; runId: string; resetAt: number | null;
+}): Promise<boolean> {
+  const runs = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode, error: heartbeatRuns.error })
+    .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, input.companyId), runOfIssue(input.issueId),
+      input.resetAt !== null ? gt(heartbeatRuns.createdAt, new Date(input.resetAt)) : undefined,
+      sql`not ${endedBeforeStartingWorkSql("heartbeat_runs")}`))
+    .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES);
+  if (runs.length < FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES || runs[0].id !== input.runId) return false;
+  const signature = runFailureSignature(runs[0]);
+  return signature !== null && !SELF_CLEARING_LIMIT_CODES.includes(runs[0].errorCode ?? "")
+    && runs.every(run => (run.status === "failed" || run.status === "timed_out") && runFailureSignature(run) === signature);
 }

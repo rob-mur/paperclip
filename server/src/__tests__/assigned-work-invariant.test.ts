@@ -647,9 +647,9 @@ describePostgres("assigned-work invariant sweep", () => {
   async function continuationLoop() {
     const f = await seedCompany();
     const issueId = await f.issue();
-    const enqueueWakeup = vi.fn(async () => null);
+    const queue = wakeQueue();
     let clock = new Date();
-    const sweep = assignedWorkSweep(db, { enqueueWakeup, now: () => clock });
+    const sweep = assignedWorkSweep(db, { enqueueWakeup: queue.enqueueWakeup, now: () => clock });
     async function endRun(values: Partial<typeof heartbeatRuns.$inferInsert>) {
       const run = await f.run(issueId, { issueId, runtimeMode: "legacy", status: "failed", errorCode: "adapter_failed", livenessState: "failed",
         contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_recovery_action_restored", source: "execution.reconciled" },
@@ -684,6 +684,27 @@ describePostgres("assigned-work invariant sweep", () => {
     expect(continued).toBe(2);
     expect(await loop.status()).toBe("blocked");
     expect(await loop.check()).toMatchObject({ outcome: "ok", verdict: { clause: "waiting", reason: "board_confirmation" }, retryAt: null });
+  }, 60_000);
+
+  it.each(["workspace_provider_failed", "github_access_denied"])(
+    "stops ordinary wakes too, for a failure that saved-work continuation leaves alone (%s)", async errorCode => {
+      const loop = await continuationLoop();
+      const outcomes: string[] = [];
+      for (let round = 0; round < 4; round++) {
+        await loop.endRun({ errorCode, error: "The workspace could not be prepared" });
+        outcomes.push((await loop.check()).outcome);
+        if (outcomes.at(-1) !== "repaired") break;
+      }
+      expect(outcomes).toEqual(["repaired", "repaired", "left_to_hold_owner"]);
+      expect(await loop.status()).toBe("blocked");
+    }, 60_000);
+
+  it("does not hand a provider usage limit to a person: it clears at the reset", async () => {
+    const loop = await continuationLoop();
+    for (let round = 0; round < 5; round++) {
+      await loop.endRun({ errorCode: "provider_quota", error: "Usage limit reached" });
+      expect(await loop.check()).toMatchObject({ outcome: "repaired" });
+    }
   }, 60_000);
 
   it("replaces the hold a failed task already has when the limit is reached", async () => {
