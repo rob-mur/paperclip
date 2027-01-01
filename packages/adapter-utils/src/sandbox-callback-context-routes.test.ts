@@ -17,6 +17,15 @@ const contextRequests = [
   { method: "POST", path: "/api/responsibilities/responsibility-1/status-report" },
 ];
 
+const promptedRequests = [
+  { method: "POST", path: "/api/issues/task-1/routine-suggestions" },
+  { method: "GET", path: "/api/companies/company-1/responsibilities", query: "?ownerUserId=user-1" },
+  { method: "GET", path: "/api/companies/company-1/responsibility-areas" },
+  { method: "PATCH", path: "/api/responsibilities/responsibility-1" },
+  { method: "POST", path: "/api/responsibilities/responsibility-1/links" },
+  { method: "POST", path: "/api/responsibilities/responsibility-1/metrics/primary/readings" },
+];
+
 const deniedRequests = [
   { method: "POST", path: "/api/assets/screenshot-1/content" },
   { method: "DELETE", path: "/api/assets/screenshot-1/content" },
@@ -35,6 +44,12 @@ const deniedRequests = [
   { method: "POST", path: "/api/issues/task-1/recovery-actions/resolve" },
   { method: "DELETE", path: "/api/responsibilities/responsibility-1" },
   { method: "POST", path: "/api/responsibilities/responsibility-1/status-report/request" },
+  { method: "POST", path: "/api/issues/task-1/routine-suggestions/suggestion-1/accept" },
+  { method: "POST", path: "/api/companies/company-1/responsibilities" },
+  { method: "POST", path: "/api/companies/company-1/responsibility-areas" },
+  { method: "DELETE", path: "/api/responsibilities/responsibility-1/links/link-1" },
+  { method: "POST", path: "/api/responsibilities/responsibility-1/file" },
+  { method: "PUT", path: "/api/responsibilities/responsibility-1/metrics" },
 ];
 
 describe.each([
@@ -42,6 +57,10 @@ describe.each([
   ["HTTP/2", HTTP2_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST],
 ] as const)("sandbox task context over %s", (_transport, routes) => {
   it.each(contextRequests)("admits documented context request $method $path", request => {
+    expect(authorizeSandboxCallbackBridgeRequestWithRoutes(request, routes)).toBeNull();
+  });
+
+  it.each(promptedRequests)("admits a call the server prompts ask for: $method $path", request => {
     expect(authorizeSandboxCallbackBridgeRequestWithRoutes(request, routes)).toBeNull();
   });
 
