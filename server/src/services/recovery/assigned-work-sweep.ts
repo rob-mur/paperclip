@@ -38,7 +38,7 @@ import { HELD_RECOVERY_WAKE_KEYS, queuedRecoveryRunsOf } from "../recovery-queue
 import { listPersonOriginSourceRunIds } from "../heartbeat/queued-run-line.js";
 import { aliasedRun, queuedRunStalledSql } from "./stalled-queued-run-sql.js";
 import { attributeBlock, BLOCK_ATTRIBUTION_WINDOW_MS, blockedStatusDetailsSql } from "../interruption-block-release.js";
-import { ASSIGNED_WORK_CONTINUED_ACTION, PAUSED_FOR_AUTOMATIC_WORK, taskAutomaticAttempts } from "./task-automatic-attempts.js";
+import { ASSIGNED_WORK_CONTINUED_ACTION, PAUSED_FOR_AUTOMATIC_WORK, nextAutomaticAttemptNumber, taskAutomaticAttempts } from "./task-automatic-attempts.js";
 import { automaticRunCreationHeldUntil, readAutomaticWorkStatus, reserveAutomaticRunCreation } from "./automatic-run-brake.js";
 import { isReattachPhaseActive, reattachPhaseRecheckAt } from "../heartbeat/run-admission.js";
 import { wakeBecameFreshContinuation } from "./wake-became-fresh-continuation.js";
@@ -1030,7 +1030,6 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
         stalledFence = { version: fence.version, attachedWakes: Number(fence.attachedWakes) };
       }
       const attempts = await taskAutomaticAttempts(tx as unknown as Db, issue.companyId, issue.id, at);
-      const recent = attempts.continuations;
       const allowance = continuationAllowance(attempts.started, at, attempts.all);
       if (!allowance.allowed) return { kind: allowance.capped ? "capped" as const : "spaced" as const, retryAt: allowance.retryAt };
       let restoredTo: Claimed["restoredTo"] = null;
@@ -1076,7 +1075,7 @@ export function assignedWorkSweep(db: Db, deps: AssignedWorkDeps) {
         action: ASSIGNED_WORK_CONTINUED_ACTION, entityType: "issue", entityId: issue.id,
         details: { identifier: issue.identifier, message: CONTINUATION_PENDING_MESSAGE, outcome: "pending", violation: verdict.reason,
           ...(restoredTo ? { status: restoredTo, previousStatus: "blocked" } : {}),
-          attempt: recent.length + 1 },
+          attempt: await nextAutomaticAttemptNumber(tx as unknown as Db, issue.companyId, issue.id) },
       }, publications);
       const next = continuationAllowance([at, ...attempts.started], at, [at, ...attempts.all]);
       return { kind: "claimed" as const, activityId: activity.id, publications, verdict, reason: verdict.reason, stalledFence,

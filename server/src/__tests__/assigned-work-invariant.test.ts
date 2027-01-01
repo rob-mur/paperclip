@@ -643,6 +643,73 @@ describePostgres("assigned-work invariant sweep", () => {
     expect(enqueueWakeup).toHaveBeenCalledTimes(3);
   }, 60_000);
 
+  /** Drives the sweep one automatic continuation at a time, each one's run ending 1 minute later with the next result. */
+  async function continuationLoop() {
+    const f = await seedCompany();
+    const issueId = await f.issue();
+    const enqueueWakeup = vi.fn(async () => null);
+    let clock = new Date();
+    const sweep = assignedWorkSweep(db, { enqueueWakeup, now: () => clock });
+    async function endRun(values: Partial<typeof heartbeatRuns.$inferInsert>) {
+      const run = await f.run(issueId, { issueId, runtimeMode: "legacy", status: "failed", errorCode: "adapter_failed", livenessState: "failed",
+        contextSnapshot: { issueId, taskId: issueId, wakeReason: "issue_recovery_action_restored", source: "execution.reconciled" },
+        createdAt: clock, startedAt: clock, finishedAt: new Date(clock.getTime() + 60_000), ...values });
+      clock = new Date(clock.getTime() + 15 * 60_000);
+      return run;
+    }
+    async function check() {
+      const result = await sweep.checkIssue({ companyId: f.companyId, issueId });
+      // The queue delivers the continuation: nothing stays pending behind its run.
+      await db.update(issueRecoveryActions).set({ evidence: sqlTag`${issueRecoveryActions.evidence} || '{"continuationDelivery":"delivered"}'::jsonb` })
+        .where(and(eq(issueRecoveryActions.sourceIssueId, issueId), eq(issueRecoveryActions.cause, "fresh_continuation")));
+      await db.update(agentWakeupRequests).set({ status: "completed" }).where(eq(agentWakeupRequests.companyId, f.companyId));
+      return result;
+    }
+    const attempts = async () => (await db.select({ details: activityLog.details }).from(activityLog).where(and(eq(activityLog.entityId, issueId),
+      eq(activityLog.action, ASSIGNED_WORK_CONTINUED_ACTION))).orderBy(activityLog.createdAt))
+      .filter(row => row.details?.outcome === "queued").map(row => row.details?.attempt);
+    const status = async () => (await db.select({ status: issues.status }).from(issues).where(eq(issues.id, issueId)))[0].status;
+    return { endRun, check, attempts, status };
+  }
+
+  it("stops continuing a task whose runs keep failing the same way before they start, and leaves it to a person", async () => {
+    const loop = await continuationLoop();
+    let continued = 0;
+    // 15 minutes apart, the hourly cap never trips: only a limit on the failure itself ends this.
+    for (let round = 0; round < 12; round++) {
+      await loop.endRun({ error: `Agent command exited with code 1: model relay is not ready (run ${randomUUID()}); not starting` });
+      if ((await loop.check()).outcome !== "repaired") break;
+      continued += 1;
+    }
+    expect(continued).toBe(2);
+    expect(await loop.status()).toBe("blocked");
+    expect(await loop.check()).toMatchObject({ outcome: "ok", verdict: { clause: "waiting", reason: "board_confirmation" }, retryAt: null });
+  }, 60_000);
+
+  it("keeps continuing a task whose failure cleared after two attempts", async () => {
+    const loop = await continuationLoop();
+    const relayDown = { error: "Agent command exited with code 1: model relay is not ready; not starting" };
+    for (let round = 0; round < 2; round++) {
+      await loop.endRun(relayDown);
+      expect(await loop.check()).toMatchObject({ outcome: "repaired" });
+    }
+    await loop.endRun({ status: "succeeded", errorCode: null, livenessState: "advanced" });
+    // A later failure starts from zero: the success ended the earlier count.
+    await loop.endRun(relayDown);
+    expect(await loop.check()).toMatchObject({ outcome: "repaired" });
+    expect(await loop.status()).toBe("in_progress");
+    expect(await loop.attempts()).toEqual([1, 2, 1]);
+  }, 60_000);
+
+  it("numbers each automatic attempt one higher, past the hourly window", async () => {
+    const loop = await continuationLoop();
+    for (let round = 0; round < 7; round++) {
+      await loop.endRun({ error: `Failure ${"abcdefg"[round]}` });
+      expect(await loop.check()).toMatchObject({ outcome: "repaired" });
+    }
+    expect(await loop.attempts()).toEqual([1, 2, 3, 4, 5, 6, 7]);
+  }, 60_000);
+
   it("with the real wake queue, a hold reached by the sweep's wake becomes one pending fresh continuation", async () => {
     // The task's last run left a legacy reconciliation hold. The sweep's
     // ordinary continuation wake reaches the fresh-continuation fallback,

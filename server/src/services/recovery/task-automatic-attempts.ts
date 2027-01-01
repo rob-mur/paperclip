@@ -1,6 +1,6 @@
-import { and, desc, eq, gte, inArray, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, or, sql } from "drizzle-orm";
 import { activityLog, heartbeatRuns, type Db } from "@paperclipai/db";
-import { ASSIGNED_WORK_CONTINUED_ACTION, AUTOMATIC_RETRY_REASONS, SCHEDULER_TRANSIENT_RETRY_REASON, freshContinuationTimes, startedOrPendingAutomaticRetry } from "./continuation-ledger.js";
+import { ASSIGNED_WORK_CONTINUED_ACTION, AUTOMATIC_RETRY_REASONS, SCHEDULER_TRANSIENT_RETRY_REASON, freshContinuationResetAt, freshContinuationTimes, startedOrPendingAutomaticRetry } from "./continuation-ledger.js";
 import { CONTINUATION_CAP, CONTINUATION_CAP_WINDOW_MS } from "./assigned-work-invariant.js";
 import { STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE } from "./stranded-succeeded-in-progress.js";
 
@@ -34,6 +34,18 @@ export async function taskAutomaticAttempts(db: Db, companyId: string, issueId: 
   const all = [...sweep, ...others];
   const started = [...continuations.filter(row => row.outcome !== "not_started").map(row => row.createdAt), ...sweepFresh, ...others];
   return { continuations: sweep, all, started };
+}
+
+/** The number of the next automatic continuation since the task last made progress or a person acted on it.
+ * Unlike the caps above it has no time window, so attempts spaced apart still count up. */
+export async function nextAutomaticAttemptNumber(db: Db, companyId: string, issueId: string): Promise<number> {
+  const resetAt = await freshContinuationResetAt(db, companyId, issueId);
+  const [row] = await db.select({ attempts: count() }).from(activityLog).where(and(
+    eq(activityLog.companyId, companyId), eq(activityLog.entityType, "issue"), eq(activityLog.entityId, issueId),
+    eq(activityLog.action, ASSIGNED_WORK_CONTINUED_ACTION),
+    sql`coalesce(${activityLog.details}->>${PAUSED_FOR_AUTOMATIC_WORK}, '') <> 'true'`,
+    resetAt !== null ? gt(activityLog.createdAt, new Date(resetAt)) : undefined));
+  return row.attempts + 1;
 }
 
 export async function transientRetryWithinTaskCap(db: Db, companyId: string, issueId: string, at: Date) {
