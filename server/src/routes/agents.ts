@@ -165,6 +165,8 @@ import { isLoginCommandSupportedAdapterType } from "../services/login-command.js
 import {
   assertNoAgentHostWorkspaceCommandMutation,
   collectAgentAdapterWorkspaceCommandPaths,
+  EXTERNAL_AGENT_OPERATOR_KEYS,
+  KNOWN_INSTRUCTIONS_BUNDLE_KEYS,
   LOCAL_ADAPTER_HOST_COMMAND_KEYS,
 } from "./workspace-command-authz.js";
 import type { PluginWorkerManager } from "../services/plugin-worker-manager.js";
@@ -619,13 +621,6 @@ export function agentRoutes(
     return DEFAULT_INSTRUCTIONS_PATH_KEYS[adapterType] ?? null;
   }
   const KNOWN_INSTRUCTIONS_PATH_KEYS = new Set(["instructionsFilePath", "agentsMdPath"]);
-  const KNOWN_INSTRUCTIONS_BUNDLE_KEYS = [
-    "instructionsBundleMode",
-    "instructionsRootPath",
-    "instructionsEntryFile",
-    "instructionsFilePath",
-    "agentsMdPath",
-  ] as const;
   const KNOWN_INSTRUCTIONS_BUNDLE_KEY_SET: ReadonlySet<string> = new Set(KNOWN_INSTRUCTIONS_BUNDLE_KEYS);
 
   const router = Router();
@@ -2823,7 +2818,7 @@ export function agentRoutes(
   ) {
     if (req.actor.type === "agent" && hasOwn(adapterConfig, "homeMode"))
       throw forbidden("Only an operator can configure Runner homeMode.");
-    if (req.actor.type === "agent" && ["dotAttachmentAccess", "dotWorkspaceAccess", "dotBindingId", "externalBindingId", "museBindingId", "museGeneration", "museConnection"].some(key => hasOwn(adapterConfig, key)))
+    if (req.actor.type === "agent" && EXTERNAL_AGENT_OPERATOR_KEYS.some(key => hasOwn(adapterConfig, key)))
       throw forbidden("Only an operator can configure external-agent pairing, attachment access, or workspace access.");
     assertNoAgentInstructionsConfigMutation(req, adapterConfig, path);
     if (allowHostCommands) return;
@@ -2835,7 +2830,7 @@ export function agentRoutes(
 
   /**
    * True when the agent actor may set host-command settings (local adapter
-   * command, args, extraArgs, cwd, env and workspace strategy commands) on
+   * command, args, extraArgs, cwd, env, workspace strategy and runtime commands) on
    * any agent in its company through PATCH /agents/:id. It needs all of:
    * - an explicit agents:configure_host_commands grant. No role, default or
    *   company import gives it;

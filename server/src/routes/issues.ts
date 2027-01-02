@@ -350,6 +350,7 @@ import {
 import {
   assertNoAgentHostWorkspaceCommandMutation,
   collectIssueAdapterHostCommandPaths,
+  collectIssueAdapterOperatorOnlyPaths,
   collectIssueWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
 import {
@@ -3914,18 +3915,22 @@ export function issueRoutes(
   const secretProposals = createSecretProposalsService(db);
 
   /**
-   * An agent never sets workspace commands on a task. It sets the host-command
-   * keys of the assignee's adapter only with the grant that PATCH /agents/:id
-   * asks for, because the run puts these overrides on top of the agent's own
-   * configuration.
+   * An agent never sets workspace commands, instruction files or external-agent
+   * access on a task. It sets the host-command keys of the assignee's adapter
+   * only with the grant that PATCH /agents/:id asks for. The run puts these
+   * overrides on top of the agent's own configuration.
    */
-  async function assertAgentMaySetIssueHostCommands(
+  async function assertAgentMaySetIssueAdapterOverrides(
     req: Request,
     companyId: string,
     body: { executionWorkspaceSettings?: unknown; assigneeAdapterOverrides?: unknown },
   ) {
     assertNoAgentHostWorkspaceCommandMutation(req, collectIssueWorkspaceCommandPaths(body));
     if (req.actor.type !== "agent") return;
+    const operatorOnlyPaths = collectIssueAdapterOperatorOnlyPaths(body.assigneeAdapterOverrides);
+    if (operatorOnlyPaths.length > 0) {
+      throw forbidden(`Only an operator can set these adapter settings on a task (${operatorOnlyPaths.join(", ")}).`);
+    }
     const paths = collectIssueAdapterHostCommandPaths(body.assigneeAdapterOverrides);
     if (paths.length === 0) return;
     const { agentId } = req.actor;
@@ -13896,7 +13901,7 @@ export function issueRoutes(
         });
         return;
       }
-      await assertAgentMaySetIssueHostCommands(req, companyId, req.body);
+      await assertAgentMaySetIssueAdapterOverrides(req, companyId, req.body);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14513,7 +14518,7 @@ export function issueRoutes(
         ))
       )
         return;
-      await assertAgentMaySetIssueHostCommands(req, parent.companyId, req.body);
+      await assertAgentMaySetIssueAdapterOverrides(req, parent.companyId, req.body);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14840,7 +14845,7 @@ export function issueRoutes(
         };
         assertActorMayWriteIssueScope(req, childBody.scope);
         requestedChildren.push(childBody);
-        await assertAgentMaySetIssueHostCommands(req, sourceIssue.companyId, childBody);
+        await assertAgentMaySetIssueAdapterOverrides(req, sourceIssue.companyId, childBody);
         if (childBody.assigneeAgentId || childBody.assigneeUserId) {
           await assertCanAssignTasks(req, sourceIssue.companyId, {
             projectId: childBody.projectId ?? sourceIssue.projectId ?? null,
@@ -15665,7 +15670,7 @@ export function issueRoutes(
         ["status", "assigneeAgentId", "assigneeUserId", "blockedByIssueIds", "parentId", "projectId"].some(key => req.body[key] !== undefined);
       if (mcpParticipationChange) await assertMcpTaskParticipation(db, existing);
 
-      await assertAgentMaySetIssueHostCommands(req, existing.companyId, req.body);
+      await assertAgentMaySetIssueAdapterOverrides(req, existing.companyId, req.body);
 
       if (req.actor.type === "agent" && req.body.onBehalfOfUserId != null) {
         await auditAgentIssueCommentAttributionSpoof({

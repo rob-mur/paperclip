@@ -4040,6 +4040,21 @@ describe("agent issue mutation checkout ownership", () => {
       expect(savedBy[write]).not.toHaveBeenCalled();
     });
 
+    it.each<[Write, Record<string, unknown>]>([
+      ["create", { instructionsFilePath: "/tmp/untrusted.md" }],
+      ["create child", { instructionsFilePath: "/tmp/untrusted.md" }],
+      ["accepted plan", { instructionsFilePath: "/tmp/untrusted.md" }],
+      ["update", { instructionsFilePath: "/tmp/untrusted.md" }],
+      ["update", { instructionsRootPath: "/tmp" }],
+      ["update", { dotWorkspaceAccess: true }],
+    ])("leaves operator-only settings to the operator on %s with %j", async (write, adapterConfig) => {
+      const res = await send(write, adapterConfig);
+
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.error).toContain(`Only an operator can set these adapter settings on a task (assigneeAdapterOverrides.adapterConfig.${Object.keys(adapterConfig)[0]})`);
+      expect(savedBy[write]).not.toHaveBeenCalled();
+    });
+
     it.each<Write>(["create", "create child", "accepted plan", "update"])(
       "lets an agent without the grant choose the model on %s",
       async (write) => {

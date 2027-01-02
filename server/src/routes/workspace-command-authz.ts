@@ -18,6 +18,26 @@ export const LOCAL_ADAPTER_HOST_COMMAND_KEYS = [
   "filesystemSandboxCommand",
 ] as const;
 
+/** Adapter settings that choose the instruction files a run reads. No agent key may set them. */
+export const KNOWN_INSTRUCTIONS_BUNDLE_KEYS = [
+  "instructionsBundleMode",
+  "instructionsRootPath",
+  "instructionsEntryFile",
+  "instructionsFilePath",
+  "agentsMdPath",
+] as const;
+
+/** Pairing and access settings of external agents (Dot, Grok Bot, Muse). No agent key may set them. */
+export const EXTERNAL_AGENT_OPERATOR_KEYS = [
+  "dotAttachmentAccess",
+  "dotWorkspaceAccess",
+  "dotBindingId",
+  "externalBindingId",
+  "museBindingId",
+  "museGeneration",
+  "museConnection",
+] as const;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -96,10 +116,10 @@ export function collectAgentAdapterWorkspaceCommandPaths(
   prefix = "adapterConfig",
 ): string[] {
   if (!isRecord(adapterConfig)) return [];
-  return collectWorkspaceStrategyCommandPaths(
-    adapterConfig.workspaceStrategy,
-    `${prefix}.workspaceStrategy`,
-  );
+  return [
+    ...collectWorkspaceStrategyCommandPaths(adapterConfig.workspaceStrategy, `${prefix}.workspaceStrategy`),
+    ...collectWorkspaceRuntimeCommandPaths(adapterConfig.workspaceRuntime, `${prefix}.workspaceRuntime`),
+  ];
 }
 
 export function collectProjectExecutionWorkspaceCommandPaths(policy: unknown): string[] {
@@ -163,23 +183,23 @@ export function collectIssueWorkspaceCommandPaths(input: {
     );
   }
   if (isRecord(input.assigneeAdapterOverrides)) {
-    const adapterConfig = input.assigneeAdapterOverrides.adapterConfig;
-    if (isRecord(adapterConfig)) {
-      paths.push(
-        ...collectWorkspaceStrategyCommandPaths(
-          adapterConfig.workspaceStrategy,
-          "assigneeAdapterOverrides.adapterConfig.workspaceStrategy",
-        ),
-      );
-      paths.push(
-        ...collectWorkspaceRuntimeCommandPaths(
-          adapterConfig.workspaceRuntime,
-          "assigneeAdapterOverrides.adapterConfig.workspaceRuntime",
-        ),
-      );
-    }
+    paths.push(
+      ...collectAgentAdapterWorkspaceCommandPaths(
+        input.assigneeAdapterOverrides.adapterConfig,
+        "assigneeAdapterOverrides.adapterConfig",
+      ),
+    );
   }
   return paths;
+}
+
+function collectIssueAdapterOverridePaths(assigneeAdapterOverrides: unknown, keys: readonly string[]): string[] {
+  if (!isRecord(assigneeAdapterOverrides)) return [];
+  const adapterConfig = assigneeAdapterOverrides.adapterConfig;
+  if (!isRecord(adapterConfig)) return [];
+  return keys
+    .filter((key) => adapterConfig[key] !== undefined)
+    .map((key) => `assigneeAdapterOverrides.adapterConfig.${key}`);
 }
 
 /**
@@ -188,12 +208,15 @@ export function collectIssueWorkspaceCommandPaths(input: {
  * later, and the overrides stay on it.
  */
 export function collectIssueAdapterHostCommandPaths(assigneeAdapterOverrides: unknown): string[] {
-  if (!isRecord(assigneeAdapterOverrides)) return [];
-  const adapterConfig = assigneeAdapterOverrides.adapterConfig;
-  if (!isRecord(adapterConfig)) return [];
-  return LOCAL_ADAPTER_HOST_COMMAND_KEYS
-    .filter((key) => adapterConfig[key] !== undefined)
-    .map((key) => `assigneeAdapterOverrides.adapterConfig.${key}`);
+  return collectIssueAdapterOverridePaths(assigneeAdapterOverrides, LOCAL_ADAPTER_HOST_COMMAND_KEYS);
+}
+
+/** Settings in a task's adapter overrides that only an operator may choose. */
+export function collectIssueAdapterOperatorOnlyPaths(assigneeAdapterOverrides: unknown): string[] {
+  return collectIssueAdapterOverridePaths(assigneeAdapterOverrides, [
+    ...KNOWN_INSTRUCTIONS_BUNDLE_KEYS,
+    ...EXTERNAL_AGENT_OPERATOR_KEYS,
+  ]);
 }
 
 export function collectExecutionWorkspaceCommandPaths(input: {
