@@ -21,6 +21,7 @@ import {
 } from "./helpers/embedded-postgres.js";
 import type { Issue } from "@paperclipai/shared";
 import { issueService } from "../services/issues.js";
+import { terminalBlockerRequiresAttention } from "../services/attention-source-eligibility.js";
 import { buildIssueGraphLivenessIncidentKey } from "../services/recovery/origins.js";
 
 import { resolveExternalTestDatabaseUrl } from "./helpers/external-test-database.js";
@@ -114,6 +115,9 @@ describeEmbeddedPostgres("issue blocker attention", () => {
     originId?: string | null;
     originFingerprint?: string | null;
     executionState?: Record<string, unknown> | null;
+    executionPolicy?: Record<string, unknown> | null;
+    monitorNextCheckAt?: Date | null;
+    monitorAttemptCount?: number;
     description?: string | null;
   }) {
     const id = input.id ?? randomUUID();
@@ -131,6 +135,9 @@ describeEmbeddedPostgres("issue blocker attention", () => {
       originId: input.originId ?? null,
       originFingerprint: input.originFingerprint ?? "default",
       executionState: input.executionState ?? null,
+      executionPolicy: input.executionPolicy ?? null,
+      monitorNextCheckAt: input.monitorNextCheckAt ?? null,
+      monitorAttemptCount: input.monitorAttemptCount ?? 0,
       description: input.description ?? null,
     });
     return id;
@@ -750,6 +757,103 @@ describeEmbeddedPostgres("issue blocker attention", () => {
       reason: "stalled_review",
       stalledBlockerCount: 1,
       sampleStalledBlockerIdentifier: "PBZ-3",
+    });
+  });
+
+  describe("in_review leaf with a scheduled check", () => {
+    const future = () => new Date(Date.now() + 60 * 60 * 1000);
+    const past = () => new Date(Date.now() - 60 * 60 * 1000);
+
+    async function chainToReviewLeaf(
+      leaf: (agents: { agentId: string; pausedAgentId: string }) => Partial<Parameters<typeof insertIssue>[0]>,
+    ) {
+      const { companyId, agentId, pausedAgentId } = await createCompany("PBM");
+      const rootId = await insertIssue({ companyId, identifier: "PBM-1", title: "Root", status: "blocked" });
+      const midId = await insertIssue({ companyId, identifier: "PBM-2", title: "Mid blocker", status: "blocked" });
+      const leafId = await insertIssue({
+        companyId,
+        identifier: "PBM-3",
+        title: "Review leaf",
+        status: "in_review",
+        assigneeAgentId: agentId,
+        ...leaf({ agentId, pausedAgentId }),
+      });
+      await block({ companyId, blockerIssueId: midId, blockedIssueId: rootId });
+      await block({ companyId, blockerIssueId: leafId, blockedIssueId: midId });
+      const readRoot = async () =>
+        (await svc.list(companyId, { status: "blocked" })).find((issue) => issue.id === rootId)?.blockerAttention;
+      return { companyId, agentId, rootId, readRoot };
+    }
+
+    it("covers the chain while the check is in the future", async () => {
+      const { readRoot } = await chainToReviewLeaf(() => ({
+        monitorNextCheckAt: future(),
+        executionPolicy: { monitor: { maxAttempts: 3 } },
+        monitorAttemptCount: 1,
+      }));
+
+      const attention = await readRoot();
+      expect(attention).toMatchObject({ state: "covered", stalledBlockerCount: 0, attentionBlockerCount: 0 });
+      expect(terminalBlockerRequiresAttention(attention)).toBe(false);
+    });
+
+    it.each([
+      { name: "is overdue", leaf: () => ({ monitorNextCheckAt: past() }) },
+      {
+        name: "has timed out",
+        leaf: () => ({
+          monitorNextCheckAt: future(),
+          executionPolicy: { monitor: { timeoutAt: past().toISOString() } },
+        }),
+      },
+      {
+        name: "has used all its attempts",
+        leaf: () => ({
+          monitorNextCheckAt: future(),
+          executionPolicy: { monitor: { maxAttempts: 2 } },
+          monitorAttemptCount: 2,
+        }),
+      },
+      {
+        name: "belongs to a paused agent",
+        leaf: ({ pausedAgentId }: { pausedAgentId: string }) => ({
+          monitorNextCheckAt: future(),
+          assigneeAgentId: pausedAgentId,
+        }),
+      },
+    ])("keeps the chain stalled when the check $name", async ({ leaf }) => {
+      const { readRoot } = await chainToReviewLeaf(leaf);
+
+      const attention = await readRoot();
+      expect(attention).toMatchObject({
+        state: "stalled",
+        reason: "stalled_review",
+        sampleStalledBlockerIdentifier: "PBM-3",
+      });
+      expect(terminalBlockerRequiresAttention(attention)).toBe(true);
+    });
+
+    it("does not hide a stalled review behind another blocker's scheduled check", async () => {
+      const { companyId, agentId, rootId, readRoot } = await chainToReviewLeaf(() => ({
+        monitorNextCheckAt: future(),
+      }));
+      const stuckId = await insertIssue({
+        companyId,
+        identifier: "PBM-4",
+        title: "Stuck review",
+        status: "in_review",
+        assigneeAgentId: agentId,
+      });
+      await block({ companyId, blockerIssueId: stuckId, blockedIssueId: rootId });
+
+      const attention = await readRoot();
+      expect(attention).toMatchObject({
+        state: "stalled",
+        coveredBlockerCount: 1,
+        stalledBlockerCount: 1,
+        terminalBlockerIssueId: stuckId,
+      });
+      expect(terminalBlockerRequiresAttention(attention)).toBe(true);
     });
   });
 

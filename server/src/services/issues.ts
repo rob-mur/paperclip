@@ -289,8 +289,10 @@ import {
 } from "./recovery/origins.js";
 import {
   classifyIssueGraphLiveness,
+  hasScheduledIssueMonitorPath,
   type IssueGraphLivenessInput,
   type IssueLivenessFinding,
+  type IssueLivenessIssueInput,
 } from "./recovery/issue-graph-liveness.js";
 import {
   issueKvLabelFilterCondition,
@@ -4657,6 +4659,9 @@ async function readIssueBlockerAttentionBatch(
     .filter((node) => node.status !== "done")
     .map((node) => node.id);
   const explicitWaitingIssueIds = new Set<string>();
+  const monitorCandidateIds = [...evidenceNodes.values()]
+    .filter((node) => node.status === "in_review" && node.assigneeAgentId)
+    .map((node) => node.id);
 
   const [
     activeRunRows,
@@ -4666,6 +4671,7 @@ async function readIssueBlockerAttentionBatch(
     recoveryRows,
     recoveryActionRows,
     agentRows,
+    monitorRows,
   ] = await Promise.all([
     (async () => {
       const out: Array<{ id: string }> = [];
@@ -4845,6 +4851,35 @@ async function readIssueBlockerAttentionBatch(
       }
       return out;
     })(),
+    (async () => {
+      const out: IssueLivenessIssueInput[] = [];
+      for (const chunk of chunkList(monitorCandidateIds, ISSUE_LIST_RELATED_QUERY_CHUNK_SIZE)) {
+        out.push(
+          ...(await dbOrTx
+            .select({
+              id: issues.id,
+              companyId: issues.companyId,
+              identifier: issues.identifier,
+              title: issues.title,
+              status: issues.status,
+              assigneeAgentId: issues.assigneeAgentId,
+              executionPolicy: issues.executionPolicy,
+              executionState: issues.executionState,
+              monitorNextCheckAt: issues.monitorNextCheckAt,
+              monitorAttemptCount: issues.monitorAttemptCount,
+            })
+            .from(issues)
+            .where(
+              and(
+                eq(issues.companyId, companyId),
+                inArray(issues.id, chunk),
+                isNotNull(issues.monitorNextCheckAt),
+              ),
+            )),
+        );
+      }
+      return out;
+    })(),
   ]);
 
   for (const row of activeRunRows) {
@@ -4949,6 +4984,22 @@ async function readIssueBlockerAttentionBatch(
 
   const agentsById = new Map(agentRows.map((agent) => [agent.id, agent]));
 
+  // A scheduled check covers its own path only. It is not live work, so it must
+  // not set `blockingTreeLive` and hide a stuck blocker elsewhere in the tree.
+  const now = new Date();
+  const scheduledCheckIssueIds = new Set(
+    monitorRows
+      .filter((row) => {
+        const assignee = row.assigneeAgentId ? agentsById.get(row.assigneeAgentId) : null;
+        return (
+          assignee &&
+          BLOCKER_ATTENTION_INVOKABLE_AGENT_STATUSES.has(assignee.status) &&
+          hasScheduledIssueMonitorPath(row, now)
+        );
+      })
+      .map((row) => row.id),
+  );
+
   type PathClassification = {
     covered: boolean;
     stalled: boolean;
@@ -5009,7 +5060,9 @@ async function readIssueBlockerAttentionBatch(
     }
     if (node.status === "in_review") {
       const hasWaitingPath =
-        activeIssueIds.has(node.id) || Boolean(node.assigneeUserId);
+        activeIssueIds.has(node.id) ||
+        scheduledCheckIssueIds.has(node.id) ||
+        Boolean(node.assigneeUserId);
       if (hasWaitingPath) {
         return {
           covered: true,
