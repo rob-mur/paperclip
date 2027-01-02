@@ -5096,16 +5096,6 @@ async function readIssueBlockerAttentionBatch(
         terminalBlockerIssueId: node.id,
       };
     }
-    if (node.status === "backlog" && node.assigneeAgentId) {
-      return {
-        covered: false,
-        stalled: false,
-        sampleBlockerIdentifier: nodeSample,
-        sampleStalledBlockerIdentifier: null,
-        terminalBlockerIssueId: node.id,
-      };
-    }
-
     const downstream = (edgesByIssueId.get(node.id) ?? []).filter((edge) => {
       const blocker = nodesById.get(edge.blockerIssueId);
       return (
@@ -5153,6 +5143,16 @@ async function readIssueBlockerAttentionBatch(
         stalled: false,
         sampleBlockerIdentifier:
           classified[0]?.sampleBlockerIdentifier ?? nodeSample,
+        sampleStalledBlockerIdentifier: null,
+      };
+    }
+
+    // Parked work waits for its project lead to release it. Nothing is stuck.
+    if (node.status === "backlog") {
+      return {
+        covered: true,
+        stalled: false,
+        sampleBlockerIdentifier: nodeSample,
         sampleStalledBlockerIdentifier: null,
       };
     }

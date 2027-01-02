@@ -342,29 +342,62 @@ describeEmbeddedPostgres("issue blocker attention", () => {
     });
   });
 
-  it("classifies an assigned backlog blocker leaf without a waiting path as attention-needed", async () => {
-    const { companyId, agentId } = await createCompany("PBB");
-    const parentId = await insertIssue({ companyId, identifier: "PBB-1", title: "Parent", status: "blocked" });
-    const blockerId = await insertIssue({
+  it.each(["agentId", "pausedAgentId", null] as const)(
+    "covers a parent that waits only on a parked backlog task (assignee: %s)",
+    async (assignee) => {
+      const company = await createCompany("PBB");
+      const { companyId } = company;
+      const parentId = await insertIssue({ companyId, identifier: "PBB-1", title: "Parent", status: "blocked" });
+      const blockerId = await insertIssue({
+        companyId,
+        identifier: "PBB-2",
+        title: "Parked blocker",
+        status: "backlog",
+        assigneeAgentId: assignee ? company[assignee] : null,
+      });
+      await block({ companyId, blockerIssueId: blockerId, blockedIssueId: parentId });
+
+      const parent = (await svc.list(companyId, { status: "blocked" })).find((issue) => issue.id === parentId);
+
+      expect(parent?.blockerAttention).toMatchObject({
+        state: "covered",
+        unresolvedBlockerCount: 1,
+        coveredBlockerCount: 1,
+        attentionBlockerCount: 0,
+        sampleBlockerIdentifier: "PBB-2",
+      });
+      expect(terminalBlockerRequiresAttention(parent?.blockerAttention)).toBe(false);
+    },
+  );
+
+  it("still flags a stuck review that a parked backlog task waits on", async () => {
+    const { companyId, agentId } = await createCompany("PBK");
+    const parentId = await insertIssue({ companyId, identifier: "PBK-1", title: "Parent", status: "blocked" });
+    const parkedId = await insertIssue({
       companyId,
-      identifier: "PBB-2",
-      title: "Parked assigned blocker",
+      identifier: "PBK-2",
+      title: "Parked blocker",
       status: "backlog",
       assigneeAgentId: agentId,
     });
-    await block({ companyId, blockerIssueId: blockerId, blockedIssueId: parentId });
+    const stuckId = await insertIssue({
+      companyId,
+      identifier: "PBK-3",
+      title: "Stuck review",
+      status: "in_review",
+      assigneeAgentId: agentId,
+    });
+    await block({ companyId, blockerIssueId: parkedId, blockedIssueId: parentId });
+    await block({ companyId, blockerIssueId: stuckId, blockedIssueId: parkedId });
 
     const parent = (await svc.list(companyId, { status: "blocked" })).find((issue) => issue.id === parentId);
 
     expect(parent?.blockerAttention).toMatchObject({
-      state: "needs_attention",
-      reason: "attention_required",
-      unresolvedBlockerCount: 1,
-      coveredBlockerCount: 0,
-      stalledBlockerCount: 0,
-      attentionBlockerCount: 1,
-      sampleBlockerIdentifier: "PBB-2",
+      state: "stalled",
+      reason: "stalled_review",
+      terminalBlockerIssueId: stuckId,
     });
+    expect(terminalBlockerRequiresAttention(parent?.blockerAttention)).toBe(true);
   });
 
   it("treats a human-owned backlog blocker as a covered waiting path", async () => {

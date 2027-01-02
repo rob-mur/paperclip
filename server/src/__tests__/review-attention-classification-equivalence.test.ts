@@ -809,7 +809,7 @@ describeEmbeddedPostgres("review attention through the routes: indexed classific
           issueNumber: 901,
           identifier: "SRO-901",
           title: "Unassigned terminal blocker",
-          status: "backlog",
+          status: "todo",
           priority: "high",
           originKind: "manual",
           createdByUserId: viewerId,
