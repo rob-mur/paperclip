@@ -26,6 +26,13 @@ const promptedRequests = [
   { method: "POST", path: "/api/responsibilities/responsibility-1/metrics/primary/readings" },
 ];
 
+const conversationRequests = [
+  { method: "POST", path: "/api/issues/task-1/bar-proposals" },
+  { method: "POST", path: "/api/issues/task-1/automation-proposals" },
+  { method: "POST", path: "/api/issues/task-1/dashboard-changes" },
+  { method: "POST", path: "/api/routines/routine-1/standing-check-results" },
+];
+
 const deniedRequests = [
   { method: "POST", path: "/api/assets/screenshot-1/content" },
   { method: "DELETE", path: "/api/assets/screenshot-1/content" },
@@ -50,6 +57,9 @@ const deniedRequests = [
   { method: "DELETE", path: "/api/responsibilities/responsibility-1/links/link-1" },
   { method: "POST", path: "/api/responsibilities/responsibility-1/file" },
   { method: "PUT", path: "/api/responsibilities/responsibility-1/metrics" },
+  { method: "POST", path: "/api/issues/task-1/bar-proposals/proposal-1/accept" },
+  { method: "POST", path: "/api/issues/task-1/automation-proposals/proposal-1/accept" },
+  { method: "POST", path: "/api/issues/task-1/dashboard-changes/proposal-1/accept" },
 ];
 
 describe.each([
@@ -61,6 +71,10 @@ describe.each([
   });
 
   it.each(promptedRequests)("admits a call the server prompts ask for: $method $path", request => {
+    expect(authorizeSandboxCallbackBridgeRequestWithRoutes(request, routes)).toBeNull();
+  });
+
+  it.each(conversationRequests)("admits a proposal or standing check report: $method $path", request => {
     expect(authorizeSandboxCallbackBridgeRequestWithRoutes(request, routes)).toBeNull();
   });
 

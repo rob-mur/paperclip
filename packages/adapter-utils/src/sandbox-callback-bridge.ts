@@ -213,6 +213,11 @@ export const DEFAULT_SANDBOX_CALLBACK_BRIDGE_ROUTE_ALLOWLIST: readonly SandboxCa
   { method: "PATCH", path: /^\/api\/responsibilities\/[^/]+$/ },
   { method: "POST", path: /^\/api\/responsibilities\/[^/]+\/links$/ },
   { method: "POST", path: /^\/api\/responsibilities\/[^/]+\/metrics\/[^/]+\/readings$/ },
+  // Proposals in bar, automation and dashboard conversations, and standing check
+  // reports (MAC-4129). The server lets only the agent in the conversation
+  // propose, and only the agent that runs the standing check report on it.
+  { method: "POST", path: /^\/api\/issues\/[^/]+\/(?:bar-proposals|automation-proposals|dashboard-changes)$/ },
+  { method: "POST", path: /^\/api\/routines\/[^/]+\/standing-check-results$/ },
 
   { method: "GET", path: /^\/api\/companies\/[^/]+\/heartbeat-runs$/ },
   { method: "GET", path: /^\/api\/companies\/[^/]+\/live-runs$/ },
