@@ -10,6 +10,7 @@ import { recoveryService } from "../services/recovery/service.js";
 import { heartbeatService } from "../services/heartbeat.js";
 import { assignedWorkSweep, ASSIGNED_WORK_CONTINUED_ACTION, ASSIGNED_WORK_REPAIRS_PER_MINUTE } from "../services/recovery/assigned-work-sweep.js";
 import { CONTINUATION_CAP } from "../services/recovery/assigned-work-invariant.js";
+import { REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE } from "../services/remote-workspace-writer-hold.js";
 import { recoveryPostgresSupport, startRecoveryPostgres } from "./helpers/recovery-postgres.js";
 
 const describePostgres = recoveryPostgresSupport.supported ? describe : describe.skip;
@@ -686,12 +687,13 @@ describePostgres("assigned-work invariant sweep", () => {
     expect(await loop.check()).toMatchObject({ outcome: "ok", verdict: { clause: "waiting", reason: "board_confirmation" }, retryAt: null });
   }, 60_000);
 
-  it.each(["workspace_provider_failed", "github_access_denied"])(
-    "stops ordinary wakes too, for a failure that saved-work continuation leaves alone (%s)", async errorCode => {
+  it.each([["workspace_provider_failed", "The workspace could not be prepared"], ["github_access_denied", "The workspace could not be prepared"],
+    ["setup_failed", REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE]])(
+    "stops ordinary wakes too, for a failure that saved-work continuation leaves alone (%s)", async (errorCode, error) => {
       const loop = await continuationLoop();
       const outcomes: string[] = [];
       for (let round = 0; round < 4; round++) {
-        await loop.endRun({ errorCode, error: "The workspace could not be prepared" });
+        await loop.endRun({ errorCode, error });
         outcomes.push((await loop.check()).outcome);
         if (outcomes.at(-1) !== "repaired") break;
       }

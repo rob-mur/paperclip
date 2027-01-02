@@ -1,6 +1,7 @@
 import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, ne, or, sql } from "drizzle-orm";
 import { activityLog, agentWakeupRequests, heartbeatRuns, issueComments, issueRecoveryActions, type Db } from "@paperclipai/db";
 import { endedBeforeStartingWorkSql } from "../fresh-continuation-eligibility.js";
+import { REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE } from "../remote-workspace-writer-hold.js";
 import { STRANDED_SUCCEEDED_IN_PROGRESS_SOURCE } from "./stranded-succeeded-in-progress.js";
 
 export const ASSIGNED_WORK_CONTINUED_ACTION = "issue.continued_automatically";
@@ -217,17 +218,26 @@ const SELF_CLEARING_LIMIT_CODES = ["provider_quota", "provider_limit_wait", "nat
  * True when `runId` is the task's latest run and it and the runs before it failed the same way, as many
  * times as `FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES`, since `resetAt`. Unlike `identicalFailureLimitReached`
  * it needs no fresh-continuation records, so it also limits ordinary automatic wakes.
+ *
+ * Runs refused by another run's workspace hold say nothing once that hold is released, and the sweep wakes the
+ * task only then. For them the sweep's own continuations must reach the limit too.
  */
 export async function latestRunsFailedIdentically(db: Db, input: {
   companyId: string; issueId: string; runId: string; resetAt: number | null;
 }): Promise<boolean> {
-  const runs = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode, error: heartbeatRuns.error })
+  const runs = await db.select({ id: heartbeatRuns.id, status: heartbeatRuns.status, errorCode: heartbeatRuns.errorCode, error: heartbeatRuns.error,
+    createdAt: heartbeatRuns.createdAt })
     .from(heartbeatRuns).where(and(eq(heartbeatRuns.companyId, input.companyId), runOfIssue(input.issueId),
       input.resetAt !== null ? gt(heartbeatRuns.createdAt, new Date(input.resetAt)) : undefined,
       sql`not ${endedBeforeStartingWorkSql("heartbeat_runs")}`))
     .orderBy(desc(heartbeatRuns.createdAt), desc(heartbeatRuns.id)).limit(FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES);
   if (runs.length < FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES || runs[0].id !== input.runId) return false;
   const signature = runFailureSignature(runs[0]);
-  return signature !== null && !SELF_CLEARING_LIMIT_CODES.includes(runs[0].errorCode ?? "")
+  const identical = signature !== null && !SELF_CLEARING_LIMIT_CODES.includes(runs[0].errorCode ?? "")
     && runs.every(run => (run.status === "failed" || run.status === "timed_out") && runFailureSignature(run) === signature);
+  if (!identical || runs[0].error !== REMOTE_WORKSPACE_WRITER_PENDING_MESSAGE) return identical;
+  const continued = await db.select({ id: activityLog.id }).from(activityLog).where(and(eq(activityLog.companyId, input.companyId),
+    eq(activityLog.entityType, "issue"), eq(activityLog.entityId, input.issueId), eq(activityLog.action, ASSIGNED_WORK_CONTINUED_ACTION),
+    gt(activityLog.createdAt, runs[runs.length - 1].createdAt))).limit(FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES);
+  return continued.length === FRESH_CONTINUATION_MAX_IDENTICAL_FAILURES;
 }
