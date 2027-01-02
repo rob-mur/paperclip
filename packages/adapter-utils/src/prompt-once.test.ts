@@ -4,7 +4,7 @@ import {
   selectInitialCommunicationGuidance,
   selectPaperclipPromptSections,
 } from "./server-utils.js";
-import { compactPromptData } from "./prompt-once.js";
+import { CONTINUATION_RESULT_NOTE, compactPromptData } from "./prompt-once.js";
 
 const ISSUE_ID = "issue-854";
 const USER_REQUEST = "Please also cover the rollback path in the plan, and keep the owner's sign-off step.";
@@ -109,6 +109,18 @@ describe("wake prompt shows each body once", () => {
     for (const empty of [":null", ":false", ":[]", ":{}", '"updatedAt"']) {
       expect(prompt, empty).not.toContain(empty);
     }
+  });
+
+  it("explains a result reference whenever it uses one, with or without a handoff", () => {
+    const ctx = context();
+    const resumed = selectPaperclipPromptSections(ctx, { resumedSession: true, includeCommunicationGuidance: false }).wakePrompt;
+    for (const prompt of [freshPrompt(ctx), resumed]) {
+      expect(prompt).toContain('"resultInHumanResponses":true');
+      expect(prompt.split(CONTINUATION_RESULT_NOTE)).toHaveLength(2);
+    }
+    const continuation = { ...ctx.paperclipWake.executionContinuation, interactionOutcomes: [] };
+    expect(freshPrompt({ ...ctx, paperclipWake: { ...ctx.paperclipWake, executionContinuation: continuation } }))
+      .not.toContain(CONTINUATION_RESULT_NOTE);
   });
 
   it("keeps false, null and empty values in a saved action result", () => {

@@ -13,6 +13,9 @@ const KEYWORDS_BEFORE_EXPRESSION = new Set([
   "new", "of", "return", "throw", "typeof", "void", "yield",
 ]);
 
+/** Keywords whose parenthesised head is followed by a statement, not a value. */
+const KEYWORDS_WITH_HEAD = new Set(["if", "while", "for", "with"]);
+
 function isIdentifierChar(char: string): boolean {
   return /[\w$]/.test(char) || char.charCodeAt(0) > 0x7f;
 }
@@ -84,6 +87,13 @@ export function rewriteImportSpecifiers(
   let slashStartsRegex = true;
   // The keyword just before this point, when it can introduce a specifier.
   let specifierKeyword = false;
+  // Whether the previous token is a keyword that takes a parenthesised head.
+  let headKeyword = false;
+  // Whether the previous token makes the next word a property name: `.`, `?.`
+  // or the `#` of a private name, but not `...`.
+  let beforeProperty = false;
+  // For each open "(", whether it opens such a head.
+  const parenIsHead: boolean[] = [];
   let braceDepth = 0;
   // The brace depth at which each open template substitution started.
   const substitutionDepths: number[] = [];
@@ -138,9 +148,12 @@ export function rewriteImportSpecifiers(
       const start = i;
       while (i < source.length && isIdentifierChar(source[i])) i += 1;
       const word = source.slice(start, i);
-      const isProperty = source[start - 1] === "." && source[start - 2] !== ".";
+      const isProperty = beforeProperty;
+      beforeProperty = false;
       specifierKeyword = !isProperty && (word === "from" || word === "import");
       slashStartsRegex = !isProperty && KEYWORDS_BEFORE_EXPRESSION.has(word);
+      // `for await (` keeps the head of the `for`.
+      headKeyword = !isProperty && (KEYWORDS_WITH_HEAD.has(word) || (headKeyword && word === "await"));
       continue;
     }
     if (char === "}" && substitutionDepths.at(-1) === braceDepth) {
@@ -157,9 +170,13 @@ export function rewriteImportSpecifiers(
     }
     if (char === "{") braceDepth += 1;
     if (char === "}") braceDepth -= 1;
-    // After `)` or `]` a slash divides. After `}` it usually follows a
-    // block, so it starts a regular expression.
-    slashStartsRegex = char !== ")" && char !== "]";
+    if (char === "(") parenIsHead.push(headKeyword);
+    headKeyword = false;
+    beforeProperty = char === "#" || (char === "." && source[i - 1] !== ".");
+    // After `]` a slash divides. After `)` it divides too, unless the `)`
+    // closes the head of an `if`, `while`, `for` or `with`. After `}` it
+    // usually follows a block, so it starts a regular expression.
+    slashStartsRegex = char === ")" ? parenIsHead.pop() === true : char !== "]";
     specifierKeyword = false;
     i += 1;
   }

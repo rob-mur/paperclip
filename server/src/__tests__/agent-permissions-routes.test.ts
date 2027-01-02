@@ -2989,6 +2989,40 @@ describe("agent permission routes", () => {
       expect(mockAgentService.update).not.toHaveBeenCalled();
     });
 
+    it.each([
+      ["claude_managed", {}],
+      ["aws_agentcore", { agentCoreProfileId: "profile-1" }],
+    ])("refuses switching a %s peer to a host adapter without the host-command grant", async (provider, extra) => {
+      mockAgentService.getById.mockResolvedValue({ ...peerAgent, adapterType: "paperclip_runner",
+        adapterConfig: { provider, ...extra }, defaultEnvironmentId: null });
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ adapterType: "codex_local", adapterConfig: {} }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.error).toContain("out of its sandbox");
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ["managed-sandbox-only", { enableManagedSandboxOnly: true }, {}],
+      ["forced Kubernetes", {}, { executionMode: "kubernetes" }],
+    ])("lets an agent clear a peer's sandbox environment under %s execution", async (_label, experimental, general) => {
+      mockAgentService.getById.mockResolvedValue({ ...peerAgent, defaultEnvironmentId: "sandbox-env" });
+      mockInstanceSettingsService.getExperimental.mockResolvedValue(experimental);
+      mockInstanceSettingsService.getGeneral.mockResolvedValue({ censorUsernameInLogs: false, ...general });
+      const app = createApp(granteeActor());
+
+      const res = await requestApp(app, (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send({ defaultEnvironmentId: null }));
+
+      expect(res.status, JSON.stringify(res.body)).toBe(200);
+      expect(mockAgentService.update).toHaveBeenCalled();
+    });
+
     it("refuses switching an off-host adapter peer to a host adapter without the host-command grant", async () => {
       mockAgentService.getById.mockResolvedValue({ ...peerAgent, adapterType: "http",
         adapterConfig: { url: "https://agent.example.test" }, defaultEnvironmentId: null });

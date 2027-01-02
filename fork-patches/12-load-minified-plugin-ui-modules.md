@@ -1,6 +1,6 @@
 # Load minified plugin UI modules and show load errors in the outlet
 
-Bug fix. Plugin UI slots load minified plugin bundles (`}from"react"`) and show an error, with a link to the plugin's settings, when a module fails to load (PR #2). The rewrite skips strings, template literals, comments and regular expressions, so a bundle with `/from"react"/` still loads (MAC-1955, Greptile on #25037). The tokenizer is in its own module, `ui/src/plugins/import-specifiers.ts`, so `slots.tsx` stays under 1,000 lines (MAC-1198, Greptile on #25037). Added to the ledger on 2026-12-09 (MAC-357); its commit gets the trailers at the next rebase
+Bug fix. Plugin UI slots load minified plugin bundles (`}from"react"`) and show an error, with a link to the plugin's settings, when a module fails to load (PR #2). The rewrite skips strings, template literals, comments and regular expressions, so a bundle with `/from"react"/` still loads (MAC-1955, Greptile on #25037). That includes a regular expression right after the head of an `if`, `while`, `for` or `with`, as in `if(a)/from"react"/.test(b)`; a property with such a name, as in `obj. if(a)/2`, still divides (MAC-4156, Greptile on #25037). The tokenizer is in its own module, `ui/src/plugins/import-specifiers.ts`, so `slots.tsx` stays under 1,000 lines (MAC-1198, Greptile on #25037). Added to the ledger on 2026-12-09 (MAC-357); its commit gets the trailers at the next rebase
 
 ## Upstream
 

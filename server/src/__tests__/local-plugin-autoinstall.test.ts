@@ -15,9 +15,21 @@ import { getEmbeddedPostgresTestSupport, startEmbeddedPostgresTestDatabase } fro
 
 describe("parseLocalPluginAutoInstallPaths", () => {
   it("splits on ':' and drops blanks and repeats", () => {
-    expect(parseLocalPluginAutoInstallPaths({})).toEqual([]);
-    expect(parseLocalPluginAutoInstallPaths({ PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL: " /a : :/b:/a:relative " }))
+    expect(parseLocalPluginAutoInstallPaths({}, ":")).toEqual([]);
+    expect(parseLocalPluginAutoInstallPaths({ PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL: " /a : :/b:/a:relative " }, ":"))
       .toEqual(["/a", "/b", "relative"]);
+  });
+
+  it("keeps Windows drive letters when the delimiter is ';'", () => {
+    expect(parseLocalPluginAutoInstallPaths(
+      { PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL: "D:\\plugins\\hello; ;E:\\other;D:\\plugins\\hello" },
+      ";",
+    )).toEqual(["D:\\plugins\\hello", "E:\\other"]);
+  });
+
+  it("splits on the platform path delimiter by default", () => {
+    expect(parseLocalPluginAutoInstallPaths({ PAPERCLIP_LOCAL_PLUGIN_AUTOINSTALL: ["/a", "/b"].join(path.delimiter) }))
+      .toEqual(["/a", "/b"]);
   });
 });
 
@@ -103,8 +115,43 @@ describePostgres("ensureLocalPluginAutoInstalls in PostgreSQL", () => {
     const next = pluginFolder("rob.fixture-one", "1.1.0");
     await boot([next]).done;
     const [after] = await rows();
-    expect([after!.id, after!.version, after!.manifestJson.version, after!.status, after!.lastError])
-      .toEqual([row!.id, "1.1.0", "1.1.0", "ready", null]);
+    expect([after!.id, after!.version, after!.manifestJson.version, after!.status, after!.lastError, after!.packagePath])
+      .toEqual([row!.id, "1.1.0", "1.1.0", "ready", null, next]);
+  });
+
+  it("moves a present plugin to a replacement folder and loads the code from there", async () => {
+    const folder = pluginFolder("rob.fixture-one");
+    await boot([folder]).done;
+    const [row] = await rows();
+    // A rebuild gives a new folder with the same version; the old one is gone.
+    const next = pluginFolder("rob.fixture-one");
+    rmSync(folder, { recursive: true, force: true });
+    const { logger, done } = boot([next]);
+    await done;
+    const [after] = await rows();
+    expect([after!.id, after!.version, after!.status, after!.packagePath]).toEqual([row!.id, "1.0.0", "ready", next]);
+    expect(logger.error).not.toHaveBeenCalled();
+    const loader = pluginLoader(db, { enableLocalFilesystem: false, enableNpmDiscovery: false });
+    expect(await loader.loadManifest(after!.packagePath!)).toMatchObject({ id: "rob.fixture-one", version: "1.0.0" });
+  });
+
+  it("reads the installed plugins once and uses the last folder of a repeated plugin", async () => {
+    const old = pluginFolder("rob.fixture-one");
+    const second = pluginFolder("rob.fixture-two");
+    await boot([old, second]).done;
+    const next = pluginFolder("rob.fixture-one");
+    const registry = pluginRegistryService(db);
+    const listInstalled = vi.spyOn(registry, "listInstalled");
+    const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    await ensureLocalPluginAutoInstalls([old, second, next], {
+      registry, logger,
+      loader: pluginLoader(db, { enableLocalFilesystem: false, enableNpmDiscovery: false }),
+      lifecycle: pluginLifecycleManager(db),
+    });
+    expect(listInstalled).toHaveBeenCalledTimes(1);
+    expect((await rows()).map((row) => [row.pluginKey, row.status, row.packagePath]))
+      .toEqual([["rob.fixture-one", "ready", next], ["rob.fixture-two", "ready", second]]);
+    expect(logger.error).not.toHaveBeenCalled();
   });
 
   it("leaves an uninstalled plugin alone", async () => {
@@ -114,6 +161,7 @@ describePostgres("ensureLocalPluginAutoInstalls in PostgreSQL", () => {
     await pluginRegistryService(db).updateStatus(row!.id, { status: "uninstalled" });
     const before = await rows();
     await boot([folder]).done;
+    await boot([pluginFolder("rob.fixture-one")]).done;
     expect(await rows()).toEqual(before);
   });
 });

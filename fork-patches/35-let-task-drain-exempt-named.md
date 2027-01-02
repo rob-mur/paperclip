@@ -1,6 +1,6 @@
 # Let a task drain exempt named agents
 
-Carried feature. A task drain can exempt named agents: `POST /api/instance/task-drain` takes `exemptAgentIds`; their wakes, runs, timers and monitors go on while every other agent is held, and `GET` reports the list and leaves their runs out of `activeRuns`. A member who is not an instance admin sees only the exempt agents of their own companies, and each company's audit row names only its own. Before, a drain also held the replies to the agent the owner was working with (MAC-283, real case MAC-278). Owner's word on 2026-12-09 (MAC-283)
+Carried feature. A task drain can exempt named agents: `POST /api/instance/task-drain` takes `exemptAgentIds`; their wakes, runs, timers and monitors go on while every other agent is held, and `GET` reports the list and leaves their runs out of `activeRuns`. A member who is not an instance admin sees only the exempt agents of their own companies, and each company's audit row names only its own. A monitor follows the agent it wakes: a provider-quota monitor on a task in review goes on when the reviewer is exempt, not the assignee (MAC-4136). Before, a drain also held the replies to the agent the owner was working with (MAC-283, real case MAC-278). Owner's word on 2026-12-09 (MAC-283)
 
 ## Upstream
 
