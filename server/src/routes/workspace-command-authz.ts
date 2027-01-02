@@ -1,6 +1,23 @@
 import type { Request } from "express";
 import { forbidden } from "../errors.js";
 
+/**
+ * Adapter settings that choose or shape a program on the agent's host. An
+ * agent key needs the host-command grant to set them, on an agent
+ * (`adapterConfig`) or on a task (`assigneeAdapterOverrides.adapterConfig`).
+ */
+export const LOCAL_ADAPTER_HOST_COMMAND_KEYS = [
+  "command",
+  "agentCommand",
+  "acpAgentCommand",
+  "hermesCommand",
+  "args",
+  "extraArgs",
+  "cwd",
+  "env",
+  "filesystemSandboxCommand",
+] as const;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -154,9 +171,29 @@ export function collectIssueWorkspaceCommandPaths(input: {
           "assigneeAdapterOverrides.adapterConfig.workspaceStrategy",
         ),
       );
+      paths.push(
+        ...collectWorkspaceRuntimeCommandPaths(
+          adapterConfig.workspaceRuntime,
+          "assigneeAdapterOverrides.adapterConfig.workspaceRuntime",
+        ),
+      );
     }
   }
   return paths;
+}
+
+/**
+ * Host-command settings a task puts on top of its assignee's adapterConfig.
+ * The assignee's adapter type does not matter: the task can be reassigned
+ * later, and the overrides stay on it.
+ */
+export function collectIssueAdapterHostCommandPaths(assigneeAdapterOverrides: unknown): string[] {
+  if (!isRecord(assigneeAdapterOverrides)) return [];
+  const adapterConfig = assigneeAdapterOverrides.adapterConfig;
+  if (!isRecord(adapterConfig)) return [];
+  return LOCAL_ADAPTER_HOST_COMMAND_KEYS
+    .filter((key) => adapterConfig[key] !== undefined)
+    .map((key) => `assigneeAdapterOverrides.adapterConfig.${key}`);
 }
 
 export function collectExecutionWorkspaceCommandPaths(input: {

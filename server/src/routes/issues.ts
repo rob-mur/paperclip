@@ -349,8 +349,14 @@ import {
 } from "./authz.js";
 import {
   assertNoAgentHostWorkspaceCommandMutation,
+  collectIssueAdapterHostCommandPaths,
   collectIssueWorkspaceCommandPaths,
 } from "./workspace-command-authz.js";
+import {
+  AGENT_HOST_COMMAND_GRANT_KEY,
+  agentHostCommandGrantApplies,
+  hostCommandGrantInstanceAdminCheck,
+} from "../services/agent-host-command-grant.js";
 import { shouldWakeAssigneeOnCheckout } from "./issues-checkout-wakeup.js";
 import {
   formatAttachmentSize,
@@ -3906,6 +3912,35 @@ export function issueRoutes(
   const runRedactions = createRunSecretRedactionRegistry(db);
   const access = accessService(db);
   const secretProposals = createSecretProposalsService(db);
+
+  /**
+   * An agent never sets workspace commands on a task. It sets the host-command
+   * keys of the assignee's adapter only with the grant that PATCH /agents/:id
+   * asks for, because the run puts these overrides on top of the agent's own
+   * configuration.
+   */
+  async function assertAgentMaySetIssueHostCommands(
+    req: Request,
+    companyId: string,
+    body: { executionWorkspaceSettings?: unknown; assigneeAdapterOverrides?: unknown },
+  ) {
+    assertNoAgentHostWorkspaceCommandMutation(req, collectIssueWorkspaceCommandPaths(body));
+    if (req.actor.type !== "agent") return;
+    const paths = collectIssueAdapterHostCommandPaths(body.assigneeAdapterOverrides);
+    if (paths.length === 0) return;
+    const { agentId } = req.actor;
+    const grants = agentId && req.actor.companyId === companyId
+      ? await access.listPrincipalGrants(companyId, "agent", agentId)
+      : [];
+    const allowed = await agentHostCommandGrantApplies({
+      actor: req.actor,
+      grant: grants.find((item) => item.permissionKey === AGENT_HOST_COMMAND_GRANT_KEY),
+      isInstanceAdmin: hostCommandGrantInstanceAdminCheck(db, (userId) => access.isInstanceAdmin(userId)),
+    });
+    if (allowed) return;
+    throw forbidden(`Agent keys cannot configure host-executed adapter settings on a task (${paths.join(", ")}).`);
+  }
+
   const heartbeat = heartbeatService(db, {
     pluginWorkerManager: opts.pluginWorkerManager,
   });
@@ -13861,10 +13896,7 @@ export function issueRoutes(
         });
         return;
       }
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      await assertAgentMaySetIssueHostCommands(req, companyId, req.body);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14481,10 +14513,7 @@ export function issueRoutes(
         ))
       )
         return;
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      await assertAgentMaySetIssueHostCommands(req, parent.companyId, req.body);
       const sanitizedBody = await sanitizeIssueCreateAttribution(
         db,
         req,
@@ -14811,10 +14840,7 @@ export function issueRoutes(
         };
         assertActorMayWriteIssueScope(req, childBody.scope);
         requestedChildren.push(childBody);
-        assertNoAgentHostWorkspaceCommandMutation(
-          req,
-          collectIssueWorkspaceCommandPaths(childBody),
-        );
+        await assertAgentMaySetIssueHostCommands(req, sourceIssue.companyId, childBody);
         if (childBody.assigneeAgentId || childBody.assigneeUserId) {
           await assertCanAssignTasks(req, sourceIssue.companyId, {
             projectId: childBody.projectId ?? sourceIssue.projectId ?? null,
@@ -15639,10 +15665,7 @@ export function issueRoutes(
         ["status", "assigneeAgentId", "assigneeUserId", "blockedByIssueIds", "parentId", "projectId"].some(key => req.body[key] !== undefined);
       if (mcpParticipationChange) await assertMcpTaskParticipation(db, existing);
 
-      assertNoAgentHostWorkspaceCommandMutation(
-        req,
-        collectIssueWorkspaceCommandPaths(req.body),
-      );
+      await assertAgentMaySetIssueHostCommands(req, existing.companyId, req.body);
 
       if (req.actor.type === "agent" && req.body.onBehalfOfUserId != null) {
         await auditAgentIssueCommentAttributionSpoof({

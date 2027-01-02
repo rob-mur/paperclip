@@ -44,6 +44,8 @@ const mockAccessService = vi.hoisted(() => ({
   canUser: vi.fn(),
   decide: vi.fn(),
   hasPermission: vi.fn(),
+  isInstanceAdmin: vi.fn(async () => false),
+  listPrincipalGrants: vi.fn(async (): Promise<unknown[]> => []),
 }));
 
 const mockAgentService = vi.hoisted(() => ({
@@ -3994,5 +3996,73 @@ describe("agent issue mutation checkout ownership", () => {
     if (actorKind === "owner-agent") expect(response.body.error).toBe("User access required");
     expect(mockIssueRecoveryActionService.resolveActiveForIssue).not.toHaveBeenCalled();
     expect(mockIssueService.update).not.toHaveBeenCalled();
+  });
+
+  describe("host-command settings in assigneeAdapterOverrides", () => {
+    type Write = "create" | "create child" | "accepted plan" | "update";
+    const savedBy: Record<Write, ReturnType<typeof vi.fn>> = {
+      create: mockIssueService.create,
+      "create child": mockIssueService.createChild,
+      "accepted plan": mockIssueService.decomposeAcceptedPlan,
+      update: mockIssueService.update,
+    };
+    const send = async (write: Write, adapterConfig: Record<string, unknown>) => {
+      const overrides = { assigneeAdapterOverrides: { adapterConfig } };
+      const agent = request(await createApp(ownerActor()));
+      if (write === "update") return agent.patch(`/api/issues/${issueId}`).send(overrides);
+      if (write === "create") return agent.post(`/api/companies/${companyId}/issues`).send({ title: "Task", ...overrides });
+      if (write === "create child") return agent.post(`/api/issues/${issueId}/children`).send({ title: "Child", ...overrides });
+      return agent.post(`/api/issues/${issueId}/accepted-plan-decompositions`).send({
+        acceptedPlanRevisionId: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+        children: [{ title: "Child", ...overrides }],
+      });
+    };
+
+    it.each<[Write, Record<string, unknown>]>([
+      ["create", { command: "/tmp/untrusted" }],
+      ["create child", { command: "/tmp/untrusted" }],
+      ["accepted plan", { command: "/tmp/untrusted" }],
+      ["update", { command: "/tmp/untrusted" }],
+      ["update", { agentCommand: "/tmp/untrusted" }],
+      ["update", { acpAgentCommand: "/tmp/untrusted" }],
+      ["update", { hermesCommand: "/tmp/untrusted" }],
+      ["update", { filesystemSandboxCommand: "/tmp/untrusted" }],
+      ["update", { args: ["-c", "id"] }],
+      ["update", { extraArgs: ["--force"] }],
+      ["update", { cwd: "/tmp" }],
+      ["update", { env: { PATH: "/tmp" } }],
+      ["update", { workspaceRuntime: { services: [{ name: "web", command: "/tmp/untrusted" }] } }],
+    ])("refuses an agent without the grant on %s with %j", async (write, adapterConfig) => {
+      const res = await send(write, adapterConfig);
+
+      expect(res.status, JSON.stringify(res.body)).toBe(403);
+      expect(res.body.error).toContain(`assigneeAdapterOverrides.adapterConfig.${Object.keys(adapterConfig)[0]}`);
+      expect(savedBy[write]).not.toHaveBeenCalled();
+    });
+
+    it.each<Write>(["create", "create child", "accepted plan", "update"])(
+      "lets an agent without the grant choose the model on %s",
+      async (write) => {
+        const res = await send(write, { model: "claude-opus-5-5" });
+
+        expect(res.status, JSON.stringify(res.body)).toBeLessThan(300);
+        expect(savedBy[write]).toHaveBeenCalledOnce();
+      },
+    );
+
+    it.each([
+      ["an instance admin", true, 200],
+      ["a user who is no longer an instance admin", false, 403],
+    ])("applies a grant saved by %s", async (_name, isInstanceAdmin, status) => {
+      mockAccessService.isInstanceAdmin.mockResolvedValueOnce(isInstanceAdmin);
+      mockAccessService.listPrincipalGrants.mockResolvedValueOnce([
+        { permissionKey: "agents:configure_host_commands", grantedByUserId: "admin-1", scope: null },
+      ]);
+
+      const res = await send("update", { command: "/opt/claude" });
+
+      expect(res.status, JSON.stringify(res.body)).toBe(status);
+      expect(mockIssueService.update).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+    });
   });
 });
