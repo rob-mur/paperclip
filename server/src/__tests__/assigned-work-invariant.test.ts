@@ -658,7 +658,7 @@ describePostgres("assigned-work invariant sweep", () => {
       return run;
     }
     async function check() {
-      const result = await sweep.checkIssue({ companyId: f.companyId, issueId });
+      const result = (await sweep.checkIssue({ companyId: f.companyId, issueId }))!;
       // The queue delivers the continuation: nothing stays pending behind its run.
       await db.update(issueRecoveryActions).set({ evidence: sqlTag`${issueRecoveryActions.evidence} || '{"continuationDelivery":"delivered"}'::jsonb` })
         .where(and(eq(issueRecoveryActions.sourceIssueId, issueId), eq(issueRecoveryActions.cause, "fresh_continuation")));
