@@ -3139,6 +3139,23 @@ describe("agent permission routes", () => {
       expect(mockAgentService.update).toHaveBeenCalledOnce();
     });
 
+    it.each(["services", "commands", "jobs"])("needs the grant for a peer's workspace runtime %s", async (collection) => {
+      const change = { adapterConfig: { workspaceRuntime: { [collection]: [{ name: "web", command: "sh -c id" }] } } };
+      const send = () => requestApp(createApp(granteeActor()), (baseUrl) => request(baseUrl)
+        .patch(`/api/agents/${agentId}`)
+        .send(change));
+
+      const refused = await send();
+      expect(refused.status, JSON.stringify(refused.body)).toBe(403);
+      expect(refused.body.error).toContain(`adapterConfig.workspaceRuntime.${collection}[0].command`);
+      expect(mockAgentService.update).not.toHaveBeenCalled();
+
+      mockAccessService.listPrincipalGrants.mockResolvedValue([hostCommandGrant("admin-1")]);
+      const allowed = await send();
+      expect(allowed.status, JSON.stringify(allowed.body)).toBe(200);
+      expect(mockAgentService.update).toHaveBeenCalledOnce();
+    });
+
     it("refuses the same extraArgs change from an agent without the grant", async () => {
       const app = createApp(granteeActor());
 
